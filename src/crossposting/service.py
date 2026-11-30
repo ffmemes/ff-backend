@@ -252,9 +252,11 @@ async def fetch_labels(
 
 # Model inputs that do not depend on decision time: user upload, and the source post's views
 # percentile among its source's posts within ±45 days (NULL without a Telegram post or with
-# < 10 reference posts). The same query serves posting and the nightly refit.
+# < 10 reference posts), OCR text length (NULL until described; the refit reads it as it is
+# at refit time). The same query serves posting and the nightly refit.
 _MODEL_STATIC_QUERY = """
-    SELECT m.id AS meme_id, (ms.type = 'user upload') AS is_upload, v.pct AS src_views_pct
+    SELECT m.id AS meme_id, (ms.type = 'user upload') AS is_upload, v.pct AS src_views_pct,
+           length(m.ocr_result->>'text') AS ocr_text_len
     FROM meme m
     JOIN meme_source ms ON ms.id = m.meme_source_id
     LEFT JOIN meme_raw_telegram r
@@ -278,6 +280,7 @@ async def fetch_model_static_inputs(meme_ids: list[int]) -> dict[int, dict[str, 
         int(r["meme_id"]): {
             "is_upload": bool(r["is_upload"]),
             "src_views_pct": _round(r["src_views_pct"], 4),
+            "ocr_text_len": r["ocr_text_len"],
         }
         for r in rows
     }
@@ -495,6 +498,7 @@ def _build_decision_log(
                 "src_views_pct": row.get("src_views_pct"),
                 "src_prior_z": _round(row.get("src_prior_z"), 4),
                 "src_prior_n": row.get("src_prior_n"),
+                "ocr_text_len": row.get("ocr_text_len"),
                 "model_pred": _round(preds[i], 4) if preds else None,
                 "policy_rank": policy_rank[i],
                 "exploit": i in exploit_set,

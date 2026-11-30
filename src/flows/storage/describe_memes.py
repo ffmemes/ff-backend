@@ -8,7 +8,8 @@ Populates meme.ocr_result JSONB with:
 - described_by: model used
 - calculated_at: timestamp (use this field, NOT meme.created_at, for monitoring)
 
-Processes recent user uploads first, then most popular memes (by nlikes DESC).
+Processes recent crosspost top-N candidates first (the channel model reads their OCR text),
+then recent user uploads, then most popular memes (by nlikes DESC).
 Runs every 15 min via Prefect cron, 18 memes per scheduled batch.
 
 IMPORTANT — OpenRouter free tier rules:
@@ -37,6 +38,7 @@ from prefect.states import Completed
 
 from src.flows.hooks import notify_telegram_on_failure
 from src.flows.storage.describe_memes_repository import (
+    get_crosspost_candidates_to_describe,
     get_memes_to_describe,
     increment_describe_failures,
     save_meme_description,
@@ -149,7 +151,11 @@ async def describe_memes_flow(batch_size: int = 20) -> None:
         log.warning("No usable OpenRouter OCR key. No work performed; inspect key-health logs.")
         return Completed(name="OCR unavailable", message="no usable OpenRouter OCR key")
 
-    memes = await get_memes_to_describe(limit=batch_size)
+    # Crosspost candidates first, capped at a third so the feed tiers keep most of the batch.
+    memes = await get_crosspost_candidates_to_describe(limit=batch_size // 3)
+    seen = {m["id"] for m in memes}
+    rest = await get_memes_to_describe(limit=batch_size - len(memes))
+    memes += [m for m in rest if m["id"] not in seen]
     log.info("Found %d memes to describe.", len(memes))
 
     if not memes:
