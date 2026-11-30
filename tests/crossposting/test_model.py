@@ -23,7 +23,7 @@ from src.crossposting.model import (
 )
 from src.crossposting.service import _build_decision_log
 from src.flows.crossposting import model_loop
-from src.flows.crossposting.model_loop import format_digest, should_promote
+from src.flows.crossposting.model_loop import _verdict, format_digest, should_promote
 
 INPUTS = {"is_upload": False, "src_views_pct": 0.8, "src_prior_z": 0.1, "src_prior_n": 3}
 
@@ -381,49 +381,50 @@ async def test_refit_failure_on_one_channel_does_not_stop_the_other(monkeypatch)
     assert calls == ["tgchannelru", "tgchannelen"]
 
 
-def test_digest_shows_labels_draw_rank_and_health():
-    now = datetime(2026, 11, 27, 6)
-    post = {
-        "telegram_message_id": 123,
-        "posted_at": now - timedelta(hours=30),
-        "f24": 12,
-        "zf": 0.21,
-        "top_n": 3,
-        "model_version": 5,
-        "cand": {"policy_rank": 2, "model_pred": 0.05},
-    }
-    explored = {**post, "telegram_message_id": 124, "cand": {"policy_rank": 9}}
+def test_digest_is_short_compares_periods_and_arms_and_flags_only_problems():
+    now = datetime(2026, 11, 30, 6)
+    lab = lambda days, f24: {"posted_at": now - timedelta(days=days), "f24": f24}  # noqa: E731
+    ru_labels = [lab(1.5, 12), lab(2, 8), *[lab(10, 9)] * 4]
     health = {"last_snapshot": now - timedelta(minutes=14), "posts_24h": 5, "decisions_24h": 5}
-    active = {"version": 5, "created_at": now, "activated_at": now, "is_active": True}
-    nightly = {
-        "version": 6,
-        "n_train": 1043,
-        "metrics": {"baseline": "v5", "delta": 0.01, "thirds": [0.1, -0.1, 0.0]},
-        "is_active": False,
+    active = {
+        "version": 1,
+        "created_at": now - timedelta(days=3),
+        "activated_at": now - timedelta(days=3),
+        "is_active": True,
+        "metrics": {"decision": "promoted"},
     }
-    nightly["metrics"]["decision"] = "not_better"
     text = format_digest(
         [
             {
                 "channel": "tgchannelru",
                 "now": now,
-                "posts": [post, explored],
-                "models": [active, nightly],
-                "health": {**health, "posts_to_label": 2},
+                "labels": ru_labels,
+                "models": [active],
+                "arms": {"model": [10, 11], "control": [7]},
+                "health": {**health, "posts_to_label": 1},
             },
             {
                 "channel": "tgchannelen",
                 "now": now,
-                "posts": [],
+                "labels": [lab(1.5, 2)],
                 "models": [],
+                "arms": None,
                 "health": {**health, "last_snapshot": None, "posts_to_label": 2},
             },
         ]
     )
-    assert "https://t.me/fastfoodmemes/123" in text
-    assert "f24 12 · zf +0.21 · жребий 2/3 · v5 прогноз +0.05" in text
-    assert "модель v5 активна с 27.11; ночная v6 (n 1043) против v5: Δρ +0.01, лучше в 1/3" in text
-    assert "не продвинута: не лучше" in text
-    assert "жребий 9/3 (исследование)" in text
-    assert "✅ снапшот 14 мин назад" in text
-    assert "<b>EN</b> · модели нет" in text and "⚠️ снапшот нет" in text
+    assert "<b>RU</b>: последние посты 10.0 (2 шт.) · месяц до них 9.0" in text
+    assert "Модель v1 с 27.11: 10.5 (2 шт.) против контроля 7.0 (1 шт.) → рано судить" in text
+    assert "Ночью" not in text  # promoted 3 days ago, not last night
+    assert text.count("⚠️") == 1 and "⚠️ снапшоты не обновляются; метки 1/2" in text
+    assert "Модели нет, выбирает формула" in text
+    assert len(text.splitlines()) == 6
+
+
+def test_verdict_needs_enough_posts_and_two_se():
+    few = {"model": [10] * 9, "control": [5] * 10}
+    assert _verdict(few).startswith("рано")
+    noisy = [1, 30] * 5
+    assert _verdict({"model": noisy, "control": [5, 6] * 5}) == "разницы пока не видно"
+    assert _verdict({"model": [20, 22] * 5, "control": [5, 6] * 5}) == "✅ модель лучше"
+    assert _verdict({"model": [5, 6] * 5, "control": [20, 22] * 5}) == "❌ модель хуже"

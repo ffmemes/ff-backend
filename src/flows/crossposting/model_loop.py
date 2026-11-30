@@ -10,7 +10,6 @@ import logging
 import math
 import statistics
 from datetime import UTC, datetime, timedelta
-from html import escape
 from typing import Any
 
 from prefect import flow, get_run_logger
@@ -58,6 +57,9 @@ PROMOTION_RULE = "wins>=2/3 and delta>=0"
 ROLLBACK_WINDOW = timedelta(days=14)
 ROLLBACK_MIN_POSTS = 10
 ROLLBACK_SE = 2.0
+# Digest: mean forwards of the last RECENT_DAYS of labeled posts vs the BASE_DAYS before them.
+RECENT_DAYS = timedelta(days=4)
+BASE_DAYS = timedelta(days=28)
 
 # Latest decision per picked meme (a retried flow can log twice) with its picked candidate.
 _PICKED_QUERY = """
@@ -136,30 +138,36 @@ def should_promote(
     return False, "not_better"
 
 
+def _diff_se(a: list[float], b: list[float]) -> tuple[float, float]:
+    diff = statistics.fmean(a) - statistics.fmean(b)
+    return diff, math.sqrt(statistics.variance(a) / len(a) + statistics.variance(b) / len(b))
+
+
 def rollback_check(model_lf: list[float], control_lf: list[float]) -> tuple[bool, dict]:
     guard: dict[str, Any] = {"n_model": len(model_lf), "n_control": len(control_lf)}
     if min(len(model_lf), len(control_lf)) < ROLLBACK_MIN_POSTS:
         return False, guard
-    diff = statistics.fmean(model_lf) - statistics.fmean(control_lf)
-    se = math.sqrt(
-        statistics.variance(model_lf) / len(model_lf)
-        + statistics.variance(control_lf) / len(control_lf)
-    )
+    diff, se = _diff_se(model_lf, control_lf)
     guard |= {"diff": round(diff, 4), "se": round(se, 4)}
     return diff < -ROLLBACK_SE * se, guard
 
 
-async def _guard(channel: str, active_row: dict[str, Any], now: datetime) -> tuple[bool, dict]:
-    """Active model arm vs the control arm on labeled posts since activation (<= 14 days)."""
+async def _arms(channel: str, active_row: dict[str, Any], now: datetime) -> dict[str, list]:
+    """f24 of the active model's arm and of the control arm since activation (<= 14 days)."""
     since = max(active_row["activated_at"] or active_row["created_at"], now - ROLLBACK_WINDOW)
     labels = await fetch_labels(channel, since=since, until=now - timedelta(hours=27))
     arms: dict[str, list[float]] = {"model": [], "control": []}
     for p in await _picked(channel, labels, since=since):
         if p["policy"] == "score_control_v1":
-            arms["control"].append(math.log1p(p["f24"]))
+            arms["control"].append(p["f24"])
         elif p["policy"] == "model_topN_v1" and p["model_version"] == active_row["version"]:
-            arms["model"].append(math.log1p(p["f24"]))
-    return rollback_check(arms["model"], arms["control"])
+            arms["model"].append(p["f24"])
+    return arms
+
+
+async def _guard(channel: str, active_row: dict[str, Any], now: datetime) -> tuple[bool, dict]:
+    arms = await _arms(channel, active_row, now)
+    return rollback_check(*([math.log1p(f) for f in arms[k]] for k in ("model", "control")))
 
 
 async def _recent_rollback(channel: str, now: datetime) -> bool:
@@ -310,28 +318,17 @@ _MODELS_QUERY = """
 
 async def _channel_digest(channel: str) -> dict[str, Any]:
     now = _now()
-    # 9 days: the whole MSK week of every post 24-48h old, for its zf mean.
-    labels = await fetch_labels(channel, since=now - timedelta(days=9))
-    picked = {
-        p["meme_id"]: p for p in await _picked(channel, labels, since=now - timedelta(days=3))
-    }
-    lo, hi = now - timedelta(hours=48), now - timedelta(hours=24)
-    posts = [
-        picked.get(r["meme_id"], r)
-        for r in sorted(labels, key=lambda r: r["posted_at"])
-        if lo <= r["posted_at"] < hi
-    ]
+    labels = await fetch_labels(channel, since=now - BASE_DAYS - RECENT_DAYS)
+    models = await fetch_all(text(_MODELS_QUERY), {"channel": channel})
+    active = next((m for m in models if m["is_active"]), None)
     return {
         "channel": channel,
         "now": now,
-        "posts": posts,
-        "models": await fetch_all(text(_MODELS_QUERY), {"channel": channel}),
+        "labels": labels,
+        "models": models,
+        "arms": await _arms(channel, active, now) if active else None,
         "health": await fetch_one(text(_HEALTH_QUERY), {"channel": channel}),
     }
-
-
-def _fmt(x: float | None) -> str:
-    return "—" if x is None else f"{x:+.2f}"
 
 
 _DECISIONS = {
@@ -344,55 +341,65 @@ _DECISIONS = {
 }
 
 
-def _models_line(models: list[dict[str, Any]]) -> str:
-    active = next((m for m in models if m["is_active"]), None)
-    latest = max(models, key=lambda m: m["version"], default=None)
-    head = "модели нет, ранжирует скор"
-    if active is not None:
-        since = active["activated_at"] or active["created_at"]
-        head = f"модель v{active['version']} активна с {since:%d.%m}"
-    if latest is not None and latest is not active:
-        mt = latest["metrics"] or {}
-        wins = sum(d > 0 for d in mt.get("thirds") or [])
-        head += (
-            f"; ночная v{latest['version']} (n {latest['n_train']}) против "
-            f"{mt.get('baseline', '—')}: Δρ {_fmt(mt.get('delta'))}, лучше в {wins}/3, "
-            f"{_DECISIONS.get(mt.get('decision'), '—')}"
-        )
-    return head
+def _mean_f(xs: list[float]) -> str:
+    return f"{statistics.fmean(xs):.1f}" if xs else "—"
+
+
+def _verdict(arms: dict[str, list[float]]) -> str:
+    m, c = ([math.log1p(f) for f in arms[k]] for k in ("model", "control"))
+    if min(len(m), len(c)) < ROLLBACK_MIN_POSTS:
+        return f"рано судить: нужно ≥{ROLLBACK_MIN_POSTS} постов в каждой группе"
+    diff, se = _diff_se(m, c)
+    if diff > 2 * se:
+        return "✅ модель лучше"
+    if diff < -2 * se:
+        return "❌ модель хуже"
+    return "разницы пока не видно"
 
 
 def format_digest(digests: list[dict[str, Any]]) -> str:
-    lines = ["📈 <b>Каналы за сутки</b>: посты 24–48 ч назад, метка = форварды за 24 ч"]
+    lines = ["📈 <b>Репосты на пост</b> (среднее за первые 24 ч)"]
     for d in digests:
-        ch, h = d["channel"], d["health"]
+        ch, h, now = d["channel"], d["health"], d["now"]
         name = "RU" if ch == "tgchannelru" else "EN"
-        lines += ["", f"<b>{name}</b> · {_models_line(d['models'])}"]
-        for p in d["posts"]:
-            c = p.get("cand") or {}
-            rank, n = c.get("policy_rank"), p.get("top_n")
-            explored = not c.get("exploit", rank <= n) if n else False
-            draw = "—" if not n else f"{rank}/{n}" + (" (исследование)" if explored else "")
-            if p.get("policy") == "score_control_v1":
-                draw += " (контроль)"
-            ver = f"v{p['model_version']}" if p.get("model_version") else "скор"
-            link = f"{CHANNELS[ch]}/{p['telegram_message_id']}"
-            when = (p["posted_at"] + timedelta(hours=3)).strftime("%d.%m %H:%M")
-            lines.append(
-                f'• <a href="{escape(link)}">{when}</a> f24 {p["f24"]} · zf {_fmt(p["zf"])}'
-                f" · жребий {draw} · {ver} прогноз {_fmt(c.get('model_pred'))}"
-            )
-        if d["posts"]:
-            mean = sum(p["zf"] for p in d["posts"]) / len(d["posts"])
-            lines.append(f"Среднее zf {_fmt(mean)}")
-        snap = h["last_snapshot"]
-        age = "нет" if snap is None else f"{int((d['now'] - snap).total_seconds() // 60)} мин назад"
-        ok = snap is not None and d["now"] - snap < timedelta(hours=2)
-        ok = ok and h["decisions_24h"] >= h["posts_24h"] and len(d["posts"]) >= h["posts_to_label"]
+        cut = now - RECENT_DAYS
+        recent = [r["f24"] for r in d["labels"] if r["posted_at"] >= cut]
+        base = [r["f24"] for r in d["labels"] if r["posted_at"] < cut]
         lines.append(
-            f"{'✅' if ok else '⚠️'} снапшот {age}; решений {h['decisions_24h']} "
-            f"на {h['posts_24h']} постов за 24 ч; метки {len(d['posts'])}/{h['posts_to_label']}"
+            f"<b>{name}</b>: последние посты {_mean_f(recent)} ({len(recent)} шт.) · "
+            f"месяц до них {_mean_f(base)}"
         )
+        active = next((m for m in d["models"] if m["is_active"]), None)
+        if active is None:
+            lines.append("Модели нет, выбирает формула")
+        else:
+            a = d["arms"]
+            since = active["activated_at"] or active["created_at"]
+            lines.append(
+                f"Модель v{active['version']} с {since:%d.%m}: {_mean_f(a['model'])} "
+                f"({len(a['model'])} шт.) против контроля {_mean_f(a['control'])} "
+                f"({len(a['control'])} шт.) → {_verdict(a)}"
+            )
+        latest = max(d["models"], key=lambda m: m["version"], default=None)
+        decision = ((latest or {}).get("metrics") or {}).get("decision")
+        if decision in ("promoted", "rolled_back") and now - latest["created_at"] < timedelta(
+            days=1
+        ):
+            lines.append(f"Ночью: {_DECISIONS[decision]}")
+        snap = h["last_snapshot"]
+        to_label = sum(
+            now - timedelta(hours=48) <= r["posted_at"] < now - timedelta(hours=24)
+            for r in d["labels"]
+        )
+        problems = []
+        if snap is None or now - snap >= timedelta(hours=2):
+            problems.append("снапшоты не обновляются")
+        if h["decisions_24h"] < h["posts_24h"]:
+            problems.append(f"решений {h['decisions_24h']} на {h['posts_24h']} постов")
+        if to_label < h["posts_to_label"]:
+            problems.append(f"метки {to_label}/{h['posts_to_label']}")
+        if problems:
+            lines.append("⚠️ " + "; ".join(problems))
     return "\n".join(lines)
 
 
