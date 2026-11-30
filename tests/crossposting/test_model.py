@@ -23,7 +23,7 @@ from src.crossposting.model import (
 )
 from src.crossposting.service import _build_decision_log
 from src.flows.crossposting import model_loop
-from src.flows.crossposting.model_loop import _verdict, format_digest, should_promote
+from src.flows.crossposting.model_loop import format_digest, should_promote
 
 INPUTS = {"is_upload": False, "src_views_pct": 0.8, "src_prior_z": 0.1, "src_prior_n": 3}
 
@@ -418,50 +418,40 @@ async def test_refit_failure_on_one_channel_does_not_stop_the_other(monkeypatch)
     assert calls == ["tgchannelru", "tgchannelen"]
 
 
-def test_digest_is_short_compares_periods_and_arms_and_flags_only_problems():
+def test_digest_shows_yesterdays_posts_and_forwards_by_algorithm():
     now = datetime(2026, 11, 30, 6)
-    lab = lambda days, f24: {"posted_at": now - timedelta(days=days), "f24": f24}  # noqa: E731
-    ru_labels = [lab(1.5, 12), lab(2, 8), *[lab(10, 9)] * 4]
+
+    def post(hours, f24, msg, version=None):
+        return {
+            "posted_at": now - timedelta(hours=hours),
+            "f24": f24,
+            "telegram_message_id": msg,
+            "model_version": version,
+        }
+
+    ru = [post(200, 9, 1), post(190, 11, 2), post(30, 12, 3, 1), post(28, 7, 4)]
     health = {"last_snapshot": now - timedelta(minutes=14), "posts_24h": 5, "decisions_24h": 5}
-    active = {
-        "version": 1,
-        "created_at": now - timedelta(days=3),
-        "activated_at": now - timedelta(days=3),
-        "is_active": True,
-        "metrics": {"decision": "promoted"},
-    }
+    active = {"version": 1, "created_at": now - timedelta(days=3), "is_active": True}
     text = format_digest(
         [
             {
                 "channel": "tgchannelru",
                 "now": now,
-                "labels": ru_labels,
+                "posts": ru,
                 "models": [active],
-                "arms": {"model": [10, 11], "control": [7]},
-                "health": {**health, "posts_to_label": 1},
+                "health": {**health, "posts_to_label": 2},
             },
             {
                 "channel": "tgchannelen",
                 "now": now,
-                "labels": [lab(1.5, 2)],
+                "posts": [],
                 "models": [],
-                "arms": None,
-                "health": {**health, "last_snapshot": None, "posts_to_label": 2},
+                "health": {**health, "last_snapshot": None, "posts_to_label": 0},
             },
         ]
     )
-    assert "<b>RU</b>: последние посты 10.0 (2 шт.) · месяц до них 9.0" in text
-    assert "Модель v1 с 27.11: 10.5 (2 шт.) против контроля 7.0 (1 шт.) → рано судить" in text
-    assert "Ночью" not in text  # promoted 3 days ago, not last night
-    assert text.count("⚠️") == 1 and "⚠️ снапшоты не обновляются; метки 1/2" in text
-    assert "Модели нет, выбирает формула" in text
-    assert len(text.splitlines()) == 6
-
-
-def test_verdict_needs_enough_posts_and_two_se():
-    few = {"model": [10] * 9, "control": [5] * 10}
-    assert _verdict(few).startswith("рано")
-    noisy = [1, 30] * 5
-    assert _verdict({"model": noisy, "control": [5, 6] * 5}) == "разницы пока не видно"
-    assert _verdict({"model": [20, 22] * 5, "control": [5, 6] * 5}) == "✅ модель лучше"
-    assert _verdict({"model": [5, 6] * 5, "control": [20, 22] * 5}) == "❌ модель хуже"
+    assert "<b>RU</b> · сейчас выбирает модель v1" in text
+    assert '/3">12</a> · <a href="https://t.me/fastfoodmemes/4">7</a> (формула)' in text
+    assert "За 30 дней: формула 9.0 (n=3) · модель v1 12.0 (n=1)" in text
+    assert "<b>EN</b> · сейчас выбирает формула" in text
+    assert text.count("⚠️") == 1 and "⚠️ снапшоты не обновляются" in text
