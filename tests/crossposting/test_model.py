@@ -89,6 +89,12 @@ def test_eleven_feature_rows_load_and_predict_unchanged():
         assert m.predict(features(_cand(1, 9, ocr_text_len=ocr, **INPUTS))) == expected
 
 
+def test_nightly_refit_spec_excludes_text_features():
+    """Text-feature rows are registered by hand; the nightly default spec is the 11 features."""
+    assert len(model_loop.REFIT_FEATURES) == 11
+    assert set(FEATURES) - set(model_loop.REFIT_FEATURES) == {"log_text", "text_missing"}
+
+
 def test_features_none_without_model_inputs():
     assert features(_cand(1, 9)) is None  # _attach_model_inputs failed
     assert features(_cand(1, 9, **{**INPUTS, "src_prior_z": None})) is None
@@ -341,7 +347,8 @@ async def test_refit_keeps_active_spec_and_stores_inactive_unless_better(monkeyp
     # no active model: default spec, judged against the logged live score (random here)
     active = None
     await model_loop.retrain_channel("tgchannelru")
-    assert saved["fit"]["features"] == list(FEATURES) and saved["metrics"]["baseline"] == "score"
+    assert saved["fit"]["features"] == list(model_loop.REFIT_FEATURES)
+    assert saved["metrics"]["baseline"] == "score"
     assert saved["promote"] is True
 
     # the active model loses to the control arm: deactivated, refit stays inactive

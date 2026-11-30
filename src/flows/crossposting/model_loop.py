@@ -46,6 +46,9 @@ logger = logging.getLogger(__name__)
 
 CHANNELS = {"tgchannelru": TELEGRAM_CHANNEL_RU_LINK, "tgchannelen": TELEGRAM_CHANNEL_EN_LINK}
 MIN_TRAIN = 150
+# Default spec when no usable row is active. The OCR text features stay out: they win offline
+# only on post-hoc OCR, so a row with them is registered by hand after live coverage is checked.
+REFIT_FEATURES = tuple(f for f in FEATURES if f not in ("log_text", "text_missing"))
 PROMOTE_EVERY = timedelta(days=7)
 # Promote the nightly version when, on the same out-of-sample posts, its walk-forward Spearman
 # beats the active model (frozen, on posts after its training window) or, with no active
@@ -230,7 +233,7 @@ async def retrain_channel(channel: str) -> str:
     now = _now()
     active_row = await _active_row(channel)
     active: Model | None = None
-    feats, alpha = list(FEATURES), ALPHA
+    feats, alpha = list(REFIT_FEATURES), ALPHA
     if active_row is not None:
         try:
             active = load_model(active_row)
