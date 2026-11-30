@@ -252,12 +252,11 @@ async def fetch_labels(
 
 # Model inputs that do not depend on decision time: user upload, and the source post's views
 # percentile among its source's posts within ±45 days (NULL without a Telegram post or with
-# < 10 reference posts), OCR text length (NULL without ocr_result; the refit reads it as it is
+# < 10 reference posts), OCR text length (NULL until described; the refit reads it as it is
 # at refit time). The same query serves posting and the nightly refit.
 _MODEL_STATIC_QUERY = """
     SELECT m.id AS meme_id, (ms.type = 'user upload') AS is_upload, v.pct AS src_views_pct,
-           CASE WHEN m.ocr_result IS NOT NULL
-                THEN length(COALESCE(m.ocr_result->>'text', '')) END AS ocr_text_len
+           length(m.ocr_result->>'text') AS ocr_text_len
     FROM meme m
     JOIN meme_source ms ON ms.id = m.meme_source_id
     LEFT JOIN meme_raw_telegram r
