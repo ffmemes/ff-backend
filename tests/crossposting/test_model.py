@@ -60,6 +60,33 @@ def test_features_match_offline_definitions():
     assert x["log_src_prior_n"] == math.log(4) and x["log_meme_age"] == math.log(7)
     missing = features(_cand(1, 9, **{**INPUTS, "src_views_pct": None}))
     assert missing["src_views_pct"] == 0.5 and missing["src_views_missing"] == 1.0
+    assert x["log_text"] == 0.0 and x["text_missing"] == 1.0  # no ocr_result
+    text = features(_cand(1, 9, ocr_text_len=19, **INPUTS))
+    assert text["log_text"] == math.log(20) and text["text_missing"] == 0.0
+    empty = features(_cand(1, 9, ocr_text_len=0, **INPUTS))
+    assert empty["log_text"] == 0.0 and empty["text_missing"] == 0.0
+
+
+def test_eleven_feature_rows_load_and_predict_unchanged():
+    """Active rows fitted before the text features (RU v1) score exactly as before."""
+    old = [f for f in FEATURES if f not in ("log_text", "text_missing")]
+    assert len(old) == 11
+    rng = random.Random(2)
+    row = {
+        "version": 1,
+        "features": old,
+        "coefs": [rng.gauss(0, 1) for _ in old],
+        "mean": [rng.gauss(0, 1) for _ in old],
+        "scale": [rng.uniform(0.5, 2) for _ in old],
+        "intercept": 0.1,
+    }
+    m = load_model(row)
+    base = features(_cand(1, 9, **INPUTS))
+    expected = row["intercept"] + sum(
+        c * (base[f] - mu) / s for f, c, mu, s in zip(old, row["coefs"], row["mean"], row["scale"])
+    )
+    for ocr in (None, 0, 250):
+        assert m.predict(features(_cand(1, 9, ocr_text_len=ocr, **INPUTS))) == expected
 
 
 def test_features_none_without_model_inputs():
@@ -106,7 +133,7 @@ def test_load_model_rejects_unsafe_rows(bad):
 
 
 def test_decision_log_draws_uniformly_from_model_top_n():
-    cands = [_cand(100 + i, 10 + i, **INPUTS) for i in range(6)]  # model order: 105, 104, ...
+    cands = [_cand(100 + i, 10 + i, ocr_text_len=i, **INPUTS) for i in range(6)]  # 105, 104, ...
     drawn = set()
     for seed in range(60):
         log = _build_decision_log(
@@ -119,6 +146,7 @@ def test_decision_log_draws_uniformly_from_model_top_n():
     assert [by_id[m]["propensity"] for m in (105, 103, 102)] == [1 / 3, 1 / 3, 0.0]
     assert sum(c["propensity"] for c in log["candidates"]) == pytest.approx(1)
     assert by_id[105]["model_pred"] == round(math.log(16), 4)
+    assert by_id[105]["ocr_text_len"] == 5
     assert (log["policy"], log["top_n"], log["model_version"], log["score_version"]) == (
         "model_topN_v1",
         3,
@@ -339,7 +367,8 @@ async def test_training_rows_prefer_logged_inputs_unless_they_failed(monkeypatch
     labels = add_zf([{"meme_id": m, "source_id": 1, "posted_at": t, "f24": 5} for m in (1, 2, 3)])
     base = {"nlikes": 9, "ndislikes": 1, "nmemes_sent": 20, "age_days": 3, "final_score": 1.0}
     cands = {
-        1: {**base, "is_upload": False, "src_views_pct": 0.7},  # logged at decision
+        # logged at decision (OCR text came later: the refit reads it as it is now)
+        1: {**base, "is_upload": False, "src_views_pct": 0.7, "ocr_text_len": None},
         2: {**base, "is_upload": None, "src_views_pct": None},  # inputs failed then
         3: base,  # logged before the model inputs existed
     }
@@ -351,7 +380,7 @@ async def test_training_rows_prefer_logged_inputs_unless_they_failed(monkeypatch
         return [{**r, "decided_at": t, "cand": cands[r["meme_id"]]} for r in labels_]
 
     async def fake_static(meme_ids):
-        return {m: {"is_upload": True, "src_views_pct": 0.2} for m in meme_ids}
+        return {m: {"is_upload": True, "src_views_pct": 0.2, "ocr_text_len": 40} for m in meme_ids}
 
     monkeypatch.setattr(model_loop, "fetch_labels", fake_labels)
     monkeypatch.setattr(model_loop, "_picked", fake_picked)
@@ -362,6 +391,7 @@ async def test_training_rows_prefer_logged_inputs_unless_they_failed(monkeypatch
         (1.0, 0.2),
         (1.0, 0.2),
     ]
+    assert all(x["log_text"] == math.log(41) and x["text_missing"] == 0.0 for x in xs)
 
 
 @pytest.mark.asyncio

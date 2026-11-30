@@ -329,6 +329,39 @@ async def get_memes_to_describe(limit: int = 30) -> list[dict[str, Any]]:
     return await fetch_all(query)
 
 
+# The crosspost model reads OCR text length (src/crossposting/model.py). Its top-N shifts by
+# about one meme per post, so a meme logged in a recent top-N is likely picked soon: describe
+# it first. Mostly old pool memes the other tiers never reach.
+CROSSPOST_CANDIDATE_DAYS = 3
+
+
+async def get_crosspost_candidates_to_describe(limit: int) -> list[dict[str, Any]]:
+    """Unposted memes from recent crosspost top-N logs without a description, best rank first."""
+    query = text(
+        """
+        WITH cands AS (
+            SELECT (c->>'meme_id')::int AS meme_id, MIN((c->>'policy_rank')::int) AS best_rank
+            FROM crossposting_decision_log d
+            CROSS JOIN LATERAL jsonb_array_elements(d.candidates) c
+            WHERE d.decided_at >= now() - (:days * INTERVAL '1 day')
+              AND NOT COALESCE((c->>'pool_sample')::boolean, false)
+            GROUP BY 1
+        )
+        SELECT M.id, M.telegram_file_id, M.ocr_result, M.status, M.language_code
+        FROM cands C
+        INNER JOIN meme M ON M.id = C.meme_id
+        WHERE M.type = 'image'
+            AND M.status = 'ok'
+            AND M.telegram_file_id IS NOT NULL
+            AND (M.ocr_result IS NULL OR M.ocr_result->>'description' IS NULL)
+            AND COALESCE((M.ocr_result->>'describe_failures')::int, 0) < 3
+        ORDER BY C.best_rank NULLS LAST, M.id
+        LIMIT :limit
+    """
+    ).bindparams(limit=limit, days=CROSSPOST_CANDIDATE_DAYS)
+    return await fetch_all(query)
+
+
 async def increment_describe_failures(
     meme_id: int,
     existing_ocr: dict[str, Any],

@@ -92,7 +92,8 @@ async def _picked(channel: str, labels: list[dict[str, Any]], since: datetime) -
 
 async def training_rows(channel: str) -> list[dict[str, Any]]:
     """One row per labeled decision: logged bot stats and static inputs (backfilled for rows
-    logged before they existed) + the source prior as known at the decision."""
+    logged before they existed; OCR text length always as it is now) + the source prior as
+    known at the decision."""
     labels = await fetch_labels(channel, until=_now() - timedelta(hours=36))
     picked = await _picked(channel, labels, since=datetime(2000, 1, 1))
     static = await fetch_model_static_inputs([p["meme_id"] for p in picked])

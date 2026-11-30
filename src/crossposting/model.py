@@ -1,6 +1,7 @@
 """Crosspost model as data: ridge on decision-time features, scored without numpy.
 
-``ridge_dl`` (offline walk-forward 2026-11-27): 11 features of one candidate, target
+``ridge_dl`` (offline walk-forward 2026-11-27): 11 features of one candidate (+ OCR text length,
+2026-11-30; rows that list only the 11 keep scoring the same), target
 zf_24h = ln(1 + forwards at the snapshot nearest +24h) - mean over the channel's MSK week.
 The nightly flow (src/flows/crossposting/model_loop.py) fits it on every labeled decision and
 writes a ``crossposting_model`` row; posting loads the active row with ``load_model``.
@@ -28,8 +29,11 @@ FEATURES = (
     "has_caption",
     "is_upload",
     "log_meme_age",
+    "log_text",
+    "text_missing",
 )
-# Attached by service._attach_model_inputs; absent when that query failed.
+# Attached by service._attach_model_inputs; absent when that query failed. It also attaches
+# ocr_text_len: len(meme.ocr_result.text), None when the meme has no ocr_result.
 MODEL_INPUTS = ("is_upload", "src_views_pct", "src_prior_z", "src_prior_n")
 ALPHA = 10.0
 PRIOR_K = 5.0  # source prior = sum(zf) / (n + PRIOR_K)
@@ -47,6 +51,7 @@ def features(r: dict[str, Any]) -> dict[str, float] | None:
     ):
         return None
     likes, dislikes, sent, pct = r["nlikes"], r["ndislikes"], r["nmemes_sent"], r["src_views_pct"]
+    text_len = r.get("ocr_text_len")
     return {
         "ln_likes": math.log1p(likes),
         "lr": (likes + 1) / (likes + dislikes + 1),
@@ -59,6 +64,8 @@ def features(r: dict[str, Any]) -> dict[str, float] | None:
         "has_caption": float(bool(r.get("has_caption"))),
         "is_upload": float(bool(r["is_upload"])),
         "log_meme_age": math.log1p(max(r.get("age_days") or 0, 0)),
+        "log_text": math.log1p(text_len or 0),
+        "text_missing": float(text_len is None),
     }
 
 

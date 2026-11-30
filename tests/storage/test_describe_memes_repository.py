@@ -3,9 +3,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import delete, insert
 from sqlalchemy.dialects import postgresql
 
-from src.database import engine
+from src.database import crossposting_decision_log, engine
 from src.flows.storage import describe_memes_repository as repository
 from tests.factories import (
     cleanup_test_data,
@@ -237,6 +238,50 @@ async def test_get_memes_to_describe_serves_published_backlog_first(describe_que
     selected = await repository.get_memes_to_describe(limit=1)
 
     assert [row["id"] for row in selected] == [120091]
+
+
+@pytest.mark.asyncio
+async def test_get_crosspost_candidates_to_describe_ranks_recent_undescribed_top_n(
+    describe_queue_data,
+):
+    now = datetime.now(UTC).replace(tzinfo=None)
+    async with engine.connect() as conn:
+        for meme_id in range(120100, 120106):
+            await create_meme(conn, id=meme_id, meme_source_id=120000)
+        await create_meme(conn, id=120106, meme_source_id=120000, ocr_result={"description": "x"})
+        await create_meme(conn, id=120107, meme_source_id=120000, status="published")
+
+        def cand(meme_id, rank, pool_sample=False):
+            return {"meme_id": meme_id, "policy_rank": rank, "pool_sample": pool_sample}
+
+        logs = [
+            (now, [cand(120101, 3), cand(120102, 1), cand(120106, 2), cand(120103, 4, True)]),
+            (now, [cand(120104, 5), cand(120107, 6), cand(120101, 2)]),
+            (now - timedelta(days=4), [cand(120105, 1)]),  # stale log
+        ]
+        for decided_at, cands in logs:
+            await conn.execute(
+                insert(crossposting_decision_log).values(
+                    decided_at=decided_at,
+                    channel="test_ocr_queue",
+                    score_version=4,
+                    candidates=cands,
+                )
+            )
+        await conn.commit()
+
+    try:
+        selected = await repository.get_crosspost_candidates_to_describe(limit=5)
+        assert [row["id"] for row in selected] == [120102, 120101, 120104]
+        assert len(await repository.get_crosspost_candidates_to_describe(limit=1)) == 1
+    finally:
+        async with engine.connect() as conn:
+            await conn.execute(
+                delete(crossposting_decision_log).where(
+                    crossposting_decision_log.c.channel == "test_ocr_queue"
+                )
+            )
+            await conn.commit()
 
 
 @pytest.mark.parametrize(

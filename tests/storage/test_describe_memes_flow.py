@@ -80,6 +80,9 @@ async def test_flow_stops_when_run_attempt_cap_is_used(monkeypatch):
     async def memes(limit):
         return [{"id": i, "ocr_result": None} for i in range(limit)]
 
+    async def no_candidates(limit):
+        return []
+
     async def no_sleep(_s):
         return None
 
@@ -87,6 +90,7 @@ async def test_flow_stops_when_run_attempt_cap_is_used(monkeypatch):
     monkeypatch.setattr(describe_memes, "get_configured_openrouter_keys", lambda: ("key",))
     monkeypatch.setattr(describe_memes, "get_usable_openrouter_keys", usable)
     monkeypatch.setattr(describe_memes, "get_memes_to_describe", memes)
+    monkeypatch.setattr(describe_memes, "get_crosspost_candidates_to_describe", no_candidates)
     monkeypatch.setattr(describe_memes, "get_free_requests_used_today", fake_used_today)
     monkeypatch.setattr(describe_memes, "run_attempt_cap", lambda *_a: 5)
     monkeypatch.setattr(describe_memes, "describe_single_meme", fake_describe)
@@ -95,3 +99,45 @@ async def test_flow_stops_when_run_attempt_cap_is_used(monkeypatch):
     await describe_memes.describe_memes_flow.fn(batch_size=18)
 
     assert described == [0, 1, 2]  # 6 attempts >= cap 5 after the third meme
+
+
+@pytest.mark.asyncio
+async def test_flow_describes_crosspost_candidates_first_within_a_third(monkeypatch):
+    seen_limits = {}
+    described = []
+
+    async def candidates(limit):
+        seen_limits["candidates"] = limit
+        return [{"id": i, "ocr_result": None} for i in (100, 7)][:limit]
+
+    async def memes(limit):
+        seen_limits["memes"] = limit
+        return [{"id": i, "ocr_result": None} for i in range(limit)]
+
+    async def fake_describe(meme_row, _log, **_kwargs):
+        described.append(meme_row["id"])
+        return "ok"
+
+    async def usable(_log):
+        return ("key",)
+
+    async def zero():
+        return 0
+
+    async def no_sleep(_s):
+        return None
+
+    monkeypatch.setattr(describe_memes, "get_run_logger", _Log)
+    monkeypatch.setattr(describe_memes, "get_configured_openrouter_keys", lambda: ("key",))
+    monkeypatch.setattr(describe_memes, "get_usable_openrouter_keys", usable)
+    monkeypatch.setattr(describe_memes, "get_crosspost_candidates_to_describe", candidates)
+    monkeypatch.setattr(describe_memes, "get_memes_to_describe", memes)
+    monkeypatch.setattr(describe_memes, "get_free_requests_used_today", zero)
+    monkeypatch.setattr(describe_memes, "run_attempt_cap", lambda *_a: 100)
+    monkeypatch.setattr(describe_memes, "describe_single_meme", fake_describe)
+    monkeypatch.setattr(describe_memes.asyncio, "sleep", no_sleep)
+
+    await describe_memes.describe_memes_flow.fn(batch_size=9)
+
+    assert seen_limits == {"candidates": 3, "memes": 7}
+    assert described == [100, 7, 0, 1, 2, 3, 4, 5, 6]  # meme 7 not described twice

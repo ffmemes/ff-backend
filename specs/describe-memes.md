@@ -45,6 +45,10 @@ separate account without promising that platform capacity or rate limits double.
   Memes with status `ok` **and** `published` are eligible (crossposting sets
   `published`); the backlog tier serves `published` memes first, then the oldest
   pending image. Index: `ix_meme_describe_pending_published_created_at`.
+- Before those tiers, up to a third of each batch goes to undescribed memes from
+  crosspost top-N logs of the last 3 days (`get_crosspost_candidates_to_describe`):
+  the channel model reads their OCR text length, so they must be described before
+  they are picked. Same per-run attempt cap and daily budget.
 - Shared Redis counter: `openrouter:free_requests:YYYY-MM-DD` (UTC, 48h TTL).
   This existing key is retained during rollout so the current day's protection is
   never reset; its per-request ceiling is the aggregate distinct-account budget.
