@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
+# meme.ocr_result "format" values with a one-hot each (single_caption is the base).
+OCR_FORMATS = ("multi_panel", "tweet_screenshot", "photo_no_text", "chat_screenshot")
 FEATURES = (
     "ln_likes",
     "lr",
@@ -31,9 +33,14 @@ FEATURES = (
     "log_meme_age",
     "log_text",
     "text_missing",
+    "log_desc",
+    "lang_ru",
+    "lang_en",
+    *(f"fmt_{f}" for f in OCR_FORMATS),
 )
 # Attached by service._attach_model_inputs; absent when that query failed. It also attaches
-# ocr_text_len: len(meme.ocr_result.text), None when the meme has no ocr_result.
+# the meme.ocr_result content inputs: ocr_text_len (None until described), ocr_desc_len,
+# ocr_format, ocr_lang (falls back to meme.language_code).
 MODEL_INPUTS = ("is_upload", "src_views_pct", "src_prior_z", "src_prior_n")
 ALPHA = 10.0
 PRIOR_K = 5.0  # source prior = sum(zf) / (n + PRIOR_K)
@@ -52,6 +59,7 @@ def features(r: dict[str, Any]) -> dict[str, float] | None:
         return None
     likes, dislikes, sent, pct = r["nlikes"], r["ndislikes"], r["nmemes_sent"], r["src_views_pct"]
     text_len = r.get("ocr_text_len")
+    lang = (r.get("ocr_lang") or "").lower()
     return {
         "ln_likes": math.log1p(likes),
         "lr": (likes + 1) / (likes + dislikes + 1),
@@ -66,6 +74,10 @@ def features(r: dict[str, Any]) -> dict[str, float] | None:
         "log_meme_age": math.log1p(max(r.get("age_days") or 0, 0)),
         "log_text": math.log1p(text_len or 0),
         "text_missing": float(text_len is None),
+        "log_desc": math.log1p(r.get("ocr_desc_len") or 0),
+        "lang_ru": float(lang.startswith("ru")),
+        "lang_en": float(lang.startswith("en")),
+        **{f"fmt_{f}": float(r.get("ocr_format") == f) for f in OCR_FORMATS},
     }
 
 
