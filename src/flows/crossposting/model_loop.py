@@ -47,9 +47,9 @@ logger = logging.getLogger(__name__)
 
 CHANNELS = {"tgchannelru": TELEGRAM_CHANNEL_RU_LINK, "tgchannelen": TELEGRAM_CHANNEL_EN_LINK}
 MIN_TRAIN = 150
-# Default spec when no usable row is active. The OCR text features stay out: they win offline
-# only on post-hoc OCR, so a row with them is registered by hand after live coverage is checked.
-REFIT_FEATURES = tuple(f for f in FEATURES if f not in ("log_text", "text_missing"))
+# Default spec when no usable row is active: the 11 behaviour/source features. Rows with the
+# content features (OCR text, description, language, format) are registered by hand.
+REFIT_FEATURES = FEATURES[: FEATURES.index("log_text")]
 PROMOTE_EVERY = timedelta(days=7)
 # Promote the nightly version when, on the same out-of-sample posts, its walk-forward Spearman
 # beats the active model (frozen, on posts after its training window) or, with no active

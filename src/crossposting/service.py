@@ -256,7 +256,10 @@ async def fetch_labels(
 # at refit time). The same query serves posting and the nightly refit.
 _MODEL_STATIC_QUERY = """
     SELECT m.id AS meme_id, (ms.type = 'user upload') AS is_upload, v.pct AS src_views_pct,
-           length(m.ocr_result->>'text') AS ocr_text_len
+           length(m.ocr_result->>'text') AS ocr_text_len,
+           length(m.ocr_result->>'description') AS ocr_desc_len,
+           m.ocr_result->>'format' AS ocr_format,
+           COALESCE(m.ocr_result->>'language', m.language_code) AS ocr_lang
     FROM meme m
     JOIN meme_source ms ON ms.id = m.meme_source_id
     LEFT JOIN meme_raw_telegram r
@@ -281,6 +284,9 @@ async def fetch_model_static_inputs(meme_ids: list[int]) -> dict[int, dict[str, 
             "is_upload": bool(r["is_upload"]),
             "src_views_pct": _round(r["src_views_pct"], 4),
             "ocr_text_len": r["ocr_text_len"],
+            "ocr_desc_len": r["ocr_desc_len"],
+            "ocr_format": r["ocr_format"],
+            "ocr_lang": r["ocr_lang"],
         }
         for r in rows
     }
@@ -499,6 +505,9 @@ def _build_decision_log(
                 "src_prior_z": _round(row.get("src_prior_z"), 4),
                 "src_prior_n": row.get("src_prior_n"),
                 "ocr_text_len": row.get("ocr_text_len"),
+                "ocr_desc_len": row.get("ocr_desc_len"),
+                "ocr_format": row.get("ocr_format"),
+                "ocr_lang": row.get("ocr_lang"),
                 "model_pred": _round(preds[i], 4) if preds else None,
                 "policy_rank": policy_rank[i],
                 "exploit": i in exploit_set,

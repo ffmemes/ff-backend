@@ -69,7 +69,7 @@ def test_features_match_offline_definitions():
 
 def test_eleven_feature_rows_load_and_predict_unchanged():
     """Active rows fitted before the text features (RU v1) score exactly as before."""
-    old = [f for f in FEATURES if f not in ("log_text", "text_missing")]
+    old = list(model_loop.REFIT_FEATURES)
     assert len(old) == 11
     rng = random.Random(2)
     row = {
@@ -92,7 +92,18 @@ def test_eleven_feature_rows_load_and_predict_unchanged():
 def test_nightly_refit_spec_excludes_text_features():
     """Text-feature rows are registered by hand; the nightly default spec is the 11 features."""
     assert len(model_loop.REFIT_FEATURES) == 11
-    assert set(FEATURES) - set(model_loop.REFIT_FEATURES) == {"log_text", "text_missing"}
+    assert "log_text" not in model_loop.REFIT_FEATURES and "fmt_multi_panel" in FEATURES
+
+
+def test_content_features_from_ocr_result():
+    x = features(
+        _cand(1, 9, ocr_desc_len=99, ocr_format="tweet_screenshot", ocr_lang="ru", **INPUTS)
+    )
+    assert x["log_desc"] == math.log(100) and x["lang_ru"] == 1.0 and x["lang_en"] == 0.0
+    assert x["fmt_tweet_screenshot"] == 1.0 and x["fmt_multi_panel"] == 0.0
+    bare = features(_cand(1, 9, **INPUTS))
+    assert bare["log_desc"] == 0.0 and bare["lang_ru"] == bare["lang_en"] == 0.0
+    assert not any(bare[f"fmt_{f}"] for f in ("multi_panel", "photo_no_text"))
 
 
 def test_features_none_without_model_inputs():
