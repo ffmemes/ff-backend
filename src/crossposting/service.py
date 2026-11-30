@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from src.config import settings
 from src.crossposting.constants import Channel
-from src.crossposting.model import Model, add_zf, features, load_model, source_prior
+from src.crossposting.model import Model, add_zf, features, has_swear, load_model, source_prior
 from src.crossposting.scoring import (
     AB_ARMS,
     CHANNEL_PARAMS,
@@ -259,7 +259,8 @@ _MODEL_STATIC_QUERY = """
            length(m.ocr_result->>'text') AS ocr_text_len,
            length(m.ocr_result->>'description') AS ocr_desc_len,
            m.ocr_result->>'format' AS ocr_format,
-           COALESCE(m.ocr_result->>'language', m.language_code) AS ocr_lang
+           COALESCE(m.ocr_result->>'language', m.language_code) AS ocr_lang,
+           m.ocr_result->>'text' AS ocr_text
     FROM meme m
     JOIN meme_source ms ON ms.id = m.meme_source_id
     LEFT JOIN meme_raw_telegram r
@@ -287,6 +288,7 @@ async def fetch_model_static_inputs(meme_ids: list[int]) -> dict[int, dict[str, 
             "ocr_desc_len": r["ocr_desc_len"],
             "ocr_format": r["ocr_format"],
             "ocr_lang": r["ocr_lang"],
+            "ocr_swear": has_swear(r["ocr_text"]),
         }
         for r in rows
     }
@@ -508,6 +510,7 @@ def _build_decision_log(
                 "ocr_desc_len": row.get("ocr_desc_len"),
                 "ocr_format": row.get("ocr_format"),
                 "ocr_lang": row.get("ocr_lang"),
+                "ocr_swear": row.get("ocr_swear"),
                 "model_pred": _round(preds[i], 4) if preds else None,
                 "policy_rank": policy_rank[i],
                 "exploit": i in exploit_set,

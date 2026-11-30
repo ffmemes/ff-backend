@@ -15,6 +15,7 @@ from src.crossposting.model import (
     compare,
     features,
     fit_ridge,
+    has_swear,
     load_model,
     source_prior,
     spearman,
@@ -104,6 +105,26 @@ def test_content_features_from_ocr_result():
     bare = features(_cand(1, 9, **INPUTS))
     assert bare["log_desc"] == 0.0 and bare["lang_ru"] == bare["lang_en"] == 0.0
     assert not any(bare[f"fmt_{f}"] for f in ("multi_panel", "photo_no_text"))
+
+
+@pytest.mark.parametrize("text", ["Да ну нахуй", "Блять", "заебали", "what the FUCK"])
+def test_has_swear_positives(text):
+    assert has_swear(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["небо", "хлеб", "употребляя", "скука", "хуже", "ребёнок", "сукно", "a classic", "", None],
+)
+def test_has_swear_negatives(text):
+    assert not has_swear(text)
+
+
+def test_swear_feature():
+    assert features(_cand(1, 9, ocr_swear=True, **INPUTS))["swear"] == 1.0
+    assert features(_cand(1, 9, ocr_swear=False, **INPUTS))["swear"] == 0.0
+    assert features(_cand(1, 9, **INPUTS))["swear"] == 0.0  # not described yet
+    assert "swear" not in model_loop.REFIT_FEATURES
 
 
 def test_features_none_without_model_inputs():
