@@ -114,7 +114,7 @@ def test_has_swear_positives(text):
 
 @pytest.mark.parametrize(
     "text",
-    ["небо", "хлеб", "употребляя", "скука", "хуже", "ребёнок", "сукно", "a classic", "", None],
+    ["небо", "хлеб", "употребляя", "скука", "хуже", "ребёнок", "сукно", "страхуй", "застрахую", "Психую", "a classic", "", None],
 )
 def test_has_swear_negatives(text):
     assert not has_swear(text)
