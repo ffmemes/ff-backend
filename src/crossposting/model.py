@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -37,10 +38,30 @@ FEATURES = (
     "lang_ru",
     "lang_en",
     *(f"fmt_{f}" for f in OCR_FORMATS),
+    "swear",
 )
+# Profanity in the OCR text (channel-lab e8_swear: RU мат +0.006 Spearman; EN did not help).
+SWEAR_RU = re.compile(
+    r"(?<![а-яё])(?:а|о|на|по|ни|до|за|от)?ху[йёеяю]|пизд|"
+    r"(?<![а-яё])(?:[её]б(?:а|у|л|н|о|и|ё|ы)|в?ы?[её]бан|за[её]б|у[её]б|"
+    r"по[её]б|на[её]б|от[ъь]?[её]б|до[её]б|про[её]б|въеб|бля(?![хш])|мудак|мудил|пидор|пидар|залуп|"
+    r"шлюх|сук[аи])",
+    re.I,
+)
+SWEAR_EN = re.compile(
+    r"\b(?:fuck\w*|shit\w*|bitch\w*|asshole\w*|dick\w*|cunt\w*|bastard\w*|damn\w*|wtf|"
+    r"motherf\w*|piss\w*|crap\w*)\b",
+    re.I,
+)
+
+
+def has_swear(text: str | None) -> bool:
+    return bool(text) and bool(SWEAR_RU.search(text) or SWEAR_EN.search(text))
+
+
 # Attached by service._attach_model_inputs; absent when that query failed. It also attaches
 # the meme.ocr_result content inputs: ocr_text_len (None until described), ocr_desc_len,
-# ocr_format, ocr_lang (falls back to meme.language_code).
+# ocr_format, ocr_lang (falls back to meme.language_code), ocr_swear (has_swear of the text).
 MODEL_INPUTS = ("is_upload", "src_views_pct", "src_prior_z", "src_prior_n")
 ALPHA = 10.0
 PRIOR_K = 5.0  # source prior = sum(zf) / (n + PRIOR_K)
@@ -78,6 +99,7 @@ def features(r: dict[str, Any]) -> dict[str, float] | None:
         "lang_ru": float(lang.startswith("ru")),
         "lang_en": float(lang.startswith("en")),
         **{f"fmt_{f}": float(r.get("ocr_format") == f) for f in OCR_FORMATS},
+        "swear": float(bool(r.get("ocr_swear"))),
     }
 
 
