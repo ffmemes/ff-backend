@@ -107,7 +107,10 @@ def test_content_features_from_ocr_result():
     assert not any(bare[f"fmt_{f}"] for f in ("multi_panel", "photo_no_text"))
 
 
-@pytest.mark.parametrize("text", ["Да ну нахуй", "Блять", "заебали", "what the FUCK"])
+@pytest.mark.parametrize(
+    "text",
+    ["Да ну нахуй", "Блять", "заебали", "what the FUCK", "мне похую", "охуеть", "хуёвый", "дохуя"],
+)
 def test_has_swear_positives(text):
     assert has_swear(text)
 
@@ -125,6 +128,11 @@ def test_has_swear_positives(text):
         "страхуй",
         "застрахую",
         "Психую",
+        "плохую погоду",
+        "неплохую идею",
+        "тихую ночь",
+        "сухую траву",
+        "бляшки",
         "a classic",
         "",
         None,
