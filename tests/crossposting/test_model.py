@@ -86,7 +86,15 @@ def test_eleven_feature_rows_load_and_predict_unchanged():
         c * (base[f] - mu) / s for f, c, mu, s in zip(old, row["coefs"], row["mean"], row["scale"])
     )
     for ocr in (None, 0, 250):
-        assert m.predict(features(_cand(1, 9, ocr_text_len=ocr, **INPUTS))) == expected
+        x = features(_cand(1, 9, ocr_text_len=ocr, **INPUTS))
+        assert m.predict(x) == pytest.approx(expected)
+
+
+def test_predict_clips_standardized_features():
+    m = Model(1, ["a"], [1.0], [0.0], [1.0], 0.5)
+    assert m.predict({"a": 10.0}) == 0.5 + 3.0
+    assert m.predict({"a": -10.0}) == 0.5 - 3.0
+    assert m.predict({"a": 1.5}) == 0.5 + 1.5
 
 
 def test_nightly_refit_spec_excludes_text_features():

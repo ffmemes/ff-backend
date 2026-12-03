@@ -45,6 +45,8 @@ MODEL_INPUTS = ("is_upload", "src_views_pct", "src_prior_z", "src_prior_n")
 ALPHA = 10.0
 PRIOR_K = 5.0  # source prior = sum(zf) / (n + PRIOR_K)
 MSK = timedelta(hours=3)
+# missing OCR/description sits far outside rows trained on post-hoc OCR; cap extrapolation
+Z_CLIP = 3.0
 
 
 def features(r: dict[str, Any]) -> dict[str, float] | None:
@@ -93,7 +95,9 @@ class Model:
     def predict(self, x: dict[str, float]) -> float:
         """Predicted zf_24h."""
         terms = zip(self.features, self.coefs, self.mean, self.scale, strict=True)
-        return self.intercept + sum(c * (x[f] - m) / s for f, c, m, s in terms)
+        return self.intercept + sum(
+            c * min(max((x[f] - m) / s, -Z_CLIP), Z_CLIP) for f, c, m, s in terms
+        )
 
 
 def load_model(row: dict[str, Any]) -> Model:
