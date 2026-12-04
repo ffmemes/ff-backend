@@ -68,7 +68,8 @@ def test_features_match_offline_definitions():
 
 
 def test_eleven_feature_rows_load_and_predict_unchanged():
-    """Active rows fitted before the text features (RU v1) score exactly as before."""
+    """Rows fitted before the text features (RU v1) score exactly as before: none of their
+    features are in CLIP_FEATURES."""
     old = list(model_loop.REFIT_FEATURES)
     assert len(old) == 11
     rng = random.Random(2)
@@ -90,11 +91,17 @@ def test_eleven_feature_rows_load_and_predict_unchanged():
         assert m.predict(x) == pytest.approx(expected)
 
 
-def test_predict_clips_standardized_features():
-    m = Model(1, ["a"], [1.0], [0.0], [1.0], 0.5)
-    assert m.predict({"a": 10.0}) == 0.5 + 3.0
-    assert m.predict({"a": -10.0}) == 0.5 - 3.0
-    assert m.predict({"a": 1.5}) == 0.5 + 1.5
+def test_predict_clips_only_missing_content_features():
+    m = Model(1, ["log_text"], [1.0], [0.0], [1.0], 0.5)
+    assert m.predict({"log_text": 10.0}) == 0.5 + 3.0
+    assert m.predict({"log_text": -10.0}) == 0.5 - 3.0
+    assert m.predict({"log_text": 1.5}) == 0.5 + 1.5
+    m = Model(1, ["log_desc"], [1.0], [4.0], [0.5], 0.0)
+    assert m.predict({"log_desc": 0.0}) == -3.0  # z = -8, clipped
+    # rare binary flag: z(1) ≈ +10.2 is a real signal, not extrapolation
+    m = Model(1, ["has_caption"], [1.0], [0.009], [0.097], 0.0)
+    assert m.predict({"has_caption": 1.0}) == pytest.approx((1 - 0.009) / 0.097)
+    assert m.predict({"has_caption": 1.0}) > 10
 
 
 def test_nightly_refit_spec_excludes_text_features():

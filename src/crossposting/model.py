@@ -45,7 +45,9 @@ MODEL_INPUTS = ("is_upload", "src_views_pct", "src_prior_z", "src_prior_n")
 ALPHA = 10.0
 PRIOR_K = 5.0  # source prior = sum(zf) / (n + PRIOR_K)
 MSK = timedelta(hours=3)
-# missing OCR/description sits far outside rows trained on post-hoc OCR; cap extrapolation
+# missing OCR/description sits far outside rows trained on post-hoc OCR; cap extrapolation.
+# Only these: rare binary flags (has_caption, lang_en, fmt_*) legitimately score beyond 3 SD.
+CLIP_FEATURES = frozenset({"log_text", "text_missing", "log_desc"})
 Z_CLIP = 3.0
 
 
@@ -93,11 +95,12 @@ class Model:
     intercept: float
 
     def predict(self, x: dict[str, float]) -> float:
-        """Predicted zf_24h."""
-        terms = zip(self.features, self.coefs, self.mean, self.scale, strict=True)
-        return self.intercept + sum(
-            c * min(max((x[f] - m) / s, -Z_CLIP), Z_CLIP) for f, c, m, s in terms
-        )
+        """Predicted zf_24h; CLIP_FEATURES are clipped to ±Z_CLIP SD, the rest are not."""
+        total = self.intercept
+        for f, c, m, s in zip(self.features, self.coefs, self.mean, self.scale, strict=True):
+            z = (x[f] - m) / s
+            total += c * (min(max(z, -Z_CLIP), Z_CLIP) if f in CLIP_FEATURES else z)
+        return total
 
 
 def load_model(row: dict[str, Any]) -> Model:
