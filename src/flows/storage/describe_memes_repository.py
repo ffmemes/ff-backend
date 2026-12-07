@@ -5,7 +5,7 @@ from typing import Any
 from sqlalchemy import text
 
 from src.database import execute, fetch_all, fetch_one, meme
-from src.flows.storage.openrouter_vision import VISION_MODELS
+from src.flows.storage.openrouter_vision import BOOL_TAGS, VISION_MODELS
 from src.storage.deduplication.models import OCR_WATERMARK_PATTERN
 
 KNOWN_LANGUAGES = {
@@ -37,12 +37,26 @@ MEME_FORMATS = {
 }
 
 
+# ocr_result["tags_version"]: 2 = has the shareability tags (BOOL_TAGS, vulgarity, valence).
+TAGS_VERSION = 2
+VALENCES = {"positive", "negative", "neutral"}
+V2_TAGS = {*BOOL_TAGS, "vulgarity", "valence"}
+
+
 def _content_tags(result: dict[str, Any]) -> dict[str, Any]:
-    """format / relatable / politics_news; invalid or missing values → None."""
+    """format, relatable, politics_news and the v2 shareability tags; invalid → None."""
     fmt = result.get("format")
     fmt = fmt.strip().lower() if isinstance(fmt, str) else None
-    tags: dict[str, Any] = {"format": fmt if fmt in MEME_FORMATS else None}
-    for key in ("relatable", "politics_news"):
+    valence = result.get("valence")
+    valence = valence.strip().lower() if isinstance(valence, str) else None
+    vulgarity = result.get("vulgarity")
+    tags: dict[str, Any] = {
+        "format": fmt if fmt in MEME_FORMATS else None,
+        "valence": valence if valence in VALENCES else None,
+        # bool is an int subclass: True must not pass as vulgarity 1
+        "vulgarity": vulgarity if type(vulgarity) is int and 0 <= vulgarity <= 2 else None,
+    }
+    for key in ("relatable", "politics_news", *BOOL_TAGS):
         value = result.get(key)
         tags[key] = value if isinstance(value, bool) else None
     return tags
@@ -329,14 +343,17 @@ async def get_memes_to_describe(limit: int = 30) -> list[dict[str, Any]]:
     return await fetch_all(query)
 
 
-# The crosspost model reads OCR text length (src/crossposting/model.py). Its top-N shifts by
-# about one meme per post, so a meme logged in a recent top-N is likely picked soon: describe
-# it first. Mostly old pool memes the other tiers never reach.
+# The crosspost model reads OCR text length and content tags (src/crossposting/model.py). Its
+# top-N shifts by about one meme per post, so a meme logged in a recent top-N is likely picked
+# soon: describe it first. Mostly old pool memes the other tiers never reach. Then memes posted
+# to the channels since CROSSPOST_BACKFILL_SINCE, newest first: training rows for the v2 tags.
 CROSSPOST_CANDIDATE_DAYS = 3
+CROSSPOST_BACKFILL_SINCE = datetime(2026, 4, 1)  # naive, like crossposting.created_at
 
 
 async def get_crosspost_candidates_to_describe(limit: int) -> list[dict[str, Any]]:
-    """Unposted memes from recent crosspost top-N logs without a description, best rank first."""
+    """Recent top-N candidates (best rank first), then posted memes (newest first), that lack a
+    description or the v2 tags."""
     query = text(
         """
         WITH cands AS (
@@ -346,19 +363,34 @@ async def get_crosspost_candidates_to_describe(limit: int) -> list[dict[str, Any
             WHERE d.decided_at >= now() - (:days * INTERVAL '1 day')
               AND NOT COALESCE((c->>'pool_sample')::boolean, false)
             GROUP BY 1
+        ),
+        posted AS (
+            SELECT meme_id, MAX(created_at) AS posted_at
+            FROM crossposting
+            WHERE created_at >= :since
+            GROUP BY 1
+        ),
+        queue AS (
+            SELECT COALESCE(C.meme_id, P.meme_id) AS meme_id, C.best_rank, P.posted_at
+            FROM cands C
+            FULL JOIN posted P ON P.meme_id = C.meme_id
         )
         SELECT M.id, M.telegram_file_id, M.ocr_result, M.status, M.language_code
-        FROM cands C
-        INNER JOIN meme M ON M.id = C.meme_id
+        FROM queue Q
+        INNER JOIN meme M ON M.id = Q.meme_id
         WHERE M.type = 'image'
-            AND M.status = 'ok'
+            AND M.status IN ('ok', 'published')
             AND M.telegram_file_id IS NOT NULL
-            AND (M.ocr_result IS NULL OR M.ocr_result->>'description' IS NULL)
+            AND (
+                M.ocr_result IS NULL
+                OR M.ocr_result->>'description' IS NULL
+                OR M.ocr_result->>'tags_version' IS NULL
+            )
             AND COALESCE((M.ocr_result->>'describe_failures')::int, 0) < 3
-        ORDER BY C.best_rank NULLS LAST, M.id
+        ORDER BY Q.best_rank NULLS LAST, Q.posted_at DESC NULLS LAST, M.id
         LIMIT :limit
     """
-    ).bindparams(limit=limit, days=CROSSPOST_CANDIDATE_DAYS)
+    ).bindparams(limit=limit, days=CROSSPOST_CANDIDATE_DAYS, since=CROSSPOST_BACKFILL_SINCE)
     return await fetch_all(query)
 
 
@@ -379,6 +411,14 @@ async def save_meme_description(
     existing_ocr: dict[str, Any],
     result: dict[str, Any],
 ) -> dict[str, Any]:
+    if existing_ocr.get("description"):
+        # Tag backfill of an already described meme: add only the v2 tags, so the text,
+        # description, language, format and relatable that live models and the score read stay.
+        tags = {k: v for k, v in _content_tags(result).items() if k in V2_TAGS}
+        merged = {**existing_ocr, **tags, "tags_version": TAGS_VERSION}
+        await fetch_one(meme.update().where(meme.c.id == meme_id).values(ocr_result=merged))
+        return merged
+
     ocr_text = _text_or_empty(result.get("ocr_text"))
     description = _text_or_empty(result.get("description"))
     language = _text_or_empty(result.get("language"))
@@ -401,6 +441,7 @@ async def save_meme_description(
         # Meme text language (ISO 639-1) or "none". Older rows lack this key.
         "language": language_code,
         **_content_tags(result),
+        "tags_version": TAGS_VERSION,
     }
 
     if not existing_ocr.get("text"):

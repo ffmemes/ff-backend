@@ -413,3 +413,13 @@ def test_parse_vision_response_regex_fallback_keeps_content_tags():
     )
     assert out["format"] == "multi_panel"
     assert out["relatable"] is False and out["politics_news"] is True
+
+
+def test_parse_vision_response_regex_fallback_keeps_v2_tags():
+    out = openrouter_vision._parse_vision_response(
+        '{"ocr_text": "x", "description": "d", "addressable": true, "vulgarity": 2, '
+        '"valence": "positive", "it_work": "false", "fits_ru_audience": true'
+    )
+    assert out["addressable"] is True and out["it_work"] is False
+    assert out["vulgarity"] == 2 and out["valence"] == "positive"
+    assert out["fits_ru_audience"] is True and "fits_en_audience" not in out

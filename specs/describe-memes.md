@@ -16,6 +16,15 @@ experiment (`experiments/2026-10-31-crosspost-content-tags.md`):
 
 Missing or invalid values are stored as null. Older rows do not have these keys.
 
+Since 2026-12 (`tags_version: 2`), shareability tags for the channel model, defined
+as in the blind-label codebook (`docs/analyst/research/2026-10-30-forward-drivers/codebook.md`):
+`addressable`, `needs_context`, `timely`, `it_work`, `stock_template`,
+`fits_ru_audience`, `fits_en_audience` (bool), `vulgarity` (0/1/2), `valence`
+(positive/negative/neutral). The crosspost tier re-describes recent top-N
+candidates and memes posted since 2026-04-01 that lack `tags_version`; on an
+already described meme it adds only these keys and leaves text, description,
+language, format and relatable unchanged.
+
 ## Business Goal
 
 Use OpenRouter's free vision tier to process memes every day with **zero paid spend**. Throughput is useful, but consistency is the main goal: accept 429s/timeouts/invalid model output as normal free-tier backpressure, try another free model when possible, then retry later.

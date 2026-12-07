@@ -111,6 +111,8 @@ async def describe_single_meme(
         return "failed"
 
     merged = await save_meme_description(meme_id, existing_ocr, result)
+    if existing_ocr.get("description"):
+        return "ok"  # tag backfill: text unchanged, dedup already ran on the first describe
     dedup_result = await deduplicate_described_meme(
         meme_id,
         merged.get("text", ""),

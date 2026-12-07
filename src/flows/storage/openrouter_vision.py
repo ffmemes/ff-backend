@@ -48,6 +48,17 @@ VISION_MODELS = [
     # JSON/empty content (see specs/describe-memes.md).
 ]
 
+# Boolean shareability tags (TAGS_VERSION 2); vulgarity (0-2) and valence are parsed separately.
+BOOL_TAGS = (
+    "addressable",
+    "needs_context",
+    "timely",
+    "it_work",
+    "stock_template",
+    "fits_ru_audience",
+    "fits_en_audience",
+)
+
 DESCRIBE_PROMPT = (
     "You are analyzing a meme image. Extract the following:\n\n"
     "1. OCR_TEXT: ALL text visible in the image, exactly as written. "
@@ -65,9 +76,28 @@ DESCRIBE_PROMPT = (
     'situation ("that\'s me/us"), else false.\n\n'
     "6. POLITICS_NEWS: true if about politics, government, laws/bans "
     "or a news event, else false.\n\n"
+    # Shareability tags (TAGS_VERSION 2): blind-label codebook definitions,
+    # docs/analyst/research/2026-10-30-forward-drivers/codebook.md.
+    "7. ADDRESSABLE: true if a typical viewer would send it to a SPECIFIC person "
+    '("this is us", "you do this", tag-a-friend, couple/friend/family dynamics).\n\n'
+    "8. NEEDS_CONTEXT: true if it needs niche knowledge to get "
+    "(a specific game, programming, a news event, a subculture).\n\n"
+    "9. TIMELY: true if tied to a current event or date (news, holiday, season).\n\n"
+    "10. VULGARITY: 0 clean, 1 mild innuendo or swearing, 2 explicit or crude.\n\n"
+    "11. VALENCE: emotional tone, one of positive, negative, neutral.\n\n"
+    "12. IT_WORK: true if the joke is about programming, IT, AI tools or office work "
+    "(job, colleagues, interviews, calls).\n\n"
+    "13. STOCK_TEMPLATE: true if built on a widely known reusable meme template "
+    "or a stock photo (distracted boyfriend, drake, office stock).\n\n"
+    "14. FITS_RU_AUDIENCE / FITS_EN_AUDIENCE: true if a typical 18-35 Russian-speaking "
+    "/ English-speaking Telegram user would understand and enjoy it.\n\n"
     "Respond with ONLY valid JSON, no markdown fences:\n"
     '{"ocr_text": "...", "description": "...", "language": "...", '
-    '"format": "...", "relatable": true or false, "politics_news": true or false}'
+    '"format": "...", "relatable": true or false, "politics_news": true or false, '
+    '"addressable": true or false, "needs_context": true or false, '
+    '"timely": true or false, "vulgarity": 0, "valence": "...", '
+    '"it_work": true or false, "stock_template": true or false, '
+    '"fits_ru_audience": true or false, "fits_en_audience": true or false}'
 )
 
 RATE_LIMITED = "__rate_limited"
@@ -519,17 +549,20 @@ def _parse_vision_response(raw_content: str) -> dict:
         pass
 
     result = {}
-    for key in ("ocr_text", "description", "language", "format"):
+    for key in ("ocr_text", "description", "language", "format", "valence"):
         match = re.search(rf'"{key}"\s*:\s*"((?:[^"\\]|\\.)*)"', content, re.DOTALL)
         if match:
             try:
                 result[key] = json.loads(f'"{match.group(1)}"')
             except json.JSONDecodeError:
                 result[key] = match.group(1)
-    for key in ("relatable", "politics_news"):
+    for key in ("relatable", "politics_news", *BOOL_TAGS):
         match = re.search(rf'"{key}"\s*:\s*"?(true|false)"?', content, re.IGNORECASE)
         if match:
             result[key] = match.group(1).lower() == "true"
+    match = re.search(r'"vulgarity"\s*:\s*"?([012])"?', content)
+    if match:
+        result["vulgarity"] = int(match.group(1))
     if result:
         return result
 
