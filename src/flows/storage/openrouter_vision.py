@@ -95,7 +95,7 @@ DESCRIBE_PROMPT = (
     '{"ocr_text": "...", "description": "...", "language": "...", '
     '"format": "...", "relatable": true or false, "politics_news": true or false, '
     '"addressable": true or false, "needs_context": true or false, '
-    '"timely": true or false, "vulgarity": 0, "valence": "...", '
+    '"timely": true or false, "vulgarity": 0, 1 or 2, "valence": "...", '
     '"it_work": true or false, "stock_template": true or false, '
     '"fits_ru_audience": true or false, "fits_en_audience": true or false}'
 )
@@ -560,7 +560,7 @@ def _parse_vision_response(raw_content: str) -> dict:
         match = re.search(rf'"{key}"\s*:\s*"?(true|false)"?', content, re.IGNORECASE)
         if match:
             result[key] = match.group(1).lower() == "true"
-    match = re.search(r'"vulgarity"\s*:\s*"?([012])"?', content)
+    match = re.search(r'"vulgarity"\s*:\s*"?([012])(?![\d.])', content)
     if match:
         result["vulgarity"] = int(match.group(1))
     if result:

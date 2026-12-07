@@ -21,9 +21,11 @@ as in the blind-label codebook (`docs/analyst/research/2026-10-30-forward-driver
 `addressable`, `needs_context`, `timely`, `it_work`, `stock_template`,
 `fits_ru_audience`, `fits_en_audience` (bool), `vulgarity` (0/1/2), `valence`
 (positive/negative/neutral). The crosspost tier re-describes recent top-N
-candidates and memes posted since 2026-04-01 that lack `tags_version`; on an
-already described meme it adds only these keys and leaves text, description,
-language, format and relatable unchanged.
+candidates and memes posted since 2026-04-01 that lack `tags_version`. On an
+already described meme (`description` key present, even empty) it adds only these
+keys plus `tags_model`, leaves text, description, language, format and relatable
+unchanged and skips dedup. `tags_version` is set only when at least one v2 tag
+parsed; a backfill answer without any counts as a describe failure.
 
 ## Business Goal
 

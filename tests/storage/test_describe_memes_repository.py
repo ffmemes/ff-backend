@@ -3,10 +3,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, insert
+from sqlalchemy import delete, insert, select
 from sqlalchemy.dialects import postgresql
 
-from src.database import crossposting, crossposting_decision_log, engine
+from src.database import crossposting, crossposting_decision_log, engine, meme
 from src.flows.storage import describe_memes_repository as repository
 from tests.factories import (
     cleanup_test_data,
@@ -433,17 +433,19 @@ async def test_save_meme_description_stores_v2_shareability_tags(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_tag_backfill_keeps_existing_text_description_and_tags(monkeypatch):
-    monkeypatch.setattr(repository, "fetch_one", AsyncMock(return_value={}))
+async def test_tag_backfill_writes_only_v2_tags_to_db(describe_queue_data):
     existing = {
         "text": "old text",
-        "description": "old description",
+        "description": "",  # described before, model returned no description
         "language": "ru",
         "model": "old-model:free",
         "format": "single_caption",
         "relatable": None,
         "describe_failures": 1,
     }
+    async with engine.connect() as conn:
+        await create_meme(conn, id=120120, meme_source_id=120000, ocr_result=existing)
+        await conn.commit()
     result = {
         "ocr_text": "new text",
         "description": "new description",
@@ -455,8 +457,35 @@ async def test_tag_backfill_keeps_existing_text_description_and_tags(monkeypatch
         "__model": "new-model:free",
     }
 
-    merged = await repository.save_meme_description(42, existing, result)
+    merged = await repository.save_meme_description(120120, existing, result)
 
-    assert {k: merged[k] for k in existing} == existing  # relatable stays None
-    assert merged["addressable"] is True and merged["vulgarity"] == 0
-    assert merged["tags_version"] == 2
+    async with engine.connect() as conn:
+        stored = (
+            await conn.execute(select(meme.c.ocr_result).where(meme.c.id == 120120))
+        ).scalar_one()
+    assert stored == merged
+    assert {k: stored[k] for k in existing} == existing  # relatable stays None
+    assert stored["addressable"] is True and stored["vulgarity"] == 0
+    assert stored["tags_version"] == 2 and stored["tags_model"] == "new-model:free"
+
+
+@pytest.mark.asyncio
+async def test_tag_backfill_without_v2_tags_counts_a_failure(monkeypatch):
+    execute = AsyncMock()
+    monkeypatch.setattr(repository, "execute", execute)
+    existing = {"text": "t", "description": "d"}
+
+    merged = await repository.save_meme_description(42, existing, {"ocr_text": "t"})
+
+    assert merged == existing
+    stored = execute.await_args.args[0].compile().params["ocr_result"]
+    assert stored["describe_failures"] == 1 and "tags_version" not in stored
+
+
+@pytest.mark.asyncio
+async def test_first_describe_without_v2_tags_is_not_stamped(monkeypatch):
+    monkeypatch.setattr(repository, "fetch_one", AsyncMock(return_value={}))
+
+    merged = await repository.save_meme_description(42, {}, {"ocr_text": "t", "description": "d"})
+
+    assert merged["description"] == "d" and "tags_version" not in merged

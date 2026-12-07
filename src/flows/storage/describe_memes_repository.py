@@ -43,6 +43,11 @@ VALENCES = {"positive", "negative", "neutral"}
 V2_TAGS = {*BOOL_TAGS, "vulgarity", "valence"}
 
 
+def is_tag_backfill(existing_ocr: dict[str, Any]) -> bool:
+    """Already described (description key present, even ""): only the v2 tags may be added."""
+    return existing_ocr.get("description") is not None
+
+
 def _content_tags(result: dict[str, Any]) -> dict[str, Any]:
     """format, relatable, politics_news and the v2 shareability tags; invalid → None."""
     fmt = result.get("format")
@@ -411,12 +416,21 @@ async def save_meme_description(
     existing_ocr: dict[str, Any],
     result: dict[str, Any],
 ) -> dict[str, Any]:
-    if existing_ocr.get("description"):
-        # Tag backfill of an already described meme: add only the v2 tags, so the text,
-        # description, language, format and relatable that live models and the score read stay.
-        tags = {k: v for k, v in _content_tags(result).items() if k in V2_TAGS}
-        merged = {**existing_ocr, **tags, "tags_version": TAGS_VERSION}
-        await fetch_one(meme.update().where(meme.c.id == meme_id).values(ocr_result=merged))
+    tags = _content_tags(result)
+    has_v2 = any(tags[k] is not None for k in V2_TAGS)
+    if is_tag_backfill(existing_ocr):
+        # Add only the v2 tags, so the text, description, language, format and relatable
+        # that live models and the score read stay as they were.
+        if not has_v2:
+            await increment_describe_failures(meme_id, existing_ocr, "no v2 tags")
+            return existing_ocr
+        merged = {
+            **existing_ocr,
+            **{k: v for k, v in tags.items() if k in V2_TAGS},
+            "tags_version": TAGS_VERSION,
+            "tags_model": result.get("__model", VISION_MODELS[0]),
+        }
+        await execute(meme.update().where(meme.c.id == meme_id).values(ocr_result=merged))
         return merged
 
     ocr_text = _text_or_empty(result.get("ocr_text"))
@@ -440,9 +454,10 @@ async def save_meme_description(
         "description": description,
         # Meme text language (ISO 639-1) or "none". Older rows lack this key.
         "language": language_code,
-        **_content_tags(result),
-        "tags_version": TAGS_VERSION,
+        **tags,
     }
+    if has_v2:  # else the crosspost tier queues it again for the tags only
+        merged["tags_version"] = TAGS_VERSION
 
     if not existing_ocr.get("text"):
         merged["text"] = ocr_text
