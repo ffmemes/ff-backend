@@ -41,6 +41,7 @@ from src.flows.storage.describe_memes_repository import (
     get_crosspost_candidates_to_describe,
     get_memes_to_describe,
     increment_describe_failures,
+    is_tag_backfill,
     save_meme_description,
 )
 from src.flows.storage.openrouter_vision import (
@@ -111,6 +112,8 @@ async def describe_single_meme(
         return "failed"
 
     merged = await save_meme_description(meme_id, existing_ocr, result)
+    if is_tag_backfill(existing_ocr):
+        return "ok"  # tag backfill: text unchanged, dedup already ran on the first describe
     dedup_result = await deduplicate_described_meme(
         meme_id,
         merged.get("text", ""),

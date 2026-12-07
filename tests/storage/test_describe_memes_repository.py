@@ -3,10 +3,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, insert
+from sqlalchemy import delete, insert, select
 from sqlalchemy.dialects import postgresql
 
-from src.database import crossposting_decision_log, engine
+from src.database import crossposting, crossposting_decision_log, engine, meme
 from src.flows.storage import describe_memes_repository as repository
 from tests.factories import (
     cleanup_test_data,
@@ -241,22 +241,30 @@ async def test_get_memes_to_describe_serves_published_backlog_first(describe_que
 
 
 @pytest.mark.asyncio
-async def test_get_crosspost_candidates_to_describe_ranks_recent_undescribed_top_n(
+async def test_get_crosspost_candidates_to_describe_ranks_top_n_then_posted_backfill(
     describe_queue_data,
 ):
     now = datetime.now(UTC).replace(tzinfo=None)
+    tagged = {"description": "x", "tags_version": 2}
     async with engine.connect() as conn:
         for meme_id in range(120100, 120106):
             await create_meme(conn, id=meme_id, meme_source_id=120000)
+        # described before the v2 tags: queued again for the tags
         await create_meme(conn, id=120106, meme_source_id=120000, ocr_result={"description": "x"})
         await create_meme(conn, id=120107, meme_source_id=120000, status="published")
+        await create_meme(conn, id=120108, meme_source_id=120000, ocr_result=tagged)
+        for meme_id in (120110, 120111, 120112, 120113):
+            await create_meme(conn, id=meme_id, meme_source_id=120000, status="published")
+        await create_meme(
+            conn, id=120114, meme_source_id=120000, status="published", ocr_result=tagged
+        )
 
         def cand(meme_id, rank, pool_sample=False):
             return {"meme_id": meme_id, "policy_rank": rank, "pool_sample": pool_sample}
 
         logs = [
             (now, [cand(120101, 3), cand(120102, 1), cand(120106, 2), cand(120103, 4, True)]),
-            (now, [cand(120104, 5), cand(120107, 6), cand(120101, 2)]),
+            (now, [cand(120104, 5), cand(120107, 6), cand(120101, 2), cand(120108, 1)]),
             (now - timedelta(days=4), [cand(120105, 1)]),  # stale log
         ]
         for decided_at, cands in logs:
@@ -268,19 +276,38 @@ async def test_get_crosspost_candidates_to_describe_ranks_recent_undescribed_top
                     candidates=cands,
                 )
             )
+        posts = [
+            (120110, now - timedelta(days=30)),
+            (120111, now - timedelta(days=2)),
+            (120112, datetime(2026, 3, 1)),  # before the backfill window
+            (120113, now - timedelta(days=10)),
+            (120114, now - timedelta(days=1)),  # already tagged
+        ]
+        for meme_id, posted_at in posts:
+            await conn.execute(
+                insert(crossposting).values(
+                    channel="test_ocr_queue", meme_id=meme_id, created_at=posted_at
+                )
+            )
         await conn.commit()
 
     try:
-        selected = await repository.get_crosspost_candidates_to_describe(limit=5)
-        assert [row["id"] for row in selected] == [120102, 120101, 120104]
+        selected = await repository.get_crosspost_candidates_to_describe(limit=20)
+        assert [row["id"] for row in selected] == [
+            120102,
+            120101,
+            120106,
+            120104,
+            120107,
+            120111,
+            120113,
+            120110,
+        ]
         assert len(await repository.get_crosspost_candidates_to_describe(limit=1)) == 1
     finally:
         async with engine.connect() as conn:
-            await conn.execute(
-                delete(crossposting_decision_log).where(
-                    crossposting_decision_log.c.channel == "test_ocr_queue"
-                )
-            )
+            for table in (crossposting_decision_log, crossposting):
+                await conn.execute(delete(table).where(table.c.channel == "test_ocr_queue"))
             await conn.commit()
 
 
@@ -374,3 +401,91 @@ async def test_save_meme_description_stores_content_tags(monkeypatch, tags, expe
     )
 
     assert (merged["format"], merged["relatable"], merged["politics_news"]) == expected
+
+
+@pytest.mark.asyncio
+async def test_save_meme_description_stores_v2_shareability_tags(monkeypatch):
+    monkeypatch.setattr(repository, "fetch_one", AsyncMock(return_value={}))
+    tags = {
+        "addressable": True,
+        "needs_context": False,
+        "timely": "no",
+        "vulgarity": 2,
+        "valence": " Negative ",
+        "it_work": True,
+        "stock_template": False,
+        "fits_ru_audience": True,
+        "fits_en_audience": False,
+    }
+
+    merged = await repository.save_meme_description(
+        42, {}, {"ocr_text": "t", "description": "d", "language": "ru", **tags}
+    )
+
+    assert merged["tags_version"] == 2
+    assert merged["timely"] is None and merged["valence"] == "negative"
+    assert merged["vulgarity"] == 2 and merged["addressable"] is True
+    for bad in (True, 3, -1, "1"):
+        out = await repository.save_meme_description(
+            42, {}, {"ocr_text": "t", "description": "d", "vulgarity": bad}
+        )
+        assert out["vulgarity"] is None
+
+
+@pytest.mark.asyncio
+async def test_tag_backfill_writes_only_v2_tags_to_db(describe_queue_data):
+    existing = {
+        "text": "old text",
+        "description": "",  # described before, model returned no description
+        "language": "ru",
+        "model": "old-model:free",
+        "format": "single_caption",
+        "relatable": None,
+        "describe_failures": 1,
+    }
+    async with engine.connect() as conn:
+        await create_meme(conn, id=120120, meme_source_id=120000, ocr_result=existing)
+        await conn.commit()
+    result = {
+        "ocr_text": "new text",
+        "description": "new description",
+        "language": "en",
+        "format": "multi_panel",
+        "relatable": True,
+        "addressable": True,
+        "vulgarity": 0,
+        "__model": "new-model:free",
+    }
+
+    merged = await repository.save_meme_description(120120, existing, result)
+
+    async with engine.connect() as conn:
+        stored = (
+            await conn.execute(select(meme.c.ocr_result).where(meme.c.id == 120120))
+        ).scalar_one()
+    assert stored == merged
+    assert {k: stored[k] for k in existing} == existing  # relatable stays None
+    assert stored["addressable"] is True and stored["vulgarity"] == 0
+    assert stored["tags_version"] == 2 and stored["tags_model"] == "new-model:free"
+
+
+@pytest.mark.asyncio
+async def test_tag_backfill_without_v2_tags_counts_a_failure(monkeypatch):
+    execute = AsyncMock()
+    monkeypatch.setattr(repository, "execute", execute)
+    existing = {"text": "t", "description": "d"}
+
+    merged = await repository.save_meme_description(42, existing, {"ocr_text": "t"})
+
+    assert merged == existing
+    stored = execute.await_args.args[0].compile().params["ocr_result"]
+    assert stored["describe_failures"] == 1 and "tags_version" not in stored
+
+
+@pytest.mark.asyncio
+async def test_first_describe_without_v2_tags_is_not_stamped(monkeypatch):
+    monkeypatch.setattr(repository, "fetch_one", AsyncMock(return_value={}))
+
+    merged = await repository.save_meme_description(42, {}, {"ocr_text": "t", "description": "d"})
+
+    assert merged["description"] == "d" and "tags_version" not in merged
