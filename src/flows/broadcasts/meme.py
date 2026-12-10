@@ -7,6 +7,7 @@ from src.broadcasts.exploration import MAX_ENROLLMENTS_PER_RUN, dispatch_opportu
 from src.broadcasts.service import (
     drop_holdout,
     get_monthly_reminder_user_ids,
+    get_push_capped_user_ids,
     get_user_ids_active_minutes_ago,
     send_meme_broadcast,
 )
@@ -20,6 +21,9 @@ CADENCE_HOLDOUT_EXPERIMENT = "broadcast_cadence_holdout_v1"
 # Per-step no-push share; 48h has no holdout.
 CADENCE_HOLDOUT_PCT = {"15m": 15, "24h": 15, "1w": 20, "2w": 20, "4w": 20}
 MONTHLY_REMINDER_EXPERIMENT = "monthly_reminder_v1"
+# Capped users in the 15% holdout still get the push, to measure what the cap costs.
+PUSH_CAP_EXPERIMENT = "push_cap_v1"
+PUSH_CAP_HOLDOUT_PCT = 15
 
 _BROADCAST_FLOW_OPTS = dict(
     retries=1,
@@ -70,6 +74,10 @@ async def _broadcast_cadence_step(step: str, from_minutes_ago: int, to_minutes_a
     holdout_pct = CADENCE_HOLDOUT_PCT.get(step)
     if holdout_pct and settings.BROADCAST_CADENCE_HOLDOUT_ENABLED:
         user_ids = await drop_holdout(f"{CADENCE_HOLDOUT_EXPERIMENT}_{step}", user_ids, holdout_pct)
+    if settings.BROADCAST_PUSH_CAP_ENABLED:
+        capped = await get_push_capped_user_ids(user_ids)
+        skip = set(await drop_holdout(PUSH_CAP_EXPERIMENT, sorted(capped), PUSH_CAP_HOLDOUT_PCT))
+        user_ids = [u for u in user_ids if u not in skip]
     if step == "1w":
         for index, user_id in enumerate(user_ids):
             try:

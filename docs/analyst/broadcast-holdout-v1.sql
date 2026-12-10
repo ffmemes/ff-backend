@@ -22,7 +22,7 @@ WITH A AS (
     FROM experiment_assignment EA
     JOIN "user" U ON U.id = EA.user_id
     WHERE EA.experiment_id LIKE 'broadcast_cadence_holdout_v1_%'
-       OR EA.experiment_id = 'monthly_reminder_v1'
+       OR EA.experiment_id IN ('monthly_reminder_v1', 'push_cap_v1')
 ),
 
 PER_USER AS (

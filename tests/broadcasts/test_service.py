@@ -16,6 +16,7 @@ from src.broadcasts.service import (
     drop_holdout,
     get_all_non_blocked_users,
     get_monthly_reminder_user_ids,
+    get_push_capped_user_ids,
     get_user_ids_active_minutes_ago,
     get_users_inactive_since_days,
     get_users_with_language,
@@ -65,7 +66,7 @@ async def _cleanup() -> None:
             delete(user_meme_reaction).where(user_meme_reaction.c.user_id.in_(TEST_USER_IDS))
         )
         await conn.execute(delete(user_stats).where(user_stats.c.user_id.in_(TEST_USER_IDS)))
-        await conn.execute(delete(meme).where(meme.c.id == TEST_MEME_ID))
+        await conn.execute(delete(meme).where(meme.c.id.between(TEST_MEME_ID, TEST_MEME_ID + 3)))
         await conn.execute(delete(meme_source).where(meme_source.c.id == TEST_MEME_ID))
         await conn.execute(delete(user_language).where(user_language.c.user_id.in_(TEST_USER_IDS)))
         await conn.execute(delete(user_tg).where(user_tg.c.id.in_(TEST_USER_IDS)))
@@ -287,3 +288,33 @@ async def test_drop_holdout_is_deterministic_and_logged() -> None:
     assert 0 < len(treated) < 100
     assert assign.await_count == 100
     assert {c.args[2] for c in assign.await_args_list} == {"treatment", "holdout"}
+
+
+@pytest.mark.asyncio
+async def test_push_cap_by_daily_count_and_gap(cleanup_broadcast_users) -> None:
+    now = datetime.utcnow()
+    # user -> hours ago of broadcast pushes (an organic row must not count)
+    pushes = {
+        ACTIVE_USER_ID: [3, 5, 7],  # 3 in 24h -> capped
+        ACTIVE_ADMIN_ID: [1],  # last push 1h ago -> capped
+        WAITLIST_USER_ID: [3, 30],  # 1 in 24h, 3h ago -> free
+    }
+    async with engine.connect() as conn:
+        await create_meme_source(conn, id=TEST_MEME_ID)
+        for i in range(4):
+            await create_meme(conn, id=TEST_MEME_ID + i, meme_source_id=TEST_MEME_ID)
+        for user_id, hours in pushes.items():
+            await create_user(conn, id=user_id)
+            for i, h in enumerate(hours):
+                await create_reaction(
+                    conn,
+                    user_id=user_id,
+                    meme_id=TEST_MEME_ID + i,
+                    recommended_by="broadcast_reengagement_hq",
+                    sent_at=now - timedelta(hours=h),
+                )
+        await create_reaction(conn, user_id=WAITLIST_USER_ID, meme_id=TEST_MEME_ID + 3, sent_at=now)
+        await conn.commit()
+
+    assert await get_push_capped_user_ids(list(pushes)) == {ACTIVE_USER_ID, ACTIVE_ADMIN_ID}
+    assert await get_push_capped_user_ids([]) == set()
