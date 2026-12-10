@@ -14,6 +14,8 @@ sentry-sdk==2.73.*
 
 # prefect + worker
 prefect==3.6.*
+# prefect imports orjson (unpatched RCE, 2026-12); [orjson] shim redirects it to the fixed fork
+meteorjson[orjson]==3.13.*
 beautifulsoup4==4.15.*
 lxml==6.1.*
 

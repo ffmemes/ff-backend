@@ -1,6 +1,9 @@
+import json
 import logging
+from datetime import date, time
+from enum import Enum
+from uuid import UUID
 
-import orjson
 from redis.exceptions import ResponseError
 
 from redis import asyncio as aioredis
@@ -8,6 +11,22 @@ from src.config import settings
 from src.constants import Environment
 
 logger = logging.getLogger(__name__)
+
+
+def _json_default(o):
+    # matches what orjson serialized natively before (orjson dropped: unpatched RCE, 2026-12)
+    if isinstance(o, (date, time)):
+        return o.isoformat()
+    if isinstance(o, Enum):
+        return o.value
+    if isinstance(o, UUID):
+        return str(o)
+    raise TypeError(f"{type(o).__name__} is not JSON serializable")
+
+
+def _dumps(obj) -> str:
+    return json.dumps(obj, default=_json_default)
+
 
 _pool_kwargs: dict = dict(
     max_connections=settings.REDIS_MAX_CONNECTIONS,
@@ -45,7 +64,7 @@ async def get_all_memes_in_queue_by_key(key: str) -> list[dict]:
     except ResponseError:
         await _delete_if_wrong_type(key)
         return []
-    return [orjson.loads(meme) for meme in memes]
+    return [json.loads(meme) for meme in memes]
 
 
 async def pop_meme_from_queue_by_key(key: str) -> dict | None:
@@ -54,7 +73,7 @@ async def pop_meme_from_queue_by_key(key: str) -> dict | None:
     except ResponseError:
         await _delete_if_wrong_type(key)
         return None
-    return orjson.loads(meme) if meme else None
+    return json.loads(meme) if meme else None
 
 
 async def clear_meme_queue_by_key(key: str) -> None:
@@ -70,7 +89,7 @@ async def get_meme_queue_length_by_key(key: str) -> int:
 
 
 async def add_memes_to_queue_by_key(key: str, memes: list[dict], expire: int = 3600) -> None:
-    jsoned_memes = [orjson.dumps(meme) for meme in memes]
+    jsoned_memes = [_dumps(meme) for meme in memes]
     try:
         async with redis_client.pipeline(transaction=True) as pipe:
             await pipe.rpush(key, *jsoned_memes)
@@ -90,8 +109,8 @@ def get_user_info_key(user_id: int) -> str:
 
 async def get_user_info_by_key(key: str) -> dict | None:
     user_info = await redis_client.get(key)
-    return orjson.loads(user_info) if user_info else None
+    return json.loads(user_info) if user_info else None
 
 
 async def set_user_info_by_key(key: str, user_info: dict) -> None:
-    await redis_client.set(key, orjson.dumps(user_info), ex=60 * 60 * 1)  # 1h cache
+    await redis_client.set(key, _dumps(user_info), ex=60 * 60 * 1)  # 1h cache
