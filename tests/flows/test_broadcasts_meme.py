@@ -38,9 +38,30 @@ async def test_weekly_content_enrollment_respects_existing_silent_holdout(monkey
     holdout = AsyncMock(return_value=[11, 33])
     dispatch = AsyncMock(side_effect=[RuntimeError("single-user failure"), "accepted"])
     monkeypatch.setattr(broadcast_meme, "drop_holdout", holdout)
+    monkeypatch.setattr(broadcast_meme, "get_push_capped_user_ids", AsyncMock(return_value=set()))
     monkeypatch.setattr(broadcast_meme, "dispatch_opportunity", dispatch)
     monkeypatch.setattr(broadcast_meme.asyncio, "sleep", AsyncMock())
     monkeypatch.setattr(broadcast_meme, "get_run_logger", lambda: logging.getLogger())
     await broadcast_meme._broadcast_cadence_step("1w", 10080, 10140)
     holdout.assert_awaited_once_with("broadcast_cadence_holdout_v1_1w", [11, 22, 33], 20)
     assert [call.args[0] for call in dispatch.await_args_list] == [11, 33]
+
+
+@pytest.mark.asyncio
+async def test_push_cap_skips_capped_users_except_holdout(monkeypatch):
+    monkeypatch.setattr(broadcast_meme.settings, "BROADCAST_CADENCE_HOLDOUT_ENABLED", False)
+    monkeypatch.setattr(broadcast_meme.settings, "BROADCAST_PUSH_CAP_ENABLED", True)
+    monkeypatch.setattr(
+        broadcast_meme, "get_user_ids_active_minutes_ago", AsyncMock(return_value=[1, 2, 3])
+    )
+    monkeypatch.setattr(broadcast_meme, "get_push_capped_user_ids", AsyncMock(return_value={2, 3}))
+    # 3 lands in the uncapped holdout, so only 2 is skipped
+    holdout = AsyncMock(return_value=[2])
+    send = AsyncMock()
+    monkeypatch.setattr(broadcast_meme, "drop_holdout", holdout)
+    monkeypatch.setattr(broadcast_meme, "broadcast_next_meme_to_users", send)
+
+    await broadcast_meme._broadcast_cadence_step("15m", 15, 30)
+
+    holdout.assert_awaited_once_with("push_cap_v1", [2, 3], 15)
+    send.assert_awaited_once_with([1, 3])

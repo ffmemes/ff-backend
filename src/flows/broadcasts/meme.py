@@ -76,8 +76,11 @@ async def _broadcast_cadence_step(step: str, from_minutes_ago: int, to_minutes_a
         user_ids = await drop_holdout(f"{CADENCE_HOLDOUT_EXPERIMENT}_{step}", user_ids, holdout_pct)
     if settings.BROADCAST_PUSH_CAP_ENABLED:
         capped = await get_push_capped_user_ids(user_ids)
-        skip = set(await drop_holdout(PUSH_CAP_EXPERIMENT, sorted(capped), PUSH_CAP_HOLDOUT_PCT))
-        user_ids = [u for u in user_ids if u not in skip]
+        if capped:
+            skip = set(
+                await drop_holdout(PUSH_CAP_EXPERIMENT, sorted(capped), PUSH_CAP_HOLDOUT_PCT)
+            )
+            user_ids = [u for u in user_ids if u not in skip]
     if step == "1w":
         for index, user_id in enumerate(user_ids):
             try:
