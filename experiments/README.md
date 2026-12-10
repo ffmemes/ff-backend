@@ -55,7 +55,7 @@ Design, assignment, frozen decision rules, confounds.
 - YYYY-MM-DD: started (deploy sha / PR).
 ```
 
-## Open (5)
+## Open (7)
 
 | check_on | experiment | status | primary metric | hypothesis |
 | --- | --- | --- | --- | --- |
@@ -64,6 +64,8 @@ Design, assignment, frozen decision rules, confounds.
 | 2026-11-28 | [monthly_reminder_v1](2026-10-30-monthly-reminder.md) | running | react_30d_pct treated - holdout | One monthly HQ meme raises 30d activity of idle users who reacted before by >=3 pp at <2% blocks |
 | 2026-11-28 | [phash_shadow_v1](2026-10-31-phash-shadow-dedup.md) | running | precision on sampled exact-hash pairs, agreement with duplicate_of | An exact 64-bit dHash match finds duplicates OCR cannot (videos, animations, text-free images) with high precision |
 | 2026-12-04 | [broadcast_cadence_holdout_v1](2026-10-30-broadcast-cadence-holdout.md) | running | reactions/user/week (15m, 24h); active d7-14 (1w, 2w, 4w) | The 15m push mostly re-times sessions heavy users would start anyway; later steps (24h, 1w, 2w, 4w) bring back lapsing users |
+| 2027-01-07 | [push_cap_v1](2026-12-10-push-cap.md) | running | organic (non-broadcast) reactions/user/week, capped vs uncapped holdout | Capping retention pushes at 3 per rolling 24h and 2h apart removes push-chain spam without cutting organic reactions of capped users by more than 10% |
+| 2027-01-08 | [inline_share_v1](2026-12-10-inline-share.md) | proposed | distinct (sharer, meme) pairs with >=1 non-self share click, inline arm vs url arm (fixed-N binomial) | Share button that sends the meme itself via inline mode (via @ffmemesbot + "more memes" button) yields >=2x more shared memes with a non-self click than the current link-only share |
 
 ## Decided (34, newest first)
 

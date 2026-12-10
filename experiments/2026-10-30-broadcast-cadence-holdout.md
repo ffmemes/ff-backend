@@ -91,3 +91,28 @@ deployed. Evidence from the 2026-09-07 blast suggests a first run brings about
 ## November 22 review
 
 On November 20 the 15-minute and 24-hour holdouts had 85 and 80 people. Apply the registered two-week extension to December 4. At the November 22 check the counts were 87 and 80, so a feasibility decision is needed if the minimum of 150 is still out of reach. The late-step checkpoint remains December 11. The one-week content mixture changed November 21 at 21:31 UTC. [November 22 evidence](../docs/analyst/readouts/2026-11-22-experiment-check.md).
+
+## December 10 readout (15m / 24h; prod, ITT since 2026-10-30)
+
+| step | arm | n | organic reactions/wk median (mean) | pre-30d reactions median | weekly reactor | active d7-14 | blocked |
+|---|---|---|---|---|---|---|---|
+| 15m | holdout | 111 | 10.6 (96) | 50 | 50.5% | 54.4% | 3.6% |
+| 15m | push | 618 | 22.6 (171) | 54 | 48.2% | 55.3% | 3.9% |
+| 24h | holdout | 114 | 12.9 (134) | 47 | 50.9% | 56.0% | 3.5% |
+| 24h | push | 604 | 17.3 (155) | 73 | 47.8% | 56.8% | 2.5% |
+
+The holdouts are still below 150 users, but the 15m gap is large: treatment
+reactions are about 2x holdout, and the pre-period is balanced. That rejects
+H-15m, so the 15m step stays. The 24h result points the same way, but the
+pre-period is imbalanced (47 vs 73), so it carries little weight. Retention
+(weekly reactor, d7-14) is flat for both steps. The 15m step adds volume, not
+retention.
+
+Side effect: the 15m step chains, because every reacted push re-arms it. This
+reached up to 20 pushes/day and drew a community complaint. Fixed by the cap in
+[push_cap_v1](2026-12-10-push-cap.md).
+
+Late steps, preliminary for the 2026-12-11 check: 1w active d7-14 is 36.7% push
+vs 30.6% holdout, with blocks of 2.26% vs 0. For 2w it is 15.7% vs 15.6% (blocks
+2.14%), and for 4w 11.8% vs 14.9% (blocks 1.26%). Under the frozen rule
+(blocks < 1%) all three steps would be dropped.

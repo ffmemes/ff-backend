@@ -45,3 +45,11 @@ Fewer than 150 users per arm: extend 2 weeks.
 ## November 22 review
 
 At individual D21, 90/941 send users and 25/925 holdout users reacted. Recorded blocks were 24/941 and 2/925 respectively. D30 has zero mature users. Check the harm threshold on November 28 ahead of the December 1 repeat. Recommend suppressing that repeat, subject to an operational decision and verification. The frozen final D30 decision remains December 11. [November 22 evidence](../docs/analyst/readouts/2026-11-22-experiment-check.md).
+
+## December 10 readout (prod, D30-closed users)
+
+react_30d: 10.8% treated (n=941) vs 3.8% holdout (n=925), a +7.0 pp gain that
+passes the >= +3 pp bar. blocked_30d: 2.87% treated vs 0.43% holdout, which
+fails the < 2% bar. By the frozen rule the reminder is switched off
+(`MONTHLY_REMINDER_ENABLED=false`). This waits for the owner's decision
+because it is a production env change.

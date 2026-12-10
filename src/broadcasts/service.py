@@ -44,6 +44,34 @@ async def get_user_ids_active_minutes_ago(
     return [r["id"] for r in res]
 
 
+async def get_push_capped_user_ids(
+    user_ids: list[int], max_per_day: int = 3, min_gap_hours: int = 2
+) -> set[int]:
+    """Users who got max_per_day broadcast pushes in 24h or one within min_gap_hours.
+
+    Reacting to a push moves last_active_at, so without a cap the 15m step
+    re-fires after every reacted push (heavy users got up to 20 a day).
+    """
+    if not user_ids:
+        return set()
+    rows = await fetch_all(
+        text(
+            """
+            SELECT user_id
+            FROM user_meme_reaction
+            WHERE user_id = ANY(:user_ids)
+              AND recommended_by LIKE 'broadcast%'
+              AND sent_at > NOW() - INTERVAL '24 hours'
+            GROUP BY user_id
+            HAVING COUNT(*) >= :max_per_day
+                OR MAX(sent_at) > NOW() - :min_gap_hours * INTERVAL '1 hour'
+            """
+        ),
+        {"user_ids": user_ids, "max_per_day": max_per_day, "min_gap_hours": min_gap_hours},
+    )
+    return {r["user_id"] for r in rows}
+
+
 async def get_monthly_reminder_user_ids() -> list[int]:
     """Non-blocked users whose last reaction was 29-365 days ago.
 
