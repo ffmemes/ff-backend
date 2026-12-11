@@ -1,7 +1,7 @@
 -- Kill-screen for the source-proven pool (experiments/2026-12-11-crosspost-source-proven-duel.md).
 -- Does the forwards percentile of a meme's source post (within its source, posts ±45 days)
 -- rank our channel posts of the same meme? Spearman vs zf = ln(1+f24) minus the channel's
--- MSK-week mean (all labeled posts). Source reads come from the Collect Channel Stats backfill
+-- MSK-week mean (labeled image posts). Source reads come from the Collect Channel Stats backfill
 -- (lifetime forwards for old posts, a 20–48h read for fresh ones).
 -- Gate: RU spearman >= 0.20 on n >= 150 covered posts -> build arm B; < 0.10 -> kill.
 WITH lab AS (
@@ -42,22 +42,28 @@ covered AS (
         WHERE o.meme_source_id = r.meme_source_id
           AND o.forwards IS NOT NULL
           AND o.date BETWEEN r.date - INTERVAL '45 days' AND r.date + INTERVAL '45 days'
+          -- compare like with like: lifetime reads vs lifetime, 20–48h reads vs 20–48h
+          AND (o.stats_fetched_at - o.date > INTERVAL '3 days')
+              = (r.stats_fetched_at - r.date > INTERVAL '3 days')
         HAVING COUNT(*) >= 10
     ) v ON true
     WHERE r.forwards IS NOT NULL
 ),
+-- Spearman = Pearson on average ranks (ties share the mean rank), per channel and period.
+periods AS (
+    SELECT channel, 'since 2026-06' AS period, pct, zf FROM covered
+    UNION ALL
+    SELECT channel, 'since 2026-11', pct, zf FROM covered WHERE created_at >= '2026-11-01'
+),
 ranked AS (
-    SELECT channel, created_at >= '2026-11-01' AS recent,
-           RANK() OVER (PARTITION BY channel ORDER BY pct) AS rp,
-           RANK() OVER (PARTITION BY channel ORDER BY zf) AS rz
-    FROM covered
+    SELECT channel, period,
+           RANK() OVER w_p + (COUNT(*) OVER (PARTITION BY channel, period, pct) - 1) / 2.0 AS rp,
+           RANK() OVER w_z + (COUNT(*) OVER (PARTITION BY channel, period, zf) - 1) / 2.0 AS rz
+    FROM periods
+    WINDOW w_p AS (PARTITION BY channel, period ORDER BY pct),
+           w_z AS (PARTITION BY channel, period ORDER BY zf)
 )
-SELECT channel,
-       (SELECT COUNT(*) FROM z WHERE z.channel = ranked.channel) AS labeled_posts,
-       COUNT(*) AS covered_posts,
-       ROUND(CORR(rp, rz)::numeric, 3) AS spearman,
-       ROUND((CORR(rp, rz) FILTER (WHERE recent))::numeric, 3) AS spearman_since_nov,
-       COUNT(*) FILTER (WHERE recent) AS covered_since_nov
+SELECT channel, period, COUNT(*) AS covered_posts, ROUND(CORR(rp, rz)::numeric, 3) AS spearman
 FROM ranked
-GROUP BY channel
-ORDER BY channel;
+GROUP BY channel, period
+ORDER BY channel, period;

@@ -445,7 +445,7 @@ async def _collect_source_post_stats(client: TelegramClient) -> int:
             """
             SELECT r.id, r.post_id, s.id AS source_id, s.url,
                    (s.data->'tg_peer'->>'id')::bigint AS peer_id,
-                   (s.data->'tg_peer'->>'hash')::bigint AS peer_hash, 0 AS old
+                   (s.data->'tg_peer'->>'hash')::bigint AS peer_hash, 0 AS old, 0 AS prio
             FROM meme_raw_telegram r
             JOIN meme_source s ON s.id = r.meme_source_id
             WHERE s.type = 'telegram'
@@ -454,7 +454,8 @@ async def _collect_source_post_stats(client: TelegramClient) -> int:
             UNION ALL
             (
                 SELECT r.id, r.post_id, s.id, s.url,
-                       (s.data->'tg_peer'->>'id')::bigint, (s.data->'tg_peer'->>'hash')::bigint, 1
+                       (s.data->'tg_peer'->>'id')::bigint, (s.data->'tg_peer'->>'hash')::bigint, 1,
+                       EXISTS (SELECT 1 FROM crossposting cp WHERE cp.meme_id = m.id)::int
                 FROM meme m
                 JOIN meme_stats ms ON ms.meme_id = m.id
                 JOIN meme_raw_telegram r
@@ -472,7 +473,7 @@ async def _collect_source_post_stats(client: TelegramClient) -> int:
                          ms.nlikes DESC
                 LIMIT :backfill
             )
-            ORDER BY old, source_id, post_id
+            ORDER BY old, prio DESC, source_id, post_id
             """
         ),
         {"backfill": SOURCE_STATS_BACKFILL},
@@ -530,6 +531,15 @@ async def _collect_source_post_stats(client: TelegramClient) -> int:
             raise
         except Exception as e:
             log.warning("Source stats failed @%s: %s", username, e)
+            # old posts never age out of the query: give up on them, not retry each run
+            old_ids = [p["id"] for p in posts if p.get("old")]
+            if old_ids:
+                await execute(
+                    text(
+                        "UPDATE meme_raw_telegram SET stats_fetched_at = NOW() WHERE id = ANY(:ids)"
+                    ),
+                    {"ids": old_ids},
+                )
             if src["peer_id"]:  # stale cached peer → re-resolve next run
                 await execute(
                     text("UPDATE meme_source SET data = data - 'tg_peer' WHERE id = :id"),
