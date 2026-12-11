@@ -25,7 +25,7 @@ from src.flows.crossposting.meme import (
     post_meme_to_tgchannelen,
     post_meme_to_tgchannelru,
 )
-from src.flows.crossposting.model_loop import retrain_channel_models, send_channel_digest
+from src.flows.crossposting.model_loop import send_channel_digest
 from src.flows.crossposting.stats_collector import (
     collect_channel_stats,
     collect_young_channel_stats,
@@ -168,11 +168,7 @@ if __name__ == "__main__":
             name="Collect Young Channel Stats",
             schedules=[CronSchedule(cron="30 * * * *", timezone=LON)],
         ),
-        # ── Channel model loop: nightly refit, morning digest to the owner ──
-        retrain_channel_models.to_deployment(
-            name="Retrain channel models",
-            schedules=[CronSchedule(cron="30 4 * * *", timezone=MSK)],
-        ),
+        # ── Channel digest to the owner (nightly model refit stopped 2026-12-11) ──
         send_channel_digest.to_deployment(
             name="Channel digest",
             schedules=[CronSchedule(cron="0 9 * * *", timezone=MSK)],

@@ -318,3 +318,21 @@ async def test_channel_sweep_survives_source_stats_crash(monkeypatch):
 
     await stats_collector.collect_channel_stats.fn()
     stats_collector._collect_post_stats.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_source_post_stats_gives_up_on_old_posts_of_failing_source(monkeypatch):
+    class Client:
+        async def get_input_entity(self, name):
+            raise ValueError("no such channel")
+
+    rows = [{**r, "old": i > 0} for i, r in enumerate(_src_rows()) if r["peer_id"] is None]
+    execute = AsyncMock()
+    monkeypatch.setattr(stats_collector, "fetch_all", AsyncMock(return_value=rows))
+    monkeypatch.setattr(stats_collector, "execute", execute)
+    monkeypatch.setattr(stats_collector, "get_run_logger", lambda: _FakeLog())
+    monkeypatch.setattr(stats_collector.asyncio, "sleep", AsyncMock())
+
+    assert await stats_collector._collect_source_post_stats(Client()) == 0
+    # the fresh post (source a) stays NULL for a retry; the old one (source c) is given up
+    assert [c.args[1] for c in execute.await_args_list] == [{"ids": [3]}]
