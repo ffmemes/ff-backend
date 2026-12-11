@@ -32,6 +32,7 @@ from src.crossposting.model import (
     walk_forward,
 )
 from src.crossposting.scoring import AB_ARMS, AB_SINCE, SCORE_VERSION
+from src.crossposting.service import DUEL_FALLBACK_POLICY as FALLBACK
 from src.crossposting.service import fetch_labels, fetch_model_static_inputs
 from src.database import (
     crossposting_model,
@@ -69,6 +70,7 @@ ALGO_DAYS = timedelta(days=30)
 _PICKED_QUERY = """
     SELECT DISTINCT ON (dl.picked_meme_id)
            dl.picked_meme_id AS meme_id, dl.decided_at, dl.policy, dl.top_n, dl.model_version,
+           dl.candidate_pool_size,
            c AS cand
     FROM crossposting_decision_log dl
     CROSS JOIN LATERAL jsonb_array_elements(dl.candidates) c
@@ -355,32 +357,72 @@ def _algo(p: dict[str, Any]) -> str:
     return "источник" if p.get("score_version") == SCORE_VERSION["v4qf"] else "формула"
 
 
+# Duel boundaries (experiments/2026-12-11-crosspost-source-proven-duel.md, pre-registered
+# 2026-12-11): weekly looks once both arms have DUEL_FIRST_LOOK labeled posts, hard stop at
+# DUEL_HORIZON. Δ = mean ln(1+f24) of B minus A.
 DUEL_HORIZON = 100
+DUEL_FIRST_LOOK = 30
+DUEL_SHIP_Z = 2.8
+DUEL_MIN_GAIN = 0.09
+DUEL_BROKEN_N = 20
 
 
-def duel_line(channel: str, posts: list[dict[str, Any]]) -> str | None:
-    """Per-arm readout of the running duel: n, mean f24, Δ mean ln(1+f24) B − A and its z."""
+def duel_status(a: list[float], b: list[float], raw_a: list[int], raw_b: list[int]) -> str:
+    """Which pre-registered boundary the duel is at (a, b: ln(1+f24) per post)."""
+    n = min(len(a), len(b))
+    if n < 2:
+        return "рано"
+    diff, se = _diff_se(b, a)
+    z = diff / se if se else 0.0
+    raw_ok = statistics.fmean(raw_b) >= statistics.fmean(raw_a)
+    if n >= DUEL_BROKEN_N and z <= -DUEL_SHIP_Z:
+        return "СТОП: B сильно хуже, откатить AB_ARMS"
+    if n >= DUEL_HORIZON:
+        ok = diff >= DUEL_MIN_GAIN and raw_ok
+        return "ФИНИШ: B побеждает, выкатить" if ok else "ФИНИШ: B не лучше, закрыть"
+    if n >= DUEL_FIRST_LOOK:
+        if z >= DUEL_SHIP_Z and raw_ok:
+            return "ГРАНИЦА: B побеждает досрочно, выкатить"
+        if diff + 1.28 * se < DUEL_MIN_GAIN:
+            return "ГРАНИЦА: B не догонит +0.09, закрыть"
+        return "продолжаем"
+    return f"рано (первый взгляд на {DUEL_FIRST_LOOK}/{DUEL_FIRST_LOOK})"
+
+
+def duel_line(channel: str, posts: list[dict[str, Any]], now: datetime | None = None) -> str | None:
+    """Per-arm readout of the running duel and its boundary; fallback slots are excluded."""
     if channel not in AB_ARMS:
         return None
     arms = [SCORE_VERSION[a] for a in AB_ARMS[channel]]
-    lf = {
-        v: [
-            math.log1p(p["f24"])
-            for p in posts
-            if p.get("score_version") == v and p["posted_at"] >= AB_SINCE
-        ]
+    duel = [p for p in posts if p["posted_at"] >= AB_SINCE]
+    by = {
+        v: [p for p in duel if p.get("score_version") == v and p.get("policy") != FALLBACK]
         for v in arms
     }
-    a, b = (lf[v] for v in arms)
+    a, b = ([math.log1p(p["f24"]) for p in by[v]] for v in arms)
+    raw_a, raw_b = ([p["f24"] for p in by[v]] for v in arms)
     parts = [
-        f"{name} n={len(x)}" + (f" {statistics.fmean(math.expm1(y) for y in x):.1f}" if x else "")
-        for name, x in zip(AB_ARMS[channel], (a, b))
+        f"{name} n={len(raw)}" + (f" {statistics.fmean(raw):.1f}" if raw else "")
+        for name, raw in zip(AB_ARMS[channel], (raw_a, raw_b))
     ]
     line = "Дуэль: " + " · ".join(parts)
     if min(len(a), len(b)) >= 2:
         diff, se = _diff_se(b, a)
-        line += f"; Δln {diff:+.3f}, z {diff / se:+.1f}" if se else f"; Δln {diff:+.3f}"
-    return line + f" (решение на {DUEL_HORIZON}/{DUEL_HORIZON})"
+        line += f"; Δln {diff:+.3f}" + (f", z {diff / se:+.1f}" if se else "")
+    line += f" → {duel_status(a, b, raw_a, raw_b)}"
+    b_posts = sorted(by[arms[1]], key=_posted_at)
+    if b_posts and b_posts[-1].get("candidate_pool_size") is not None:
+        line += f"\nПул B: {b_posts[-1]['candidate_pool_size']} мемов с репостами источника"
+    alarms = []
+    week = [p for p in duel if now is None or p["posted_at"] >= now - timedelta(days=7)]
+    fb = sum(p.get("policy") == FALLBACK for p in week)
+    if fb:
+        alarms.append(f"слотов B без пула за 7 дней: {fb}")
+    if abs(len(a) - len(b)) > 3:
+        alarms.append(f"дисбаланс веток {len(a)}/{len(b)}")
+    if alarms:
+        line += "\n⚠️ " + "; ".join(alarms)
+    return line
 
 
 def format_digest(digests: list[dict[str, Any]]) -> str:
@@ -413,7 +455,7 @@ def format_digest(digests: list[dict[str, Any]]) -> str:
                 f"{a} {statistics.fmean(fs):.1f} (n={len(fs)})" for a, fs in by_algo.items()
             )
         )
-        if duel := duel_line(ch, d["posts"]):
+        if duel := duel_line(ch, d["posts"], now):
             lines.append(duel)
         latest = max(d["models"], key=lambda m: m["version"], default=None)
         decision = ((latest or {}).get("metrics") or {}).get("decision")
