@@ -85,9 +85,11 @@ only source posts aged 20–48h while picks are ~2 years old (3.6% coverage).
 
 ## Hypotheses registered (2026-12-11)
 - **H1 (this file).** The source-proven pool lifts RU ln(1+f24) by ≥ +0.15.
-- **H2.** 8 posts a day instead of 5 lifts total RU forwards per day by ≥ +25% without
-  losing subscribers. Run as 2-week switchback blocks, not day-hash; it needs new slots.
-  After H1, because of the recent push-spam complaints in the bot.
+- **H2 (dropped, Dan 2026-12-11).** No more than 5 posts a day.
+- **H7 (Dan 2026-12-11, after H1).** Fewer but better: skip a slot (4 posts/day or fewer) when no
+  candidate clears a quality bar, so obvious junk is not posted. It needs a bar that predicts
+  f24 before posting; today only the source signal does (ρ 0.40), so define the bar from H1's
+  result. Metric: total forwards/day and forwards per view, plus subscriber delta.
 - **H3.** A caption naming the channel raises subscribers per forward. It needs a
   per-post attribution proxy first.
 - **H4.** An editor arm (an LLM picks blind from the top-100) beats the champion by
