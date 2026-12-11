@@ -140,8 +140,8 @@ AB_ARMS: dict[str, tuple[str, str]] = {"tgchannelru": ("v4q", "v4qf")}
 # Arms whose score needs src_proven_pct draw from the formula's best SRC_PROVEN_DEPTH memes
 # that have a source read (the formula's top-200 are all user uploads, without a source post).
 SRC_PROVEN_BASE = "v4q"
-SRC_PROVEN_DEPTH = 3000
-AB_SINCE = datetime(2026, 12, 12)  # UTC; the digest reads the duel from here
+SRC_PROVEN_DEPTH = 1000  # ~450 Telegram memes; the percentile query is ~5 s here
+AB_SINCE = datetime(2026, 12, 13)  # UTC; the digest reads the duel from here (backfill done)
 
 
 def score(row: Row, channel: str, name: str) -> float | None:

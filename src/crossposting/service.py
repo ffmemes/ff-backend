@@ -583,15 +583,19 @@ async def _attach_src_proven(candidates: list[dict[str, Any]]) -> None:
 async def _duel_arm(channel: str) -> str:
     """Alternate the duel arms over the channel's ranked posts today (MSK)."""
     arms = AB_ARMS[channel]
-    row = await fetch_one(
-        text(
-            "SELECT COUNT(*) AS n FROM crossposting WHERE channel = :channel"
-            " AND score_version NOT IN (0, 1)"
-            " AND created_at >= date_trunc('day', NOW() AT TIME ZONE 'Europe/Moscow')"
-            " AT TIME ZONE 'Europe/Moscow' AT TIME ZONE 'UTC'"
-        ),
-        {"channel": channel},
-    )
+    try:
+        row = await fetch_one(
+            text(
+                "SELECT COUNT(*) AS n FROM crossposting WHERE channel = :channel"
+                " AND score_version NOT IN (0, 1)"
+                " AND created_at >= date_trunc('day', NOW() AT TIME ZONE 'Europe/Moscow')"
+                " AT TIME ZONE 'Europe/Moscow' AT TIME ZONE 'UTC'"
+            ),
+            {"channel": channel},
+        )
+    except Exception:  # posting must not depend on the duel bookkeeping
+        logger.warning("crosspost duel arm count failed", exc_info=True)
+        return random.choice(arms)
     today = (datetime.now(UTC) + timedelta(hours=3)).date()
     return arms[(today.toordinal() + int(row["n"] if row else 0)) % len(arms)]
 
@@ -619,8 +623,10 @@ async def get_next_meme_for_channel(
             SRC_PROVEN_DEPTH, rows, key=lambda r: (-score(r, channel, SRC_PROVEN_BASE), r["id"])
         )
         await _attach_src_proven(rows_)
-        # the source-proven pool; until the backfill covers it, arm B falls back to the formula
-        rows_ = [r for r in rows_ if r.get("src_proven_pct") is not None] or rows_
+        rows_ = [r for r in rows_ if r.get("src_proven_pct") is not None]
+        if not rows_:  # no source reads yet: post the formula's pick and log it as the formula
+            pre = live = SRC_PROVEN_BASE
+            rows_ = rows
     else:
         rows_ = rows
     top = heapq.nsmallest(log_top_n, rows_, key=lambda r: (-score(r, channel, pre), r["id"]))

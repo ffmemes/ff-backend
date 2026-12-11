@@ -2,10 +2,10 @@
 id: crosspost_source_proven_duel_v1
 status: running
 hypothesis: Memes whose source post out-forwarded its own source's norm get >= +0.15 more ln(1+f24) in our RU channel than the formula's pick
-primary_metric: mean ln(1+f24) per RU post, arm B minus arm A, concurrent 50/50 per decision
+primary_metric: mean ln(1+f24) per RU post, arm B minus arm A; arms alternate by slot within each day (first arm by date parity)
 guardrails: mean raw f24 not lower; views per post; forwards per view
 unit: channel_post
-variants: A = v4q (formula, top picks are user uploads); B = v4qf: the formula's top-3000 memes that have a source read, ranked by v4q x (0.5 + src_proven_pct)^2
+variants: A = v4q (formula, top picks are user uploads); B = v4qf: the formula's top-1000 memes that have a source read, ranked by v4q x (0.5 + src_proven_pct)^2
 started: 2026-12-11
 check_on: 2027-01-08
 decided:
@@ -39,17 +39,17 @@ only source posts aged 20–48h while picks are ~2 years old (3.6% coverage).
   - The v5f shadow's `src_fwd_pct` window now includes lifetime reads. That shadow is
     closed, so nothing live reads it.
 
-## Arm B (after the gate)
-- **Score.** B = v4q × `(0.5 + src_fwd_pct)`, computed on the whole pool. Memes without a
-  read get 1.0, so arm B does not restrict to Telegram sources. Only 34% of the RU top-20
-  are Telegram memes, and source alone explains ~8% of variance.
-- **Wiring.** A pool-level join in `_POOL_QUERY`, one score in `scoring.py`, and
-  `AB_ARMS["tgchannelru"] = ("v4q", "v4qf")`.
-- **Reporting.** Report the source mix per arm.
+## Arm B (live from 2026-12-11)
+- **Pool.** The formula's top-1000 RU memes (`SRC_PROVEN_DEPTH`) that have a source read, about 450 Telegram memes. The formula's top-200 are all user uploads with no source post, so a rerank of A's top would change nothing.
+- **Score.** v4q × (0.5 + `src_proven_pct`)², where `src_proven_pct` is the kill-screen percentile.
+- **Fallback.** With no covered meme, the decision posts the formula's pick and logs it as the formula (score_version 9). It does not count for B.
+- **Reading.** This is a policy duel (uploads vs source-proven Telegram memes): report the source mix per arm. Shadow picks logged on B decisions rank B's pool, not A's.
+- **Readout.** From `AB_SINCE` = 2026-12-13, after the backfill covers the pool.
 
 ## Duel protocol (replaces the 2026-11-30 "no control arm, 5-post live check" method)
 1. **One RU duel at a time.**
-   - Champion vs challenger, 50/50 per decision through `AB_ARMS`; `score_version`
+   - Champion vs challenger through `AB_ARMS`; arms alternate by slot within each day
+     (first arm by date parity), so both get the same days and slots; `score_version`
      marks the arm.
    - EN follows RU winners. Its median f24 of 1 cannot decide anything.
 2. **Entry gate.**
@@ -90,7 +90,7 @@ only source posts aged 20–48h while picks are ~2 years old (3.6% coverage).
 ## Log
 - 2026-12-11 evening: kill-screen passed after the first backfill runs: RU Spearman 0.396 on 286 covered posts (0.385 on 43 since Nov), EN 0.215 on 279.
   Dry run on the live pool: the formula's top-200 RU candidates are all user uploads (no source post), so "rerank the top-200" would change nothing.
-  Arm B is therefore the source-proven pool: the formula's top-3000 memes with a source read, ranked by v4q × (0.5 + pct)^2; until the backfill covers it, B falls back to the formula.
+  Arm B is therefore the source-proven pool: the formula's top-1000 (3000 measured 14 s for the percentile query) memes with a source read, ranked by v4q × (0.5 + pct)^2; until the backfill covers it, B falls back to the formula.
   The duel is read from 2026-12-12 (AB_SINCE); arms alternate by the channel's post count today, first arm by date parity. This is a policy duel: report the source mix per arm.
 - 2026-12-11: ridge loop killed. RU back on v4q rank 1. Source backfill shipped. Kill-screen at
   ship time: RU 6 covered posts, EN 62 (ρ +0.16).
