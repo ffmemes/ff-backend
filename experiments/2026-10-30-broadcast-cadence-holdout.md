@@ -7,7 +7,7 @@ guardrails: blocks <1%, weekly-reactor % not lower in holdout, >=150 users/arm
 unit: user
 variants: push:85,holdout:15 (15m, 24h); push:80,holdout:20 (1w, 2w, 4w)
 started: 2026-10-30
-check_on: 2026-12-04
+check_on: 2026-12-25
 decided: 
 result: unknown
 learning: 
@@ -116,3 +116,16 @@ Late steps, preliminary for the 2026-12-11 check: 1w active d7-14 is 36.7% push
 vs 30.6% holdout, with blocks of 2.26% vs 0. For 2w it is 15.7% vs 15.6% (blocks
 2.14%), and for 4w 11.8% vs 14.9% (blocks 1.26%). Under the frozen rule
 (blocks < 1%) all three steps would be dropped.
+
+## December 11 decision
+
+- **15m, 24h:** kept; holdout ended in effect. The 15m push is now capped by
+  [push_cap_v1](2026-12-10-push-cap.md).
+- **2w, 4w:** removed (flows and schedules deleted). There is no retention
+  upside: active d7-14 is +0.1 pp for 2w and -3.1 pp for 4w. Blocks are 2.1%
+  and 1.3%, against a 1% bar.
+- **1w:** extended to 2026-12-25. Per the frozen rule, a holdout below 150
+  (here 127) means extending rather than deciding. The step shows +6.1 pp
+  active d7-14 but 2.3% blocks, and it hosts dormant_push_exploration_v1. On
+  2026-12-25, drop it unless blocks fall below 1%, or decide it explicitly on
+  the trade-off.

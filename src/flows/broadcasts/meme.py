@@ -19,7 +19,7 @@ from src.tgbot.senders.meme import send_meme_to_user
 
 CADENCE_HOLDOUT_EXPERIMENT = "broadcast_cadence_holdout_v1"
 # Per-step no-push share; 48h has no holdout.
-CADENCE_HOLDOUT_PCT = {"15m": 15, "24h": 15, "1w": 20, "2w": 20, "4w": 20}
+CADENCE_HOLDOUT_PCT = {"15m": 15, "24h": 15, "1w": 20}
 MONTHLY_REMINDER_EXPERIMENT = "monthly_reminder_v1"
 # Capped users in the 15% holdout still get the push, to measure what the cap costs.
 PUSH_CAP_EXPERIMENT = "push_cap_v1"
@@ -110,16 +110,6 @@ async def broadcast_next_meme_to_active_48h_ago():
 @flow(**_BROADCAST_FLOW_OPTS)
 async def broadcast_next_meme_to_active_1w_ago():
     await _broadcast_cadence_step("1w", 7 * 24 * 60, 7 * 24 * 60 + 60)
-
-
-@flow(**_BROADCAST_FLOW_OPTS)
-async def broadcast_next_meme_to_active_2w_ago():
-    await _broadcast_cadence_step("2w", 2 * 7 * 24 * 60, 2 * 7 * 24 * 60 + 60)
-
-
-@flow(**_BROADCAST_FLOW_OPTS)
-async def broadcast_next_meme_to_active_4w_ago():
-    await _broadcast_cadence_step("4w", 4 * 7 * 24 * 60, 4 * 7 * 24 * 60 + 60)
 
 
 @flow(**{**_BROADCAST_FLOW_OPTS, "timeout_seconds": 3 * 60 * 60})
