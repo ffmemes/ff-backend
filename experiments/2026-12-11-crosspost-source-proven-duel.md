@@ -9,7 +9,7 @@ variants: step 0 kill-screen (offline); then A = v4q, B = v4q x source forward p
 started: 2026-12-11
 check_on: 2026-12-18
 decided:
-result:
+result: unknown
 learning:
 code: SOURCE_STATS_BACKFILL in src/flows/crossposting/stats_collector.py (lifetime source reads); arm B not built yet
 readout: docs/analyst/crossposting-src-fwd-killscreen.sql
