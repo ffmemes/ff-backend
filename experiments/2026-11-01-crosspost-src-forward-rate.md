@@ -1,6 +1,6 @@
 ---
 id: crosspost_src_fwd_v5f
-status: running
+status: killed
 hypothesis: Memes whose source post was forwarded more than usual for that source get more forwards in our channels
 primary_metric: RU Spearman gain rho_v5f - rho_v5 with 95% CI excluding 0
 guardrails: coverage_pct >=50%
@@ -8,9 +8,9 @@ unit: channel_post
 variants: shadow (logged only, score_v5f)
 started: 2026-10-31
 check_on: 2026-11-28
-decided: 
-result: unknown
-learning: 
+decided: 2026-12-11
+result: never decidable; 3.6% of selected RU memes had a source read (collector read only posts aged 20-48h, picks are ~2 years old)
+learning: Check live coverage of a signal on real candidate ages before shipping a shadow; superseded by crosspost_source_proven_duel_v1 (lifetime backfill + kill-screen)
 code: meme_raw_telegram.forwards, Collect Channel Stats flow, src/crossposting/scoring.py
 readout: docs/analyst/crossposting-src-fwd-shadow.sql
 ---
@@ -86,3 +86,7 @@ _(fill on 2026-11-28)_
 ## November 22 review
 
 Only 3.6% of selected RU memes had source-forward coverage. The feature was present on 4/100 mature RU posts, and no RU decision selected a different meme from v5. On November 28 assess whether a coverage repair can address the age of winning memes before spending the registered two-week extension. [November 22 evidence](../docs/analyst/readouts/2026-11-22-experiment-check.md).
+
+## Closed 2026-12-11
+Killed as a shadow: coverage stayed near zero. The signal moves to
+[2026-12-11-crosspost-source-proven-duel.md](2026-12-11-crosspost-source-proven-duel.md), which backfills lifetime source reads and tests the signal on posted memes first.

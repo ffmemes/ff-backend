@@ -78,10 +78,12 @@ class Config(BaseSettings):
     MONTHLY_REMINDER_ENABLED: bool = False
     MONTHLY_REMINDER_HOLDOUT_PCT: int = 50
     # Crosspost picks uniformly among the policy's top-N (propensity 1/N in the decision log).
-    CROSSPOST_TOP_N: int = 3
+    # 1 since 2026-12-11: randomizing inside the top-3 showed no value of the order
+    # (experiments/2026-11-27-crosspost-ridge-loop.md); duels randomize arms instead (AB_ARMS).
+    CROSSPOST_TOP_N: int = 1
     # ... except with this probability, uniformly among all logged candidates (exploration):
     # propensity = (1 - eps) / N * [rank <= N] + eps / K.
-    CROSSPOST_EXPLORE_EPS: float = 0.1
+    CROSSPOST_EXPLORE_EPS: float = 0.0
     # While a model is active, this share of decisions ranks by the live score instead
     # (policy score_control_v1): the frozen control the nightly rollback compares against.
     CROSSPOST_CONTROL_SHARE: float = 0.0

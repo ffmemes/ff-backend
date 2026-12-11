@@ -34,6 +34,7 @@ uses other session rules (reaction gaps, >= 2 memes); do not copy it.
 - Experiment ledger (open experiments with check dates, decided ones with result + learning): [`experiments/README.md`](../../experiments/README.md). `python scripts/experiments.py due` lists checks that are due; `readout <id>` prints the SQL command. SQL for killed experiments is deleted; recover it from version control history if needed.
 - `docs/analyst/crossposting.sql` — reusable read-only queries for Telegram channel views/forwards, 24h labels, and pre-posting share signals.
 - `specs/crossposting-share-optimization-2026-05-18.md` — current compact crossposting readout and next experiment gate.
+- `experiments/2026-12-11-crosspost-source-proven-duel.md` — current channel-pick process (concurrent duels, fixed horizon) and `docs/analyst/crossposting-src-fwd-killscreen.sql`.
 
 ## Database Schema Reference
 Full table definitions: `src/database.py`

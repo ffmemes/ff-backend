@@ -70,6 +70,8 @@ FULL_SWEEP_MAX_AGE = timedelta(days=30)
 SOURCE_STATS_MAX_CHANNELS = 120
 SOURCE_STATS_BUDGET_SECONDS = 240
 SOURCE_STATS_MAX_FLOOD_WAIT = 30
+# Old source posts read per run, crossposted memes first, then by bot likes.
+SOURCE_STATS_BACKFILL = 3000
 
 
 def _get_telethon_client() -> TelegramClient | None:
@@ -425,7 +427,9 @@ async def _collect_subscriber_count(
 
 
 async def _collect_source_post_stats(client: TelegramClient) -> int:
-    """One Telethon read of views/forwards for source posts aged 20–48h.
+    """One Telethon read of views/forwards for source posts aged 20–48h, then (budget
+    left) a lifetime read of older posts behind posted or well-liked memes: the
+    source-proven pool test (experiments/2026-12-11-crosspost-source-proven-duel.md).
 
     Shares the caller's client (the StringSession must never run twice at once).
     Resolved channel peers are cached in ``meme_source.data.tg_peer`` so
@@ -441,15 +445,37 @@ async def _collect_source_post_stats(client: TelegramClient) -> int:
             """
             SELECT r.id, r.post_id, s.id AS source_id, s.url,
                    (s.data->'tg_peer'->>'id')::bigint AS peer_id,
-                   (s.data->'tg_peer'->>'hash')::bigint AS peer_hash
+                   (s.data->'tg_peer'->>'hash')::bigint AS peer_hash, 0 AS old
             FROM meme_raw_telegram r
             JOIN meme_source s ON s.id = r.meme_source_id
             WHERE s.type = 'telegram'
               AND r.stats_fetched_at IS NULL
               AND r.date BETWEEN NOW() - INTERVAL '48 hours' AND NOW() - INTERVAL '20 hours'
-            ORDER BY s.id, r.post_id
+            UNION ALL
+            (
+                SELECT r.id, r.post_id, s.id, s.url,
+                       (s.data->'tg_peer'->>'id')::bigint, (s.data->'tg_peer'->>'hash')::bigint, 1
+                FROM meme m
+                JOIN meme_stats ms ON ms.meme_id = m.id
+                JOIN meme_raw_telegram r
+                    ON r.id = m.raw_meme_id AND r.meme_source_id = m.meme_source_id
+                JOIN meme_source s ON s.id = r.meme_source_id
+                WHERE s.type = 'telegram'
+                  AND r.stats_fetched_at IS NULL
+                  AND r.date < NOW() - INTERVAL '48 hours'
+                  AND m.type = 'image'
+                  AND (
+                      (m.status = 'ok' AND ms.nlikes >= 20)
+                      OR EXISTS (SELECT 1 FROM crossposting cp WHERE cp.meme_id = m.id)
+                  )
+                ORDER BY EXISTS (SELECT 1 FROM crossposting cp WHERE cp.meme_id = m.id) DESC,
+                         ms.nlikes DESC
+                LIMIT :backfill
+            )
+            ORDER BY old, source_id, post_id
             """
-        )
+        ),
+        {"backfill": SOURCE_STATS_BACKFILL},
     )
     by_source: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for r in rows:
