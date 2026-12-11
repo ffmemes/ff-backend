@@ -19,6 +19,8 @@ from src.crossposting.scoring import (
     PRESELECT,
     SCORE_VERSION,
     SCORES,
+    SRC_PROVEN_BASE,
+    SRC_PROVEN_DEPTH,
     score,
     score_all,
 )
@@ -218,7 +220,7 @@ async def _attach_shadow_inputs(candidates: list[dict[str, Any]], channel: str) 
 # Shared by posting (source prior), the nightly refit and the daily digest.
 _LABELS_QUERY = """
     SELECT cp.meme_id, m.meme_source_id AS source_id, cp.created_at AS posted_at,
-           cp.telegram_message_id, s.forwards AS f24
+           cp.telegram_message_id, cp.score_version, s.forwards AS f24
     FROM crossposting cp
     JOIN meme m ON m.id = cp.meme_id
     JOIN LATERAL (
@@ -500,6 +502,7 @@ def _build_decision_log(
                 "relatable": row.get("relatable"),
                 "politics_news": row.get("politics_news"),
                 "src_fwd_pct": row.get("src_fwd_pct"),
+                "src_proven_pct": row.get("src_proven_pct"),
                 "is_upload": row.get("is_upload"),
                 "src_views_pct": row.get("src_views_pct"),
                 "src_prior_z": _round(row.get("src_prior_z"), 4),
@@ -541,6 +544,58 @@ def _build_decision_log(
     }
 
 
+# Duel arm B input: the source post's forwards percentile among its source's posts within
+# ±45 days, lifetime reads compared with lifetime reads (the kill-screen definition,
+# docs/analyst/crossposting-src-fwd-killscreen.sql). NULL without a read or < 10 references.
+_SRC_PROVEN_QUERY = """
+    SELECT m.id AS meme_id, v.pct
+    FROM meme m
+    JOIN meme_raw_telegram r ON r.id = m.raw_meme_id AND r.meme_source_id = m.meme_source_id
+    JOIN LATERAL (
+        SELECT (COUNT(*) FILTER (WHERE o.forwards < r.forwards)
+                + 0.5 * COUNT(*) FILTER (WHERE o.forwards = r.forwards))::float / COUNT(*) AS pct
+        FROM meme_raw_telegram o
+        WHERE o.meme_source_id = r.meme_source_id
+          AND o.forwards IS NOT NULL
+          AND o.date BETWEEN r.date - INTERVAL '45 days' AND r.date + INTERVAL '45 days'
+          AND (o.stats_fetched_at - o.date > INTERVAL '3 days')
+              = (r.stats_fetched_at - r.date > INTERVAL '3 days')
+        HAVING COUNT(*) >= 10
+    ) v ON true
+    WHERE m.id = ANY(:meme_ids) AND r.forwards IS NOT NULL
+"""
+
+
+async def _attach_src_proven(candidates: list[dict[str, Any]]) -> None:
+    """Set src_proven_pct in place (None when unknown); failures leave it unset → 1.0."""
+    try:
+        rows = await fetch_all(
+            text(_SRC_PROVEN_QUERY), {"meme_ids": [int(c["id"]) for c in candidates]}
+        )
+    except Exception:
+        logger.warning("crosspost src_proven inputs failed", exc_info=True)
+        return
+    pct = {int(r["meme_id"]): round(float(r["pct"]), 4) for r in rows}
+    for c in candidates:
+        c["src_proven_pct"] = pct.get(int(c["id"]))
+
+
+async def _duel_arm(channel: str) -> str:
+    """Alternate the duel arms over the channel's ranked posts today (MSK)."""
+    arms = AB_ARMS[channel]
+    row = await fetch_one(
+        text(
+            "SELECT COUNT(*) AS n FROM crossposting WHERE channel = :channel"
+            " AND score_version NOT IN (0, 1)"
+            " AND created_at >= date_trunc('day', NOW() AT TIME ZONE 'Europe/Moscow')"
+            " AT TIME ZONE 'Europe/Moscow' AT TIME ZONE 'UTC'"
+        ),
+        {"channel": channel},
+    )
+    today = (datetime.now(UTC) + timedelta(hours=3)).date()
+    return arms[(today.toordinal() + int(row["n"] if row else 0)) % len(arms)]
+
+
 async def get_next_meme_for_channel(
     channel: str, log_top_n: int = 20
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -557,8 +612,20 @@ async def get_next_meme_for_channel(
         return None, None
     pre, live = PRESELECT[channel], LIVE[channel]
     if channel in AB_ARMS:
-        pre = live = random.choice(AB_ARMS[channel])
-    top = heapq.nsmallest(log_top_n, rows, key=lambda r: (-score(r, channel, pre), r["id"]))
+        pre = live = await _duel_arm(channel)
+    deep = "src_proven_mult" in SCORES[pre]
+    if deep:
+        rows_ = heapq.nsmallest(
+            SRC_PROVEN_DEPTH, rows, key=lambda r: (-score(r, channel, SRC_PROVEN_BASE), r["id"])
+        )
+        await _attach_src_proven(rows_)
+        # the source-proven pool; until the backfill covers it, arm B falls back to the formula
+        rows_ = [r for r in rows_ if r.get("src_proven_pct") is not None] or rows_
+    else:
+        rows_ = rows
+    top = heapq.nsmallest(log_top_n, rows_, key=lambda r: (-score(r, channel, pre), r["id"]))
+    if not deep:
+        await _attach_src_proven(top)  # logged for both arms
     # A few random pool memes outside the top give exploration (and IPS) support off the top.
     top_ids = {r["id"] for r in top}
     sample = random.sample(rows, min(len(rows), log_top_n + POOL_SAMPLE))

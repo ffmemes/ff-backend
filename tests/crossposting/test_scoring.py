@@ -2,6 +2,8 @@
 
 import math
 
+import pytest
+
 from src.crossposting.scoring import FACTORS, score
 from src.crossposting.service import _build_decision_log
 
@@ -75,6 +77,7 @@ def test_decision_log_ranks_picks_and_legacy_keys():
         "v5f": 102,
         "v2q": 101,
         "v4q": 101,
+        "v4qf": 101,
     }
     assert (a["ranks"]["v5f"], b["ranks"]["v5f"], c["ranks"]["v5f"]) == (3, 1, 2)
     # legacy flat keys used by docs/analyst readouts
@@ -108,3 +111,53 @@ def test_quirk_fix_factors():
     assert f["src_quality_q"](_cand(1, 5, src_signal=None), "") == 1.0
     assert f["src_quality_q"](_cand(1, 5, src_signal=100.0), "") == 2.0
     assert score(low, "tgchannelru", "v4") == 0.0 and score(low, "tgchannelru", "v4q") > 0
+
+
+def test_src_proven_mult_reranks_only_with_a_read():
+    from src.crossposting.scoring import score
+
+    row = {
+        "nlikes": 50,
+        "ndislikes": 10,
+        "raw_impr_rank": 0,
+        "age_days": 400,
+        "has_caption": False,
+        "nmemes_sent": 60,
+        "src_signal": None,
+        "median_signal": None,
+        "invited_count": 0,
+    }
+    base = score(row, "tgchannelru", "v4q")
+    assert score(row, "tgchannelru", "v4qf") == base
+    hi, lo = ({**row, "src_proven_pct": p} for p in (1.0, 0.0))
+    assert score(hi, "tgchannelru", "v4qf") == pytest.approx(2.25 * base)
+    assert score(lo, "tgchannelru", "v4qf") == pytest.approx(0.25 * base)
+
+
+@pytest.mark.asyncio
+async def test_duel_arm_alternates_by_posts_today(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from src.crossposting import service
+
+    arms = []
+    for n in (0, 1, 2):
+        monkeypatch.setattr(service, "fetch_one", AsyncMock(return_value={"n": n}))
+        arms.append(await service._duel_arm("tgchannelru"))
+    assert arms[0] != arms[1] and arms[0] == arms[2]
+    assert set(arms) == {"v4q", "v4qf"}
+
+
+def test_duel_line_reads_both_arms():
+    from datetime import datetime
+
+    from src.flows.crossposting.model_loop import duel_line
+
+    t = datetime(2026, 12, 20)
+    posts = [
+        {"posted_at": t, "f24": f, "score_version": v}
+        for f, v in [(8, 9), (10, 9), (12, 11), (14, 11), (5, 2)]
+    ]
+    line = duel_line("tgchannelru", posts)
+    assert line.startswith("Дуэль: v4q n=2 9.0 · v4qf n=2 13.0; Δln +")
+    assert duel_line("tgchannelen", posts) is None

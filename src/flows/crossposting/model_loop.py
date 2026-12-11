@@ -31,6 +31,7 @@ from src.crossposting.model import (
     spec_hash,
     walk_forward,
 )
+from src.crossposting.scoring import AB_ARMS, AB_SINCE, SCORE_VERSION
 from src.crossposting.service import fetch_labels, fetch_model_static_inputs
 from src.database import (
     crossposting_model,
@@ -322,8 +323,9 @@ _MODELS_QUERY = """
 
 async def _channel_digest(channel: str) -> dict[str, Any]:
     now = _now()
-    labels = await fetch_labels(channel, since=now - ALGO_DAYS)
-    picked = {p["meme_id"]: p for p in await _picked(channel, labels, since=now - ALGO_DAYS)}
+    since = min(now - ALGO_DAYS, AB_SINCE)
+    labels = await fetch_labels(channel, since=since)
+    picked = {p["meme_id"]: p for p in await _picked(channel, labels, since=since)}
     return {
         "channel": channel,
         "now": now,
@@ -348,7 +350,37 @@ def _posted_at(r: dict[str, Any]) -> datetime:
 
 
 def _algo(p: dict[str, Any]) -> str:
-    return f"модель v{p['model_version']}" if p.get("model_version") else "формула"
+    if p.get("model_version"):
+        return f"модель v{p['model_version']}"
+    return "источник" if p.get("score_version") == SCORE_VERSION["v4qf"] else "формула"
+
+
+DUEL_HORIZON = 100
+
+
+def duel_line(channel: str, posts: list[dict[str, Any]]) -> str | None:
+    """Per-arm readout of the running duel: n, mean f24, Δ mean ln(1+f24) B − A and its z."""
+    if channel not in AB_ARMS:
+        return None
+    arms = [SCORE_VERSION[a] for a in AB_ARMS[channel]]
+    lf = {
+        v: [
+            math.log1p(p["f24"])
+            for p in posts
+            if p.get("score_version") == v and p["posted_at"] >= AB_SINCE
+        ]
+        for v in arms
+    }
+    a, b = (lf[v] for v in arms)
+    parts = [
+        f"{name} n={len(x)}" + (f" {statistics.fmean(math.expm1(y) for y in x):.1f}" if x else "")
+        for name, x in zip(AB_ARMS[channel], (a, b))
+    ]
+    line = "Дуэль: " + " · ".join(parts)
+    if min(len(a), len(b)) >= 2:
+        diff, se = _diff_se(b, a)
+        line += f"; Δln {diff:+.3f}, z {diff / se:+.1f}" if se else f"; Δln {diff:+.3f}"
+    return line + f" (решение на {DUEL_HORIZON}/{DUEL_HORIZON})"
 
 
 def format_digest(digests: list[dict[str, Any]]) -> str:
@@ -356,7 +388,11 @@ def format_digest(digests: list[dict[str, Any]]) -> str:
     for d in digests:
         ch, h, now = d["channel"], d["health"], d["now"]
         active = next((m for m in d["models"] if m["is_active"]), None)
-        algo = f"модель v{active['version']}" if active else "формула"
+        algo = (
+            f"модель v{active['version']}"
+            if active
+            else ("дуэль формула / источник" if ch in AB_ARMS else "формула")
+        )
         lines += ["", f"<b>{'RU' if ch == 'tgchannelru' else 'EN'}</b> · сейчас выбирает {algo}"]
         lo, hi = now - timedelta(hours=48), now - timedelta(hours=24)
         new = [p for p in d["posts"] if lo <= p["posted_at"] < hi]
@@ -369,13 +405,16 @@ def format_digest(digests: list[dict[str, Any]]) -> str:
             lines.append(f"Вчера: {links}")
         by_algo: dict[str, list[int]] = {}
         for p in d["posts"]:
-            by_algo.setdefault(_algo(p), []).append(p["f24"])
+            if p["posted_at"] >= now - ALGO_DAYS:
+                by_algo.setdefault(_algo(p), []).append(p["f24"])
         lines.append(
             f"За {ALGO_DAYS.days} дней: "
             + " · ".join(
                 f"{a} {statistics.fmean(fs):.1f} (n={len(fs)})" for a, fs in by_algo.items()
             )
         )
+        if duel := duel_line(ch, d["posts"]):
+            lines.append(duel)
         latest = max(d["models"], key=lambda m: m["version"], default=None)
         decision = ((latest or {}).get("metrics") or {}).get("decision")
         if decision in ("promoted", "rolled_back") and now - latest["created_at"] < timedelta(
