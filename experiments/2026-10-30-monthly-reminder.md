@@ -1,6 +1,6 @@
 ---
 id: monthly_reminder_v1
-status: running
+status: killed
 hypothesis: One monthly HQ meme raises 30d activity of idle users who reacted before by >=3 pp at <2% blocks
 primary_metric: react_30d_pct treated - holdout
 guardrails: blocked_30d_pct treated <2%
@@ -8,10 +8,10 @@ unit: user
 variants: treatment:50,holdout:50
 started: 2026-10-31
 check_on: 2026-11-28
-decided: 
-result: unknown
-learning: 
-code: MONTHLY_REMINDER_ENABLED (true in prod, verified 2026-10-31), MONTHLY_REMINDER_HOLDOUT_PCT, broadcast_monthly_reminder flow
+decided: 2026-12-11
+result: react_30d 10.8% treated vs 3.8% holdout (+7.0 pp, n 941/925); blocked_30d 2.87% vs 0.43% (bar <2%)
+learning: A monthly HQ meme wakes ~7% of idle reactors but makes ~2.4% block; net harmful under the frozen bar
+code: MONTHLY_REMINDER_ENABLED (false in prod since 2026-12-11), MONTHLY_REMINDER_HOLDOUT_PCT, broadcast_monthly_reminder flow
 readout: docs/analyst/broadcast-holdout-v1.sql
 ---
 
@@ -53,3 +53,4 @@ passes the >= +3 pp bar. blocked_30d: 2.87% treated vs 0.43% holdout, which
 fails the < 2% bar. By the frozen rule the reminder is switched off
 (`MONTHLY_REMINDER_ENABLED=false`). This waits for the owner's decision
 because it is a production env change.
+- 2026-12-11: killed per the frozen rule; MONTHLY_REMINDER_ENABLED=false in prod env (bot + Prefect runner).

@@ -67,7 +67,7 @@ class Config(BaseSettings):
     # blind Redis queue pop. Kill switch rolls back to queue path.
     BROADCAST_HIGH_QUALITY_PICK_ENABLED: bool = True
     # broadcast_cadence_holdout_v1: no-push holdout per cadence step (15m/24h
-    # 15%, 1w/2w/4w 20%). See experiments/2026-10-30-broadcast-cadence-holdout.md.
+    # 15%, 1w 20%). See experiments/2026-10-30-broadcast-cadence-holdout.md.
     BROADCAST_CADENCE_HOLDOUT_ENABLED: bool = True
     DORMANT_PUSH_EXPLORATION_ENABLED: bool = True
     # push_cap_v1: max 3 broadcast pushes per 24h, min 2h apart (15% uncapped
