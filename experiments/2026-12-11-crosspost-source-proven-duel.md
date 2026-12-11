@@ -63,6 +63,8 @@ only source posts aged 20–48h while picks are ~2 years old (3.6% coverage).
    - early ship if z ≥ +2.8 and mean raw f24 is not lower;
    - early kill if Δ + 1.28·SE < +0.09 (B cannot plausibly reach the bar);
    - broken: z ≤ −2.8 with ≥ 20 posts per arm → remove the arm at once (one-line PR).
+   - The digest prints the status daily, but ship/kill act only on the Monday reading
+     (extra looks would inflate false ships); only "broken" acts on any day.
    - The SD of ln(1+f24) is 0.39 within a day vs 0.40 overall, so day-demeaning is not worth it.
 4. **Hard stop at 100 labeled posts per arm** (SE ≈ 0.054): ship if Δ ≥ +0.09 and mean raw f24
    is not lower; otherwise kill. A null challenger dies in ~3–4 weeks; a strong one ships in 2–3.
