@@ -161,3 +161,44 @@ def test_duel_line_reads_both_arms():
     line = duel_line("tgchannelru", posts)
     assert line.startswith("Дуэль: v4q n=2 9.0 · v4qf n=2 13.0; Δln +")
     assert duel_line("tgchannelen", posts) is None
+
+
+def test_duel_status_boundaries():
+    import math
+
+    from src.flows.crossposting.model_loop import duel_status
+
+    def arm(fs):
+        return [math.log1p(f) for f in fs], fs
+
+    def status(fa, fb):
+        (a, ra), (b, rb) = arm(fa), arm(fb)
+        return duel_status(a, b, ra, rb)
+
+    assert status([8, 9], [9, 10]).startswith("рано")
+    assert status([8, 10] * 15, [8, 10] * 15) == "ГРАНИЦА: B не догонит +0.09, закрыть"
+    assert status([8, 10] * 15, [20, 22] * 15) == "ГРАНИЦА: B побеждает досрочно, выкатить"
+    assert status([8, 10] * 10, [1, 2] * 10) == "СТОП: B сильно хуже, откатить AB_ARMS"
+    assert status([8, 10, 6, 12] * 10, [9, 11, 7, 13] * 10) == "продолжаем"
+    assert status([8, 10] * 50, [9, 12] * 50).startswith("ФИНИШ: B побеждает")
+
+
+def test_duel_line_excludes_fallback_and_flags_it():
+    from datetime import datetime
+
+    from src.flows.crossposting.model_loop import duel_line
+
+    t = datetime(2026, 12, 20)
+    posts = [
+        {"posted_at": t, "f24": f, "score_version": v, "policy": pol, "candidate_pool_size": n}
+        for f, v, pol, n in [
+            (8, 9, None, 1),
+            (10, 9, None, 1),
+            (30, 9, "duel_fallback_v1", 1),
+            (12, 11, None, 140),
+            (14, 11, None, 150),
+        ]
+    ]
+    line = duel_line("tgchannelru", posts, now=t)
+    assert "v4q n=2 9.0" in line and "Пул B: 150" in line
+    assert "слотов B без пула за 7 дней: 1" in line

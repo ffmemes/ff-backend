@@ -580,6 +580,10 @@ async def _attach_src_proven(candidates: list[dict[str, Any]]) -> None:
         c["src_proven_pct"] = pct.get(int(c["id"]))
 
 
+# A duel B slot that had no source-proven meme: posted by the formula, excluded from the duel.
+DUEL_FALLBACK_POLICY = "duel_fallback_v1"
+
+
 async def _duel_arm(channel: str) -> str:
     """Alternate the duel arms over the channel's ranked posts today (MSK)."""
     arms = AB_ARMS[channel]
@@ -624,11 +628,12 @@ async def get_next_meme_for_channel(
         )
         await _attach_src_proven(rows_)
         rows_ = [r for r in rows_ if r.get("src_proven_pct") is not None]
-        if not rows_:  # no source reads yet: post the formula's pick and log it as the formula
+        fallback = not rows_
+        if fallback:  # no source reads yet: post the formula's pick, out of the duel
             pre = live = SRC_PROVEN_BASE
             rows_ = rows
     else:
-        rows_ = rows
+        rows_, fallback = rows, False
     top = heapq.nsmallest(log_top_n, rows_, key=lambda r: (-score(r, channel, pre), r["id"]))
     if not deep:
         await _attach_src_proven(top)  # logged for both arms
@@ -658,7 +663,7 @@ async def get_next_meme_for_channel(
     decision = _build_decision_log(
         channel,
         top,
-        pool_size=len(rows),
+        pool_size=len(rows_),  # the pool this arm drew from (B: its source-proven memes)
         live=live,
         pre=pre,
         model=model,
@@ -667,4 +672,6 @@ async def get_next_meme_for_channel(
     )
     if control:
         decision["policy"] = "score_control_v1"
+    elif fallback:
+        decision["policy"] = DUEL_FALLBACK_POLICY
     return await _picked_meme_dict(decision["picked_meme_id"]), decision
