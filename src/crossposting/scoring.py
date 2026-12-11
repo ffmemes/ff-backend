@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 Row = dict[str, Any]
@@ -96,6 +97,11 @@ FACTORS: dict[str, Callable[[Row, str], float | None]] = {
     "src_fwd_mult": lambda r, c: (
         1.0 if r.get("src_fwd_pct") is None else 0.5 + float(r["src_fwd_pct"])
     ),
+    # duel arm B: the source post's forwards percentile within its source (lifetime reads,
+    # posts ±45 d; kill-screen RU Spearman 0.40 on 286 posts). Missing → 1.0 (= pct 0.5).
+    "src_proven_mult": lambda r, c: (
+        1.0 if r.get("src_proven_pct") is None else (0.5 + float(r["src_proven_pct"])) ** 2
+    ),
 }
 
 _V2 = (
@@ -118,19 +124,24 @@ SCORES: dict[str, tuple[str, ...]] = {
     "v5f": ("v5_base", "src_fwd_mult"),
     "v2q": _V2Q,
     "v4q": (*_V2Q, "like_volume_factor"),
+    "v4qf": (*_V2Q, "like_volume_factor", "src_proven_mult"),
 }
 # crossposting.score_version / decision_log.score_version for the picking score.
-SCORE_VERSION = {"v2": 2, "v4": 4, "v5": 5, "v5c": 6, "v5f": 7, "v2q": 8, "v4q": 9}
+SCORE_VERSION = {"v2": 2, "v4": 4, "v5": 5, "v5c": 6, "v5f": 7, "v2q": 8, "v4q": 9, "v4qf": 11}
 # ... when the active crossposting_model ranked the pick (decision_log.policy = model_topN_v1).
 MODEL_SCORE_VERSION = 10
 
 PRESELECT = {"tgchannelru": "v4q", "tgchannelen": "v2"}
 LIVE = {"tgchannelru": "v4q", "tgchannelen": "v2"}
-# Live A/B: each decision picks one arm at random and uses it for both PRESELECT and
-# LIVE. Remove the channel's entry to end the test (PRESELECT/LIVE apply again).
-# Quirk-fix A/B ended 2026-11-27: RU fix won, EN no effect
-# (experiments/2026-11-01-crosspost-quirk-fix-ab.md).
-AB_ARMS: dict[str, tuple[str, str]] = {}
+# Duel: arms alternate by the channel's post count today (MSK), the first arm by date
+# parity; the arm is used for both PRESELECT and LIVE. Remove the entry to end the duel.
+# Protocol: experiments/2026-12-11-crosspost-source-proven-duel.md (100 labeled posts/arm).
+AB_ARMS: dict[str, tuple[str, str]] = {"tgchannelru": ("v4q", "v4qf")}
+# Arms whose score needs src_proven_pct draw from the formula's best SRC_PROVEN_DEPTH memes
+# that have a source read (the formula's top-200 are all user uploads, without a source post).
+SRC_PROVEN_BASE = "v4q"
+SRC_PROVEN_DEPTH = 1000  # ~450 Telegram memes; the percentile query is ~5 s here
+AB_SINCE = datetime(2026, 12, 13)  # UTC; the digest reads the duel from here (backfill done)
 
 
 def score(row: Row, channel: str, name: str) -> float | None:
