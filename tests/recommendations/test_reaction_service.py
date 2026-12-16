@@ -129,3 +129,9 @@ async def test_reaction_exists_true(setup):
 @pytest.mark.asyncio
 async def test_reaction_exists_false(setup):
     assert await user_meme_reaction_exists(10001, 10002) is False
+
+
+@pytest.mark.asyncio
+async def test_update_reaction_without_row_advances_feed(setup):
+    """Dedup dropped the delivered row; the tap must not be a dead button."""
+    assert await update_user_meme_reaction(10001, 10002, reaction_id=2) is True

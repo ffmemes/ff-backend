@@ -433,7 +433,7 @@ async def test_opening_draft_poll_refreshes_vote_window(conn: AsyncConnection):
     assert opened is not None
     assert opened["status"] == POLL_STATUS_OPEN
     assert opened["opened_at"] == now
-    assert opened["closes_at"] == now + timedelta(hours=24)
+    assert opened["closes_at"] == now + timedelta(days=6)
     assert opened["message_id"] == 555
 
 

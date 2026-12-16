@@ -65,7 +65,7 @@ async def build_source_vote_report(source: dict[str, Any]) -> dict[str, Any]:
 def format_source_vote_report(source: dict[str, Any], report: dict[str, Any]) -> str:
     return "\n".join(
         [
-            "Отчёт по источнику за первые сутки",
+            "Отчёт по источнику за первую неделю",
             "",
             f"Источник: {source['url']}",
             f"Статус источника: {source['status']}",

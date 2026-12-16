@@ -49,7 +49,8 @@ VOTE_SKIP_SOURCE = 2
 SOURCE_VOTE_QUORUM = 3
 SOURCE_VOTE_MIN_LIKES = 2
 SOURCE_VOTE_LIKE_SHARE_THRESHOLD = 0.30
-SOURCE_VOTE_WINDOW = timedelta(hours=24)
+# Weekly cycle (Mon 10:00 MSK): votes accepted 6 days, the next run closes it.
+SOURCE_VOTE_WINDOW = timedelta(days=6)
 
 _CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
 

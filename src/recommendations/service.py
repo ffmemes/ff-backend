@@ -48,6 +48,8 @@ async def update_user_meme_reaction(
     - re-reaction with a different value (e.g. accidental skip → like via /last).
 
     Same-value double taps return False so the feed does not advance twice.
+    A tap with no row at all also returns True: dedup merged the meme into an
+    original after delivery and dropped the row, so the button would be dead.
     """
     update_query = (
         user_meme_reaction.update()
@@ -66,6 +68,7 @@ async def update_user_meme_reaction(
             reaction_id,
             meme_id,
         )
+        return not await user_meme_reaction_exists(user_id, meme_id)
     return reaction_changed
 
 
