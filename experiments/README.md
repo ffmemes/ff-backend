@@ -55,7 +55,7 @@ Design, assignment, frozen decision rules, confounds.
 - YYYY-MM-DD: started (deploy sha / PR).
 ```
 
-## Open (6)
+## Open (7)
 
 | check_on | experiment | status | primary metric | hypothesis |
 | --- | --- | --- | --- | --- |
@@ -65,6 +65,7 @@ Design, assignment, frozen decision rules, confounds.
 | 2027-01-07 | [push_cap_v1](2026-12-10-push-cap.md) | running | organic (non-broadcast) reactions/user/week, capped vs uncapped holdout | Capping retention pushes at 3 per rolling 24h and 2h apart removes push-chain spam without cutting organic reactions of capped users by more than 10% |
 | 2027-01-08 | [crosspost_source_proven_duel_v1](2026-12-11-crosspost-source-proven-duel.md) | running | mean ln(1+f24) per RU post, arm B minus arm A; arms alternate by slot within each day (first arm by date parity) | Memes whose source post out-forwarded its own source's norm get >= +0.15 more ln(1+f24) in our RU channel than the formula's pick |
 | 2027-01-08 | [inline_share_v1](2026-12-10-inline-share.md) | proposed | distinct (sharer, meme) pairs with >=1 non-self share click, inline arm vs url arm (fixed-N binomial) | Share button that sends the meme itself via inline mode (via @ffmemesbot + "more memes" button) yields >=2x more shared memes with a non-self click than the current link-only share |
+| 2027-02-02 | [source_voting_weekly_v1](2026-12-16-source-voting-weekly.md) | running | like rate outside low_sent_pool of sources voted in after 2026-12-21, against other sources over the same 30 days | One source poll a week instead of one a day raises votes per poll and brings voted-in sources back to the feed's like rate |
 
 ## Decided (37, newest first)
 
