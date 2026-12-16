@@ -485,7 +485,7 @@ async def test_post_source_candidate_poll_message_pins_silently(conn: AsyncConne
         "Добавляем новый источник мемов?\n\n"
         f"🔗 {CANDIDATE_URL}\n\n"
         "Наши паблики пересылали мемы оттуда 5 раз.\n"
-        "Откройте ссылку и проголосуйте ниже.\n"
+        "Откройте ссылку и проголосуйте ниже. Голосуем 6 дней.\n"
         "Голосование решит, начнем ли брать оттуда мемы на постоянке."
     )
     bot.pin_chat_message.assert_awaited_once_with(

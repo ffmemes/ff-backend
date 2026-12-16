@@ -150,6 +150,8 @@ async def test_update_reaction_on_merged_duplicate_is_recorded(setup):
             )
         ).first()
     assert row.reaction_id == 2
+    # The original's live row (the exposure dedup moved there) counts the tap too.
+    assert (await _get_reaction(10001, 10001))["reaction_id"] == 2
 
 
 @pytest.mark.asyncio

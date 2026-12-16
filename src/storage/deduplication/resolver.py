@@ -150,9 +150,7 @@ async def _resolve_duplicate(
         chat_reactions_moved = await _move_chat_reactions(
             conn, resolved_dupe_id, canonical_original_id
         )
-        reactions_dropped = await _archive_user_reactions(
-            conn, resolved_dupe_id, canonical_original_id
-        )
+        reactions_archived = await _archive_user_reactions(conn, resolved_dupe_id)
         chat_reactions_dropped = await _delete_chat_reactions(conn, resolved_dupe_id)
 
         await conn.execute(
@@ -187,7 +185,7 @@ async def _resolve_duplicate(
             original_id=canonical_original_id,
             reason=reason,
             reactions_moved=reactions_moved,
-            reactions_dropped=reactions_dropped,
+            reactions_archived=reactions_archived,
             chat_reactions_moved=chat_reactions_moved,
             chat_reactions_dropped=chat_reactions_dropped,
         )
@@ -334,7 +332,7 @@ async def _affected_user_ids(conn: AsyncConnection, dupe_id: int) -> list[int]:
     return [row.user_id for row in result]
 
 
-async def _archive_user_reactions(conn: AsyncConnection, dupe_id: int, original_id: int) -> int:
+async def _archive_user_reactions(conn: AsyncConnection, dupe_id: int) -> int:
     return await _count(
         conn,
         text(
@@ -344,17 +342,15 @@ async def _archive_user_reactions(conn: AsyncConnection, dupe_id: int, original_
             ),
             archived AS (
                 INSERT INTO user_meme_reaction_merged
-                    (user_id, meme_id, original_meme_id, recommended_by, sent_at,
-                     reaction_id, reacted_at)
-                SELECT user_id, meme_id, :original_id, recommended_by, sent_at,
-                       reaction_id, reacted_at
+                    (user_id, meme_id, recommended_by, sent_at, reaction_id, reacted_at)
+                SELECT user_id, meme_id, recommended_by, sent_at, reaction_id, reacted_at
                 FROM deleted
                 ON CONFLICT DO NOTHING
             )
             SELECT count(*) AS deleted FROM deleted
         """
         ),
-        {"dupe_id": dupe_id, "original_id": original_id},
+        {"dupe_id": dupe_id},
         "deleted",
     )
 

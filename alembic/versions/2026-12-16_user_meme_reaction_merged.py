@@ -10,10 +10,11 @@ depends_on = None
 
 def upgrade():
     op.execute("""
+    -- FKs lock "user" and meme briefly; never queue the feed behind a long lock
+    SET lock_timeout = '5s';
     CREATE TABLE user_meme_reaction_merged (
         user_id BIGINT NOT NULL REFERENCES "user" (id) ON DELETE CASCADE,
         meme_id INTEGER NOT NULL REFERENCES meme (id) ON DELETE CASCADE,
-        original_meme_id INTEGER NOT NULL,
         recommended_by VARCHAR NOT NULL,
         sent_at TIMESTAMP NOT NULL,
         reaction_id INTEGER,
