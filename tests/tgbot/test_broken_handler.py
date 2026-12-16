@@ -1,25 +1,57 @@
+from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, PropertyMock, patch
 
 import pytest
+from telegram import Chat, Message, MessageEntity, Update, User
+from telegram.ext import ApplicationBuilder, ExtBot
 
-from src.tgbot.handlers import broken
+from src.tgbot.app import add_handlers
+from src.tgbot.handlers import broken, start
+from src.tgbot.handlers.help import handle_last
+
+
+def _private_command(text: str) -> Update:
+    user = User(id=62517080, first_name="u", is_bot=False)
+    message = Message(
+        message_id=1,
+        date=datetime.now(UTC),
+        chat=Chat(id=user.id, type=Chat.PRIVATE),
+        from_user=user,
+        text=text,
+        entities=[MessageEntity(MessageEntity.BOT_COMMAND, 0, len(text.split()[0]))],
+    )
+    return Update(update_id=1, message=message)
+
+
+def _routed_callback(update: Update):
+    app = ApplicationBuilder().token("123:abc").build()
+    add_handlers(app)
+    update.message.set_bot(app.bot)
+    with patch.object(ExtBot, "username", new_callable=PropertyMock, return_value="ffmemesbot"):
+        for handler in app.handlers[0]:
+            if handler.check_update(update) not in (None, False):
+                return handler.callback
+    return None
+
+
+def test_unknown_command_sends_next_meme_via_start() -> None:
+    assert _routed_callback(_private_command("/get_meme")) is start.handle_start
+
+
+def test_known_command_keeps_its_handler() -> None:
+    assert _routed_callback(_private_command("/last")) is handle_last
 
 
 @pytest.mark.asyncio
-async def test_broken_callback_query_uses_user_interface_language() -> None:
+async def test_broken_callback_query_continues_the_feed() -> None:
     update = SimpleNamespace(
-        effective_user=SimpleNamespace(id=49820636, language_code="en", send_message=AsyncMock()),
         callback_query=SimpleNamespace(data="ms:203:set_status:old-value", answer=AsyncMock()),
     )
     context = SimpleNamespace()
 
-    with patch(
-        "src.tgbot.handlers.broken.get_user_info",
-        new=AsyncMock(return_value={"interface_lang": "ru"}),
-    ):
+    with patch("src.tgbot.handlers.broken.handle_start", new=AsyncMock()) as handle_start:
         await broken.handle_broken_callback_query(update, context)
 
-    update.effective_user.send_message.assert_awaited_once_with(
-        "🔄 Бот обновился. Нажми /start, чтобы продолжить."
-    )
+    update.callback_query.answer.assert_awaited_once()
+    handle_start.assert_awaited_once_with(update, context)
