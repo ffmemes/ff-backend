@@ -12,6 +12,7 @@ from src.database import (
     meme,
     meme_stats,
     user_meme_reaction,
+    user_meme_reaction_merged,
     user_meme_source_stats,
 )
 from src.stats.meme import calculate_meme_reactions_and_engagement
@@ -214,6 +215,16 @@ async def test_resolve_duplicate_moves_reactions_and_refreshes_stats(dedup_setup
             select(user_meme_reaction).where(user_meme_reaction.c.meme_id == 10002)
         )
         assert reaction_rows.all() == []
+
+    # Live rows leave the feed tables, but every delivery of the dupe is kept.
+    archived = await _row(user_meme_reaction_merged, user_id=10004, meme_id=10002)
+    assert archived["original_meme_id"] == 10001
+    assert archived["reaction_id"] == 2
+    async with engine.connect() as conn:
+        archived_rows = await conn.execute(
+            select(user_meme_reaction_merged).where(user_meme_reaction_merged.c.meme_id == 10002)
+        )
+        assert len(archived_rows.all()) == 3
 
 
 @pytest.mark.asyncio

@@ -431,6 +431,21 @@ user_meme_reaction = Table(
 )
 
 
+# Rows dedup moved off user_meme_reaction: what the bot actually delivered.
+user_meme_reaction_merged = Table(
+    "user_meme_reaction_merged",
+    metadata,
+    Column("user_id", ForeignKey("user.id", ondelete="CASCADE"), primary_key=True),
+    Column("meme_id", ForeignKey("meme.id", ondelete="CASCADE"), primary_key=True),
+    Column("original_meme_id", Integer, nullable=False),
+    Column("recommended_by", String, nullable=False),
+    Column("sent_at", DateTime, nullable=False),
+    Column("reaction_id", Integer),
+    Column("reacted_at", DateTime),
+    Column("merged_at", DateTime, server_default=func.now(), nullable=False),
+)
+
+
 user_stats = Table(
     "user_stats",
     metadata,
