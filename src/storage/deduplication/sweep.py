@@ -41,7 +41,7 @@ async def sweep_file_id_duplicates() -> dict[str, int]:
     )
 
     total_moved = 0
-    total_dropped = 0
+    total_archived = 0
     total_resolved = 0
 
     for row in rows:
@@ -53,11 +53,11 @@ async def sweep_file_id_duplicates() -> dict[str, int]:
             reason="telegram_file_id_sweep",
         )
         total_moved += result.reactions_moved
-        total_dropped += result.reactions_dropped
+        total_archived += result.reactions_archived
         total_resolved += 1
 
     return {
         "resolved": total_resolved,
         "reactions_moved": total_moved,
-        "reactions_dropped": total_dropped,
+        "reactions_archived": total_archived,
     }

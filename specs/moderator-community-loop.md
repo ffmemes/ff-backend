@@ -9,6 +9,8 @@ Turn the existing moderator chat into a lightweight source-scouting loop.
 
 The first feature is not general moderation. It is source voting:
 
+> 2026-12-16: cadence changed to weekly (Mon 10:00 MSK, 6-day vote window). Daily polls drifted to weak candidates and fewer voters; "daily" below reads as "weekly".
+
 Once per day, the bot advances a simple moderator-chat ritual:
 
 1. Post the 24-hour report for the previously added source, if one exists.

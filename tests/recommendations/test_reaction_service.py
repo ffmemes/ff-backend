@@ -13,12 +13,13 @@ from tests.factories import (
     create_user_language,
 )
 
-from src.database import engine, user_meme_reaction
+from src.database import engine, user_meme_reaction, user_meme_reaction_merged
 from src.recommendations.service import (
     create_user_meme_reaction,
     update_user_meme_reaction,
     user_meme_reaction_exists,
 )
+from src.storage.deduplication import resolve_duplicate
 
 
 @pytest_asyncio.fixture()
@@ -129,3 +130,30 @@ async def test_reaction_exists_true(setup):
 @pytest.mark.asyncio
 async def test_reaction_exists_false(setup):
     assert await user_meme_reaction_exists(10001, 10002) is False
+
+
+@pytest.mark.asyncio
+async def test_update_reaction_on_merged_duplicate_is_recorded(setup):
+    """Dedup merged the delivered meme away; its button still records and advances."""
+    await create_user_meme_reaction(10001, 10002, "test")
+    await resolve_duplicate(10002, 10001, reason="test")
+
+    assert await update_user_meme_reaction(10001, 10002, reaction_id=2) is True
+    assert await update_user_meme_reaction(10001, 10002, reaction_id=2) is False
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                select(user_meme_reaction_merged).where(
+                    user_meme_reaction_merged.c.user_id == 10001,
+                    user_meme_reaction_merged.c.meme_id == 10002,
+                )
+            )
+        ).first()
+    assert row.reaction_id == 2
+    # The original's live row (the exposure dedup moved there) counts the tap too.
+    assert (await _get_reaction(10001, 10001))["reaction_id"] == 2
+
+
+@pytest.mark.asyncio
+async def test_update_reaction_without_any_row_is_ignored(setup):
+    assert await update_user_meme_reaction(10001, 10003, reaction_id=2) is False

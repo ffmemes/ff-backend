@@ -12,6 +12,7 @@ from src.database import (
     meme,
     meme_stats,
     user_meme_reaction,
+    user_meme_reaction_merged,
     user_meme_source_stats,
 )
 from src.stats.meme import calculate_meme_reactions_and_engagement
@@ -183,7 +184,7 @@ async def test_resolve_duplicate_moves_reactions_and_refreshes_stats(dedup_setup
     result = await resolve_duplicate(10002, 10001, reason="test")
 
     assert result.reactions_moved == 2
-    assert result.reactions_dropped == 3
+    assert result.reactions_archived == 3
 
     # The merge itself no longer recomputes the original's stats inline: the
     # pre-merge row survives until the scheduled incremental flow runs.
@@ -214,6 +215,15 @@ async def test_resolve_duplicate_moves_reactions_and_refreshes_stats(dedup_setup
             select(user_meme_reaction).where(user_meme_reaction.c.meme_id == 10002)
         )
         assert reaction_rows.all() == []
+
+    # Live rows leave the feed tables, but every delivery of the dupe is kept.
+    archived = await _row(user_meme_reaction_merged, user_id=10004, meme_id=10002)
+    assert archived["reaction_id"] == 2
+    async with engine.connect() as conn:
+        archived_rows = await conn.execute(
+            select(user_meme_reaction_merged).where(user_meme_reaction_merged.c.meme_id == 10002)
+        )
+        assert len(archived_rows.all()) == 3
 
 
 @pytest.mark.asyncio
@@ -455,7 +465,7 @@ async def test_resolve_duplicate_keeps_first_explicit_user_reaction_and_refreshe
     result = await resolve_duplicate(10002, 10001, reason="test")
 
     assert result.reactions_moved == 3
-    assert result.reactions_dropped == 5
+    assert result.reactions_archived == 5
 
     first_reaction = await _row(user_meme_reaction, user_id=10001, meme_id=10001)
     assert first_reaction["recommended_by"] == "duplicate"

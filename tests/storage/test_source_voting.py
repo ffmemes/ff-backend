@@ -433,7 +433,7 @@ async def test_opening_draft_poll_refreshes_vote_window(conn: AsyncConnection):
     assert opened is not None
     assert opened["status"] == POLL_STATUS_OPEN
     assert opened["opened_at"] == now
-    assert opened["closes_at"] == now + timedelta(hours=24)
+    assert opened["closes_at"] == now + timedelta(days=6)
     assert opened["message_id"] == 555
 
 
@@ -485,7 +485,7 @@ async def test_post_source_candidate_poll_message_pins_silently(conn: AsyncConne
         "Добавляем новый источник мемов?\n\n"
         f"🔗 {CANDIDATE_URL}\n\n"
         "Наши паблики пересылали мемы оттуда 5 раз.\n"
-        "Откройте ссылку и проголосуйте ниже.\n"
+        "Откройте ссылку и проголосуйте ниже. Голосуем 6 дней.\n"
         "Голосование решит, начнем ли брать оттуда мемы на постоянке."
     )
     bot.pin_chat_message.assert_awaited_once_with(

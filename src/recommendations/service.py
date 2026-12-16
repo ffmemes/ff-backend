@@ -8,8 +8,10 @@ from sqlalchemy.dialects.postgresql import insert
 from src.database import (
     execute,
     fetch_all,
+    meme,
     user,
     user_meme_reaction,
+    user_meme_reaction_merged,
 )
 
 
@@ -48,25 +50,44 @@ async def update_user_meme_reaction(
     - re-reaction with a different value (e.g. accidental skip → like via /last).
 
     Same-value double taps return False so the feed does not advance twice.
+    A tap under a meme that dedup merged away is recorded in
+    user_meme_reaction_merged and on the original's live row if still unanswered.
     """
-    update_query = (
-        user_meme_reaction.update()
-        .where(user_meme_reaction.c.user_id == user_id)
-        .where(user_meme_reaction.c.meme_id == meme_id)
-        # NULL or a different reaction_id — allow corrections after /last re-show.
-        .where(user_meme_reaction.c.reaction_id.is_distinct_from(reaction_id))
-        .values(reaction_id=reaction_id, reacted_at=datetime.utcnow())
-    )
-    res = await execute(update_query)
-    reaction_changed = res.rowcount > 0
-    if not reaction_changed:
-        logging.debug(
-            "User %s already has reaction %s on meme %s",
-            user_id,
-            reaction_id,
-            meme_id,
+    now = datetime.utcnow()
+
+    def set_reaction(table, target_meme_id):
+        return (
+            table.update()
+            .where(table.c.user_id == user_id)
+            .where(table.c.meme_id == target_meme_id)
+            .values(reaction_id=reaction_id, reacted_at=now)
         )
-    return reaction_changed
+
+    # NULL or a different reaction_id — allow corrections after /last re-show.
+    live = await execute(
+        set_reaction(user_meme_reaction, meme_id).where(
+            user_meme_reaction.c.reaction_id.is_distinct_from(reaction_id)
+        )
+    )
+    if live.rowcount > 0:
+        return True
+
+    merged = await execute(
+        set_reaction(user_meme_reaction_merged, meme_id).where(
+            user_meme_reaction_merged.c.reaction_id.is_distinct_from(reaction_id)
+        )
+    )
+    if merged.rowcount == 0:
+        logging.debug("User %s already has reaction %s on meme %s", user_id, reaction_id, meme_id)
+        return False
+
+    original_id = select(meme.c.duplicate_of).where(meme.c.id == meme_id).scalar_subquery()
+    await execute(
+        set_reaction(user_meme_reaction, original_id).where(
+            user_meme_reaction.c.reaction_id.is_(None)
+        )
+    )
+    return True
 
 
 async def update_user_last_active_at(

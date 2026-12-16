@@ -14,7 +14,7 @@ class DuplicateResolution:
     original_id: int
     reason: str
     reactions_moved: int
-    reactions_dropped: int
+    reactions_archived: int
     chat_reactions_moved: int
     chat_reactions_dropped: int
 
