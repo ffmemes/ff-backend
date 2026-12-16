@@ -10,6 +10,7 @@ from src.database import (
     fetch_all,
     user,
     user_meme_reaction,
+    user_meme_reaction_merged,
 )
 
 
@@ -48,25 +49,21 @@ async def update_user_meme_reaction(
     - re-reaction with a different value (e.g. accidental skip → like via /last).
 
     Same-value double taps return False so the feed does not advance twice.
+    A tap under a meme that dedup merged away lands in user_meme_reaction_merged.
     """
-    update_query = (
-        user_meme_reaction.update()
-        .where(user_meme_reaction.c.user_id == user_id)
-        .where(user_meme_reaction.c.meme_id == meme_id)
-        # NULL or a different reaction_id — allow corrections after /last re-show.
-        .where(user_meme_reaction.c.reaction_id.is_distinct_from(reaction_id))
-        .values(reaction_id=reaction_id, reacted_at=datetime.utcnow())
-    )
-    res = await execute(update_query)
-    reaction_changed = res.rowcount > 0
-    if not reaction_changed:
-        logging.debug(
-            "User %s already has reaction %s on meme %s",
-            user_id,
-            reaction_id,
-            meme_id,
+    for table in (user_meme_reaction, user_meme_reaction_merged):
+        res = await execute(
+            table.update()
+            .where(table.c.user_id == user_id)
+            .where(table.c.meme_id == meme_id)
+            # NULL or a different reaction_id — allow corrections after /last re-show.
+            .where(table.c.reaction_id.is_distinct_from(reaction_id))
+            .values(reaction_id=reaction_id, reacted_at=datetime.utcnow())
         )
-    return reaction_changed
+        if res.rowcount > 0:
+            return True
+    logging.debug("User %s already has reaction %s on meme %s", user_id, reaction_id, meme_id)
+    return False
 
 
 async def update_user_last_active_at(
