@@ -124,14 +124,6 @@ service.out_of_memes:
     
     कल वापस आइए और अधिक देखें या अधिक भाषाएँ जोड़ें: /lang. 🍔
 
-service.bot_updated:
-  en: |-
-    🔄 The bot was updated. Press /start to continue.
-  ru: |-
-    🔄 Бот обновился. Нажми /start, чтобы продолжить.
-  uk: |-
-    🔄 Бот оновився. Натисни /start, щоб продовжити.
-
 meme.share_button:
   ru: |-
     Отправить другу
