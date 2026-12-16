@@ -361,8 +361,14 @@ def add_handlers(application: Application) -> None:
         ]
     )
 
-    # handle all old & broken callback queries
+    # Last in group 0: anything unmatched continues the feed, as /start does.
     application.add_handler(CallbackQueryHandler(broken.handle_broken_callback_query, pattern="^"))
+    application.add_handler(
+        MessageHandler(
+            filters=filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE & filters.COMMAND,
+            callback=start.handle_start,
+        )
+    )
 
 
 async def process_event(payload: dict) -> None:

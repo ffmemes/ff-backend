@@ -47,6 +47,7 @@ def test_known_command_keeps_its_handler() -> None:
 async def test_broken_callback_query_continues_the_feed() -> None:
     update = SimpleNamespace(
         callback_query=SimpleNamespace(data="ms:203:set_status:old-value", answer=AsyncMock()),
+        effective_chat=SimpleNamespace(type=Chat.PRIVATE),
     )
     context = SimpleNamespace()
 
