@@ -5,7 +5,8 @@ Vision OCR for memes. The flow extracts image text, language, and a short Englis
 `ocr_result.language` is the meme text language (ISO 639-1) or `"none"` when
 the image has no text. Rows described before 2026-10-30 lack the key; read
 `raw_result.language` as a fallback. `meme.language_code` is only updated for
-known languages, never from a text-free image.
+known languages, never from a text-free image, and never for memes in `fa`, `hi` or
+`am` (`LOCAL_AUDIENCE_LANGUAGES`): their humour is local even when the text is English.
 
 Since 2026-10-31, `ocr_result` also stores three content tags for the crosspost
 experiment (`experiments/2026-10-31-crosspost-content-tags.md`):

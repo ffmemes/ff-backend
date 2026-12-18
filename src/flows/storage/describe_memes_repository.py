@@ -2,7 +2,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import case, text
 
 from src.database import execute, fetch_all, fetch_one, meme
 from src.flows.storage.openrouter_vision import BOOL_TAGS, VISION_MODELS
@@ -23,6 +23,11 @@ KNOWN_LANGUAGES = {
     "ar",
     "uz",
 }
+
+# Memes from these sources stay in the source's language even when the text reads
+# as another one (a Persian meme captioned "Nov 1381" is not an English meme).
+# 180d like rate after a flip to en: fa 0.17, hi 0.26, against 0.41 for en sources.
+LOCAL_AUDIENCE_LANGUAGES = {"fa", "hi", "am"}
 
 # Content tags for the crosspost shadow multiplier
 # (experiments/2026-10-31-crosspost-content-tags.md).
@@ -464,7 +469,10 @@ async def save_meme_description(
 
     update_kwargs: dict[str, Any] = {"ocr_result": merged}
     if language_code in KNOWN_LANGUAGES:
-        update_kwargs["language_code"] = language_code
+        update_kwargs["language_code"] = case(
+            (meme.c.language_code.in_(LOCAL_AUDIENCE_LANGUAGES), meme.c.language_code),
+            else_=language_code,
+        )
 
     update_query = meme.update().where(meme.c.id == meme_id).values(**update_kwargs).returning(meme)
     await fetch_one(update_query)
