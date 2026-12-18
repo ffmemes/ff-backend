@@ -39,8 +39,8 @@ Removed engines: `fast_dopamine`, `classic`, `multiply_all_scores`, `selected_so
 |-------|---------|---------|--------|
 | Cold start | nmemes_sent < 30 | 3-phase adaptive with text-light guards: explore/adapt/fallback avoid OCR text above 30 words | [`pipeline.py`](../src/recommendations/pipeline.py) |
 | Growing | 30-100 | `lr_smoothed`-led blend (see `src/feed_turn/planner.py`) | [`pipeline.py`](../src/recommendations/pipeline.py) |
-| Mature | 100+ | `MATURE_BLEND_WEIGHTS` blend (`src/feed_turn/planner.py`); `explore_budget_v1` adds `fresh_viral` for treatment | [`pipeline.py`](../src/recommendations/pipeline.py) |
-| Moderator/Admin | user_type check | 75% low_sent_pool + 25% regular (by maturity) | [`pipeline.py`](../src/recommendations/pipeline.py) |
+| Mature | 100+ | `MATURE_BLEND_WEIGHTS` blend (`src/feed_turn/planner.py`) | [`pipeline.py`](../src/recommendations/pipeline.py) |
+| Moderator/Admin | user_type check | Up to 75% `low_sent_pool`: unseen memes, then memes with likes >= dislikes, under 10 reactions. One skip on an unseen meme removes it. The rest is the regular feed (by maturity) | [`pipeline.py`](../src/recommendations/pipeline.py) |
 
 `fixed_pos={0: "lr_smoothed"}` forces first position to `lr_smoothed` in blended mode.
 

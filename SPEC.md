@@ -66,7 +66,7 @@ Experiments (running and decided, one file each): [experiments/README.md](experi
 2. Every reaction is persisted even if next_message() fails
 3. Double-tap doesn't deliver duplicate memes (`reaction_is_new`)
 4. Cold start (<30 memes) uses a different engine mix than mature users
-5. Moderators get elevated `low_sent_pool` quota to cover new content
+5. Moderators see unseen memes first, then memes other moderators liked (`low_sent_pool`); a meme whose first vote is a skip is not shown to more moderators
 6. Memes must match the user's language preferences
 7. Already-seen memes excluded via `user_meme_reaction`
 8. Prepared sources (`in_moderation`) do not enter the public feed until promoted

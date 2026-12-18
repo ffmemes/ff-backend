@@ -103,7 +103,6 @@ python scripts/reco_eval.py counterfactual-block-disliked \
 
 ### Today’s pain
 
-- Assignment helpers duplicated in `blender_experiments.py`
 - Gates of 1000/arm with 360 mature actives
 - Hard-disabled zombies (`text_light`)
 - Weights copy-pasted vs planner SSOT (partially fixed)

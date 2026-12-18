@@ -8,9 +8,9 @@ from src import redis
 from src.config import settings
 from src.database import fetch_all, fetch_one
 from src.recommendations.blender import blend
-from src.recommendations.blender_experiments import is_explore_budget_v1_treatment
 from src.recommendations.candidates import CandidatesRetriever
 from src.recommendations.pipeline import (
+    LOW_SENT_LIVE_REJECTED_SQL,
     RecommendationBatchPipeline,
     RecommendationBatchRequest,
     record_recommendation_batch_diagnostics,
@@ -88,9 +88,15 @@ async def _queued_meme_is_sendable(
         )
         return False
 
+    # Another moderator may have skipped this meme while it waited in the queue.
+    live_votes_filter = (
+        f"AND M.id NOT IN ({LOW_SENT_LIVE_REJECTED_SQL})"
+        if recommended_by == "low_sent_pool"
+        else ""
+    )
     row = await fetch_one(
         text(
-            """
+            f"""
             SELECT M.id
             FROM meme M
             LEFT JOIN user_meme_reaction R
@@ -99,6 +105,7 @@ async def _queued_meme_is_sendable(
             WHERE M.id = :meme_id
                 AND M.status = 'ok'
                 AND R.meme_id IS NULL
+                {live_votes_filter}
         """
         ),
         {"user_id": user_id, "meme_id": meme_id},
@@ -309,10 +316,6 @@ async def generate_recommendations(
             cold_start_nsessions_gate_enabled=settings.COLD_START_NSESSIONS_GATE_ENABLED,
             cold_start_candidate_guardrails_enabled=(
                 settings.COLD_START_CANDIDATE_GUARDRAILS_ENABLED
-            ),
-            explore_budget_enabled=(
-                settings.EXPLORE_BUDGET_V1_ENABLED is True
-                and await is_explore_budget_v1_treatment(user_id, nmemes_sent)
             ),
         )
     )

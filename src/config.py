@@ -54,9 +54,6 @@ class Config(BaseSettings):
     # FFM-1882: narrow true-new cold-start positions 2-10 experiment.
     # Roll back by setting this to false in production env.
     COLD_START_CANDIDATE_GUARDRAILS_ENABLED: bool = True
-    # explore_budget_v1: 50/50 non-cold-start users get the labeling budget,
-    # fresh-viral blend slot and idle-return first slot. Kill switch = all control.
-    EXPLORE_BUDGET_V1_ENABLED: bool = True
 
     # Source affinity policies (skip/dislike ≈ "next", not "ban channel").
     # Soft demote majority-dislike sources in ranking (default ON).
