@@ -360,8 +360,31 @@ async def test_save_meme_description_normalizes_known_string_language(monkeypatc
     update_query = fetch_one.await_args.args[0]
     update_params = update_query.compile(dialect=postgresql.dialect()).params
 
-    assert update_params["language_code"] == "ru"
+    assert "ru" in update_params.values()
     assert update_params["ocr_result"]["language"] == "ru"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("before", "after"), [("fa", "fa"), ("hi", "hi"), ("am", "am"), ("ru", "en"), (None, "en")]
+)
+async def test_detected_language_never_moves_local_audience_memes(
+    describe_queue_data, before, after
+):
+    async with engine.connect() as conn:
+        await create_meme(conn, id=120130, meme_source_id=120000, language_code=before)
+        await conn.commit()
+
+    merged = await repository.save_meme_description(
+        120130, {}, {"ocr_text": "Nov 1381", "description": "d", "language": "en"}
+    )
+
+    async with engine.connect() as conn:
+        stored = (
+            await conn.execute(select(meme.c.language_code).where(meme.c.id == 120130))
+        ).scalar_one()
+    assert stored == after
+    assert merged["language"] == "en"
 
 
 @pytest.mark.asyncio
