@@ -32,6 +32,7 @@
 - When starting or closing one, edit its file, then run `python scripts/experiments.py index` and commit the README (CI fails if it is stale).
 - `python scripts/experiments.py due` lists checks that are due; `readout <id>` prints the read-only SQL command for `$ANALYST_DATABASE_URL`.
 - Metrics: use the `v_*` views and [`docs/analyst/north_star.sql`](docs/analyst/north_star.sql) (sessions, actives, shares, funnel); never redefine them ad hoc.
+- Product changes that are not A/B tests (observation, decision, what to check) go to [`docs/product/decision-log.md`](docs/product/decision-log.md). Add an entry with every such change.
 - Always exclude `segment = 'excluded'` (automated accounts, `v_metric_user`) from metrics and readouts.
 
 ## Operational notes

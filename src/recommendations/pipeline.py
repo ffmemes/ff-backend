@@ -12,7 +12,6 @@ from sqlalchemy import text
 from src.feed_turn.planner import (
     COLD_START_1,
     COLD_START_2,
-    MATURE,
     CandidateSelectionPlan,
     low_sent_quota,
     plan_candidate_selection_for_user,
@@ -21,24 +20,27 @@ from src.observability.sentry import sentry_log_extra
 from src.recommendations.blender import blend as default_blend
 from src.recommendations.candidates import CandidatesRetriever
 from src.recommendations.utils import (
-    disliked_source_demote_sql,
     exclude_meme_ids_sql_filter,
 )
 
 logger = logging.getLogger(__name__)
 
-LOW_SENT_POOL_MIN_REACTIONS_FOR_QUALITY_GATE = 10
-LOW_SENT_POOL_MIN_LIKE_RATE = 0.15
-# explore_budget_v1 labeling budget: low_sent only serves fresh, still-unlabeled
-# memes and stops early on clear losers.
-EXPLORE_BUDGET_LOW_SENT_MAX_AGE_DAYS = 7
-EXPLORE_BUDGET_LOW_SENT_MAX_REACTIONS = 20
-EXPLORE_BUDGET_LOW_SENT_MIN_SMOOTHED_LR = 0.25
-# Fresh memes whose first >= 20 reactions are < 40% likes (prod: later LR 0.355).
-BAD_FRESH_MAX_AGE_DAYS = 7
-BAD_FRESH_MIN_REACTIONS = 20
-BAD_FRESH_MAX_LIKE_RATE = 0.40
-FRESH_VIRAL_BLEND_SHARE = 0.15
+# A moderator skip means "don't spend another moderator on this meme": the pool
+# holds unseen memes and memes with at least as many likes as dislikes, until
+# they have enough reactions for the regular engines.
+LOW_SENT_POOL_MAX_REACTIONS = 10
+# meme_stats lags by up to ~15 min, so recent pool votes are read live. A meme
+# that was just sent and is still waiting for its vote also sits out.
+LOW_SENT_POOL_LIVE_VOTES_HOURS = 2
+LOW_SENT_LIVE_REJECTED_SQL = f"""
+            SELECT meme_id
+            FROM user_meme_reaction
+            WHERE recommended_by = 'low_sent_pool'
+                AND sent_at > NOW() - INTERVAL '{LOW_SENT_POOL_LIVE_VOTES_HOURS} hours'
+            GROUP BY meme_id
+            HAVING COUNT(*) FILTER (WHERE reaction_id IS DISTINCT FROM 1)
+                > COUNT(*) FILTER (WHERE reaction_id = 1)
+"""
 
 Candidate = dict[str, Any]
 BlendFunc = Callable[
@@ -71,7 +73,6 @@ class RecommendationBatchRequest:
     random_seed: int | None = None
     cold_start_nsessions_gate_enabled: bool = False
     cold_start_candidate_guardrails_enabled: bool = False
-    explore_budget_enabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -234,7 +235,7 @@ class RecommendationBatchPipeline:
         if request.limit <= 0:
             return []
 
-        quota = low_sent_quota(request.limit, request.user_type, request.explore_budget_enabled)
+        quota = low_sent_quota(request.limit, request.user_type)
         if quota <= 0:
             return await self._select_by_plan(
                 request,
@@ -248,7 +249,6 @@ class RecommendationBatchPipeline:
             quota,
             list(request.meme_ids_in_queue),
             diagnostics,
-            explore_budget=request.explore_budget_enabled,
         )
         exclude_ids = list(request.meme_ids_in_queue)
         exclude_ids.extend(_candidate_ids(candidates))
@@ -261,11 +261,7 @@ class RecommendationBatchPipeline:
                 limit=remaining_limit,
                 exclude_ids=exclude_ids,
             )
-            if _is_idle_return(request):
-                # The first meme after an idle gap is a proven one, not a label.
-                candidates = planned[:1] + candidates + planned[1:]
-            else:
-                candidates.extend(planned)
+            candidates.extend(planned)
 
         if not candidates:
             candidates = await self._get_last_resort_candidates(
@@ -294,7 +290,6 @@ class RecommendationBatchPipeline:
             cold_start_nsessions_gate_enabled=request.cold_start_nsessions_gate_enabled,
             limit=limit,
             cold_start_account_too_old=request.cold_start_account_too_old,
-            idle_return=_is_idle_return(request),
         )
         diagnostics.maturity_stage = plan.maturity_stage
 
@@ -312,8 +307,6 @@ class RecommendationBatchPipeline:
             return await self._run_fallbacks(plan, request, limit, exclude_ids, diagnostics)
 
         weights = dict(plan.blend_weights)
-        if request.explore_budget_enabled and plan.maturity_stage == MATURE:
-            weights = with_fresh_viral_weight(weights)
         candidates_dict = await self._fetch_candidates_dict(
             list(weights.keys()),
             request.user_id,
@@ -321,8 +314,6 @@ class RecommendationBatchPipeline:
             exclude_ids,
             diagnostics,
         )
-        if request.explore_budget_enabled:
-            candidates_dict = await self._drop_bad_fresh(candidates_dict)
         blended = self.blend_func(
             candidates_dict,
             weights,
@@ -555,37 +546,12 @@ class RecommendationBatchPipeline:
         )
         return candidates
 
-    async def _drop_bad_fresh(
-        self,
-        candidates_dict: dict[str, list[Candidate]],
-    ) -> dict[str, list[Candidate]]:
-        meme_ids = sorted(
-            {c["id"] for cs in candidates_dict.values() for c in cs if isinstance(c.get("id"), int)}
-        )
-        if not meme_ids or self.fetch_all_func is None:
-            return candidates_dict
-
-        try:
-            bad_rows = await self.fetch_all_func(text(_BAD_FRESH_QUERY), {"meme_ids": meme_ids})
-        except Exception:
-            logger.warning("bad-fresh filter failed; serving unfiltered blend", exc_info=True)
-            return candidates_dict
-        bad_ids = {row["id"] for row in bad_rows}
-        if not bad_ids:
-            return candidates_dict
-        return {
-            engine: [c for c in candidates if c.get("id") not in bad_ids]
-            for engine, candidates in candidates_dict.items()
-        }
-
     async def _get_low_sent_candidates(
         self,
         user_id: int,
         limit: int,
         exclude_ids: list[int],
         diagnostics: RecommendationBatchDiagnostics,
-        *,
-        explore_budget: bool = False,
     ) -> list[Candidate]:
         if limit <= 0:
             return []
@@ -605,7 +571,6 @@ class RecommendationBatchPipeline:
                         cold_start_account_too_old=diagnostics.cold_start_account_too_old,
                         user_type=diagnostics.user_type,
                         meme_ids_in_queue=exclude_ids,
-                        explore_budget_enabled=explore_budget,
                     ),
                     limit,
                     exclude_ids,
@@ -616,7 +581,7 @@ class RecommendationBatchPipeline:
 
         candidates = await self._fetch_query_pool(
             "low_sent_pool",
-            _low_sent_query(exclude_ids, explore_budget=explore_budget),
+            _low_sent_query(exclude_ids),
             {"user_id": user_id, "limit": limit, **_exclude_params(exclude_ids)},
             diagnostics,
         )
@@ -663,45 +628,12 @@ class RecommendationBatchPipeline:
         )
 
 
-def _is_idle_return(request: RecommendationBatchRequest) -> bool:
-    """Empty queue == the batch's first meme is the next one shown. The Redis
-    queue expires 1h after the last refill, so this is the post-push slot."""
-    return request.explore_budget_enabled and not request.meme_ids_in_queue
-
-
-def with_fresh_viral_weight(weights: Mapping[str, float]) -> dict[str, float]:
-    """Give fresh_viral FRESH_VIRAL_BLEND_SHARE of total mass, scaling others down."""
-    total = sum(weights.values())
-    scaled = {engine: weight * (1 - FRESH_VIRAL_BLEND_SHARE) for engine, weight in weights.items()}
-    scaled["fresh_viral"] = total * FRESH_VIRAL_BLEND_SHARE
-    return scaled
-
-
-def _low_sent_query(exclude_ids: list[int], explore_budget: bool = False) -> str:
+def _low_sent_query(exclude_ids: list[int]) -> str:
     reactions = "(COALESCE(MS.nlikes, 0) + COALESCE(MS.ndislikes, 0))"
-    if explore_budget:
-        # Labeling budget: fresh + unlabeled only, early-stop clear losers,
-        # and the user's disliked sources go last (same demote as engines).
-        pool_filter = f"""
-            AND M.created_at >= NOW() - INTERVAL '{EXPLORE_BUDGET_LOW_SENT_MAX_AGE_DAYS} days'
-            AND {reactions} < {EXPLORE_BUDGET_LOW_SENT_MAX_REACTIONS}
-            AND (
-                {reactions} < {LOW_SENT_POOL_MIN_REACTIONS_FOR_QUALITY_GATE}
-                OR (COALESCE(MS.nlikes, 0) + 1.) / ({reactions} + 2.)
-                    >= {EXPLORE_BUDGET_LOW_SENT_MIN_SMOOTHED_LR}
-            )
-        """
-        source_order = f"{disliked_source_demote_sql()} DESC,"
-    else:
-        pool_filter = f"""
-            AND (
-                {reactions} < {LOW_SENT_POOL_MIN_REACTIONS_FOR_QUALITY_GATE}
-                OR COALESCE(MS.nlikes, 0)::float / NULLIF({reactions}, 0)
-                    >= {LOW_SENT_POOL_MIN_LIKE_RATE}
-            )
-        """
-        source_order = ""
     return f"""
+        WITH live_rejected AS MATERIALIZED (
+            {LOW_SENT_LIVE_REJECTED_SQL}
+        )
         SELECT
             M.id,
             M.type,
@@ -718,33 +650,19 @@ def _low_sent_query(exclude_ids: list[int], explore_budget: bool = False) -> str
         INNER JOIN user_language UL
             ON UL.user_id = :user_id
             AND UL.language_code = M.language_code
-        LEFT JOIN user_meme_source_stats UMSS
-            ON UMSS.meme_source_id = M.meme_source_id
-            AND UMSS.user_id = :user_id
         WHERE 1=1
             AND M.status = 'ok'
             AND R.meme_id IS NULL
-            {pool_filter}
+            AND {reactions} < {LOW_SENT_POOL_MAX_REACTIONS}
+            AND COALESCE(MS.nlikes, 0) >= COALESCE(MS.ndislikes, 0)
+            AND NOT EXISTS (SELECT 1 FROM live_rejected LR WHERE LR.meme_id = M.id)
             {exclude_meme_ids_sql_filter(exclude_ids)}
         ORDER BY
-            {source_order}
             {reactions},
             COALESCE(MS.nmemes_sent, 0),
             M.id
         LIMIT :limit
     """
-
-
-_BAD_FRESH_QUERY = f"""
-    SELECT M.id
-    FROM meme M
-    INNER JOIN meme_stats MS
-        ON MS.meme_id = M.id
-    WHERE M.id = ANY(:meme_ids)
-        AND M.created_at >= NOW() - INTERVAL '{BAD_FRESH_MAX_AGE_DAYS} days'
-        AND MS.nlikes + MS.ndislikes >= {BAD_FRESH_MIN_REACTIONS}
-        AND MS.nlikes < {BAD_FRESH_MAX_LIKE_RATE} * (MS.nlikes + MS.ndislikes)
-"""
 
 
 def _last_resort_query(exclude_ids: list[int]) -> str:

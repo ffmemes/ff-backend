@@ -9,9 +9,9 @@ variants: control:50,treatment:50
 started: 2026-10-30
 check_on:
 decided: 2026-11-22
-result: Nov20 ordinary n=175/186, likes/user/week 75.10 to 51.13 and memes/session 24.26 to 22.53. Both stop-rule conditions met. Production switch pending.
+result: Nov20 ordinary n=175/186, likes/user/week 75.10 to 51.13 and memes/session 24.26 to 22.53. Both stop-rule conditions met. Code removed 2026-12-18 (it kept assigning users until then).
 learning: Separate the post-push feed choice from moderator labeling and fresh inventory in the next test.
-code: EXPLORE_BUDGET_V1_ENABLED, src/recommendations/pipeline.py, candidates.py, blender_experiments.py, src/feed_turn/planner.py
+code: removed 2026-12-18
 readout: docs/analyst/explore-budget-decision.sql, docs/analyst/explore-budget-v1.sql
 ---
 

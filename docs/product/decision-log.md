@@ -1,0 +1,62 @@
+# Product decision log
+
+What we saw, what we decided, how we will know it worked. Newest first.
+A/B tests live in [`experiments/`](../../experiments/README.md); this file is for
+product changes shipped without a split. Add the result under the entry on its check date.
+
+## 2026-12-18: moderators pick the best memes, not label everything
+
+**Trigger.** Moderators got an Iranian meme in the ru/en feed, and four of them had to skip it.
+
+**Observed** (production, read-only)
+
+- Describe Memes took the text "Nov 1381" for English and moved a `fa` meme to the `en`
+  audience. 309 memes from `fa`/`hi`/`am` sources had changed language. Persian memes moved
+  to `en` get 17% likes, against 41% for memes from English sources.
+- Active users in the last 30 days: 2 with `fa`, 4 with `hi`, 0 with `am`.
+- Moderators get 56% of all feed sends and like 22% of them. Regular users like 45%.
+- 73% of `low_sent_pool` sends went to memes that the first moderator had already skipped.
+- The first moderator skips 76% of new Russian memes. Regular users later like those memes
+  40% of the time, against 44% for memes whose first vote was a like.
+- Source history plus the forward rate of the original post predict a meme's like rate before
+  any bot reaction (Spearman 0.27, last 30 days, Russian). Top fifth 41% likes in the feed,
+  bottom fifth 31%. Views of the original post do not predict it (0.03).
+- Memes in the top quarter by forward rate get about 5x more share clicks per 1k sends than the
+  bottom quarter. Small sample: 18 clicks against 3 in 150 days.
+- Share clicks are rare: 125 in 150 days, 2 to 6 a week lately.
+
+**Decided**
+
+1. A meme from a `fa`, `hi` or `am` source keeps its language (PR #426).
+2. 16 sources snoozed, 17,978 memes left the feed: all 11 `fa`/`hi`/`am` sources, plus five
+   Russian ones that are 4 to 5 pp below the same users' average (95% interval clustered by user
+   and meme): `kenobimemes`, `smallpisi`, `mvkpsn`, `puernoe`, `onion_sorrow`. To undo, set the
+   source back to `parsing_enabled` with `scripts/admin/advance_source.py`.
+3. Moderators see unseen memes first, then memes with at least as many likes as skips, until a
+   meme has 10 reactions. If the first vote is a skip, no other moderator gets the meme. The check
+   runs on live votes when the queue is built and again right before sending.
+4. `explore_budget_v1` is removed. It was killed on 2026-11-22 but kept assigning users.
+
+**Cost we accept.** About half of the future hits (at least 15 regular-user reactions, at least
+half likes) got a skip as their first vote: 507 of 975 over 46 days. One skip is a noisy signal.
+We trade these for moderator time, because we have far more memes than sends to new users.
+
+**Check on 2027-01-08** with [`moderator-first-look.sql`](../analyst/moderator-first-look.sql)
+
+| Metric | Before (14 days to 2026-12-17) | Expected |
+|---|---|---|
+| Moderator like rate | 22% | at least 30% |
+| `low_sent_pool` share of moderator sends | 67% | under 30% |
+| Regular-user like rate | 45% | not below 43% |
+| New hits per week (20+ reactions, at least half likes) | 67 to 120 | at least 45 |
+
+If hits fall below 45 a week, ask for two skips instead of one before dropping a meme.
+
+**Next**
+
+- Use source history and forward rate to choose which new memes moderators see at all. Forwards
+  are read about 23 hours after posting, so new memes would have to wait for a day.
+- Today the parser picks the top 5 of the last 10 posts by views, which do not predict likes.
+  Compare with forward rate.
+- The `low_sent_pool` skip-rate alert needs 10 pool sends per meme and will now rarely fire.
+  Remove it if it stays silent until the check date.
