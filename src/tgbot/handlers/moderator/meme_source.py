@@ -88,13 +88,14 @@ def parse_meme_source_status_callback_data(data: str) -> tuple[int, str]:
 async def handle_meme_source_link(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     moderator = await get_moderator_user_info(update.effective_user.id)
     lang = _get_moderator_lang(update, moderator)
+    message = update.effective_message  # a moderator may fix the link by editing the message
     if moderator is None:
-        await update.message.reply_text(_t("moderator.meme_source.only_moderators_manage", lang))
+        await message.reply_text(_t("moderator.meme_source.only_moderators_manage", lang))
         return
 
-    link = parse_meme_source_link(update.message.text)
+    link = parse_meme_source_link(message.text)
     if link is None:
-        await update.message.reply_text(_t("moderator.meme_source.unsupported_source", lang))
+        await message.reply_text(_t("moderator.meme_source.unsupported_source", lang))
         return
 
     meme_source = await get_or_create_meme_source(

@@ -10,6 +10,7 @@ from telegram.ext import ContextTypes
 
 from src import localizer
 from src.storage.schemas import MemeData
+from src.tgbot.exceptions import UserNotFound
 from src.tgbot.repo.memes import get_last_reacted_meme_for_user
 from src.tgbot.senders.meme import send_meme_to_user
 from src.tgbot.user_info import get_user_info
@@ -17,23 +18,21 @@ from src.tgbot.user_info import get_user_info
 logger = logging.getLogger(__name__)
 
 
-def _interface_lang(user_info: dict | None) -> str | None:
-    if not user_info:
+async def _interface_lang(user_id: int) -> str | None:
+    try:
+        return (await get_user_info(user_id)).get("interface_lang")
+    except UserNotFound:
+        return None  # the command came before /start: answer in the default language
+    except Exception:
+        logger.exception("failed to load user_info for %s", user_id)
         return None
-    return user_info.get("interface_lang")
 
 
 async def handle_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_user is None or update.message is None:
         return
 
-    try:
-        user_info = await get_user_info(update.effective_user.id)
-    except Exception:
-        logger.exception("help: failed to load user_info for %s", update.effective_user.id)
-        user_info = None
-
-    text = localizer.t("help.text", _interface_lang(user_info))
+    text = localizer.t("help.text", await _interface_lang(update.effective_user.id))
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
 
@@ -43,13 +42,7 @@ async def handle_last(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     user_id = update.effective_user.id
-    try:
-        user_info = await get_user_info(user_id)
-    except Exception:
-        logger.exception("last: failed to load user_info for %s", user_id)
-        user_info = None
-
-    lang = _interface_lang(user_info)
+    lang = await _interface_lang(user_id)
     row = await get_last_reacted_meme_for_user(user_id)
     if row is None:
         await update.message.reply_text(localizer.t("last.none", lang))

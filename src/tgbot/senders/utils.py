@@ -104,7 +104,7 @@ async def send_or_edit(
             disable_web_page_preview=disable_web_page_preview,
         )
 
-    return await prev_update.message.reply_text(
+    return await prev_update.effective_message.reply_text(
         text=text,
         reply_markup=reply_markup,
         parse_mode=ParseMode.HTML,

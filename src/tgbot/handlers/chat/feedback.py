@@ -8,6 +8,8 @@ from src.tgbot.constants import TELEGRAM_FEEDBACK_CHAT_ID
 
 
 async def handle_feedback_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.message is None:
+        return  # an edit: the first version is already delivered
     user_id, message_id = update.effective_user.id, update.effective_message.message_id
     message_text = update.message.text.split(" ", 1)[-1]
 
@@ -36,6 +38,8 @@ NOTE: we will not see messages without this command
 
 
 async def handle_feedback_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.message is None:
+        return  # an edit: the first version is already delivered
     reply_text = update.message.text
     if not reply_text:
         return  # Admin sent a non-text message (sticker, voice, etc.) — can't forward
