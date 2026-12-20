@@ -12,7 +12,7 @@ check_on: 2027-01-08
 decided:
 result: unknown
 learning:
-code: INLINE_SHARE_ENABLED, src/tgbot/sharing.py, src/tgbot/handlers/inline_share.py
+code: INLINE_SHARE_ENABLED, src/tgbot/sharing.py, src/tgbot/handlers/inline_share.py, src/tgbot/utils.py
 readout: docs/analyst/inline-share-v1.sql
 ---
 
@@ -27,19 +27,30 @@ Earlier ranking-side tests (viral_shares_blender, channel_hits) and a new
 behaviour (friend_challenge) all failed. Users acquired through shares retain
 about 3x better (D30 28% vs 8.5%).
 
+**Earlier attempt.** An inline share canary ran on 20% of users from
+2026-06-16 to 2026-06-26 (#311, off in #324, code removed 2026-10-30). The
+owner remembers it as "no effect", but nothing was written down. At 2-6 share
+clicks a week its inline arm could expect about one click, so it could not show
+a 2x lift. It also had two handicaps fixed here: the reaction webhook stripped
+the inline share button after a like (the URL button stayed), and the friend got
+a caption link instead of a button.
+
 ## Design
 
-- The arm is set per send: inline when `(user_id + meme_id) % 2 = 0` and
-  meme.type is image or video; otherwise the current URL button. Animations stay
-  on the URL button and are excluded from the readout.
+- The arm is set per send: inline when `(user_id + meme_id) % 2 = 0`, any
+  meme type (animations go as cached GIF); otherwise the current URL button.
+- The share button stays on the message after a reaction in both arms
+  (`remove_buttons_with_callback` keeps inline buttons while the flag is on).
 - No experiment_assignment rows: the arm is a pure function of the pair, so
   every user is their own control. This removes sender heterogeneity (one
   inviter made 4 of 7 invites in viral_shares_blender_v1). It deliberately
   departs from the assignment-table rule.
 - Inline button: `switch_inline_query_chosen_chat` with query `m{meme_id}`.
   The user picks a chat and taps the single result. The chat receives the meme
-  by its cached file_id, "via @ffmemesbot", with a URL button "Ещё мемы" to
-  `start=s_{sharer}_{meme}`.
+  by its cached file_id, "via @ffmemesbot", no caption, with a URL button
+  "Ещё мемы 🍔" (sharer's language) to `start=s_{sharer}_{meme}`. URL shares
+  keep `m_`, so the click prefix confirms the arm. The inline handler answers
+  only exact `m<id>` queries from registered users, even with the flag off.
 - `chosen_inline_result` is logged as `sent_{sharer}_{meme}` in
   user_deep_link_log. This is the first direct share count. It exists only in
   the inline arm, so it is a diagnostic, not the primary metric.
@@ -68,10 +79,16 @@ the baseline over the 28 days before launch.
 
 ## Rollout checklist
 
-1. BotFather: `/setinline`, then `/setinlinefeedback` at 100%.
-2. Smoke test on the local polling bot: image and video, private chat and group.
-3. Then set `INLINE_SHARE_ENABLED=true`. Doing it earlier is unsafe: Telegram
-   rejects the button with BadRequest and the meme is marked
+1. Deploy with `INLINE_SHARE_ENABLED=false` (users see no change).
+2. BotFather: `/setinline`, then `/setinlinefeedback` at 100%.
+3. MTProto check on production with test accounts (a test bot cannot reuse
+   @ffmemesbot file_ids): account A runs inline query `m<id>` for an image, a
+   video and an animation, sends the result to a test chat, and checks the media,
+   "via" and the button; account B starts the bot with `s_{A}_{id}`. Show the
+   owner the real message before step 4.
+4. Then set `INLINE_SHARE_ENABLED=true`, `status: running`, `started:`, and set
+   `started_at` in the readout SQL. Enabling it before step 2 is unsafe:
+   Telegram rejects the button with BadRequest and the meme is marked
    BROKEN_CONTENT_LINK.
 
 ## Main risk
@@ -82,3 +99,7 @@ shipping.
 
 ## Log
 - 2026-12-10: proposed (planned by a Fable subagent; not built).
+- 2026-12-21: built (flag off). Design changes before launch, no outcome seen:
+  animations included; inline button kept after reactions; June canary noted.
+  Owner approved the user-visible change (same button label, friend gets the
+  meme + "Ещё мемы 🍔").

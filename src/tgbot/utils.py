@@ -5,6 +5,7 @@ import telegram
 from telegram.constants import ChatMemberStatus
 from telegram.error import BadRequest
 
+from src.config import settings
 from src.localizer import ALMOST_CIS_LANGUAGES
 from src.tgbot.constants import (
     TELEGRAM_CHANNEL_EN_CHAT_ID,
@@ -26,7 +27,10 @@ def remove_buttons_with_callback(reply_markup: dict) -> dict:
         for button in row:
             if "callback_data" in button:
                 continue
-            if any(key.startswith("switch_inline_query") for key in button):
+            # Without BotFather inline mode Telegram rejects inline buttons on edit.
+            if not settings.INLINE_SHARE_ENABLED and any(
+                key.startswith("switch_inline_query") for key in button
+            ):
                 continue
 
             filtered_buttons.append(button)

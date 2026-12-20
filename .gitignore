@@ -166,3 +166,4 @@ agents/backup/*.json
 
 # Local bot→channel ML lab dumps
 experiments/ml-crosspost-bot2channel/data/
+inline_share_smoke_out/

@@ -6,7 +6,9 @@ from telegram.ext import (
     Application,
     CallbackQueryHandler,
     ChatMemberHandler,
+    ChosenInlineResultHandler,
     CommandHandler,
+    InlineQueryHandler,
     MessageHandler,
     filters,
 )
@@ -29,6 +31,7 @@ from src.tgbot.handlers import (
     alerts,
     broken,
     error,
+    inline_share,
     language,
     popup,
     reaction,
@@ -335,6 +338,10 @@ def add_handlers(application: Application) -> None:
     application.add_handler(
         ChatMemberHandler(handle_chat_member_update, ChatMemberHandler.MY_CHAT_MEMBER)
     )
+
+    # inline_share_v1: share button sends the meme itself (works even with the flag off)
+    application.add_handler(InlineQueryHandler(inline_share.handle_inline_share_query))
+    application.add_handler(ChosenInlineResultHandler(inline_share.handle_inline_share_chosen))
 
     application.add_error_handler(error.send_stacktrace_to_tg_chat, block=False)
 

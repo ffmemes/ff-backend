@@ -7,7 +7,8 @@ from telegram.error import BadRequest
 from src.tgbot.utils import remove_buttons_with_callback, safe_answer_callback_query
 
 
-def test_remove_buttons_with_callback_drops_empty_rows_and_inline_switch_buttons():
+def test_remove_buttons_with_callback_drops_empty_rows_and_inline_switch_buttons(monkeypatch):
+    monkeypatch.setattr("src.tgbot.utils.settings.INLINE_SHARE_ENABLED", False)
     reply_markup = {
         "inline_keyboard": [
             [
@@ -27,6 +28,15 @@ def test_remove_buttons_with_callback_drops_empty_rows_and_inline_switch_buttons
     assert remove_buttons_with_callback(reply_markup) == {
         "inline_keyboard": [[{"text": "Open", "url": "https://t.me/ffmemesbot?start=s_1_123"}]]
     }
+
+
+def test_remove_buttons_with_callback_keeps_inline_share_button_when_enabled(monkeypatch):
+    # inline_share_v1: the share button must survive a reaction, like the URL one does.
+    monkeypatch.setattr("src.tgbot.utils.settings.INLINE_SHARE_ENABLED", True)
+    share = {"text": "Send", "switch_inline_query_chosen_chat": {"query": "m123"}}
+    reply_markup = {"inline_keyboard": [[share], [{"text": "Like", "callback_data": "r:123:1"}]]}
+
+    assert remove_buttons_with_callback(reply_markup) == {"inline_keyboard": [[share]]}
 
 
 @pytest.mark.asyncio
