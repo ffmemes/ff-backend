@@ -1,6 +1,7 @@
 ---
 id: cold_start_v2
 status: shipped
+track: T2
 hypothesis: Quality-first cold start phase 1 (>=20 reactions, raw LR >=0.40) beats diversity-first for first impressions
 primary_metric: first-meme LR, 10-meme reach (new users)
 guardrails: median session >=18, WAU >=500

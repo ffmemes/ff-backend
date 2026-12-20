@@ -1,6 +1,7 @@
 ---
 id: crossposting_forward_intent_ranker
 status: killed
+track: T7
 hypothesis: A forward-intent score from exact-meme share clicks and good share users predicts channel forwards better than source prior
 primary_metric: forwards per 1k views at 24h
 guardrails: no empty posting slots, views not -20%

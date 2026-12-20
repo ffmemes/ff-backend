@@ -1,97 +1,102 @@
-# Fast Food Memes 
+# Fast Food Memes
 
 ➡️ https://t.me/ffmemesbot ⬅️
 
-## Product Notes
+An endless, personal meme feed in Telegram. You press /start, get a meme with
+two buttons (like / next) and each tap brings the next one. The bot learns your
+taste from those taps. Memes come from public Telegram channels and VK
+communities and from user uploads; the most viral ones are reposted to our
+Telegram channels.
 
-- 2025-10-12 — Added a persistent "share" button under every meme that links back to the bot via the same deep link we place in the caption. Hypothesis: when users forward a meme, Telegram strips callback buttons (like/dislike) but keeps external links, so this extra button should survive forwards and convert more viewers back into bot sessions. Monitor engagement and roll back if the button hurts the meme experience.
+**Help improve it with your agent.** Paste this into Claude Code, Codex or any
+coding agent:
 
-## Local Development
+```text
+Clone https://github.com/ffmemes/ff-backend. Read AGENTS.md and follow
+the research skill in research/SKILL.md. Pick one open
+track from research/TRACKS.md (or the most useful task it suggests if I gave
+you no idea), decide the plan yourself, try to disprove your own idea, and
+prepare one pull request with the evidence. A negative result is a fine result.
+I authorize you to fork the repo, push a branch to my fork and open one PR.
+Leave merging to the maintainer.
+```
 
-### First Build Only
-1. `cp .env.example .env`
+[Research tracks](research/TRACKS.md) · [Everything we tested](experiments/README.md) · [Open PRs](https://github.com/ffmemes/ff-backend/pulls) · [Agent rules](AGENTS.md)
+
+## Goals
+
+1. **Viral content.** People forward our memes, and the friends they send them
+   to come to the bot. Measured as non-self share clicks on the link under each
+   meme and new users they bring, plus forwards of our channel posts.
+2. **Retention.** People come back: d1/d7 return, reactions per user per week.
+
+Session length (memes per session), like rate and block rate are guardrails: a
+change must not hurt them. Definitions live in SQL views, not prose:
+[`docs/analyst/README.md`](docs/analyst/README.md) and
+[`docs/analyst/north_star.sql`](docs/analyst/north_star.sql).
+
+## How it works
+
+```
+Sources (TG channels, VK, uploads) -> parsers -> ETL -> download + watermark
+  -> ad filter + dedup -> describe (free vision OCR) -> recommendation engines
+  -> blend -> per-user Redis queue -> meme in the bot -> like / next
+  -> stats -> ranking, retention pushes, and crossposting the best memes to channels
+```
+
+Python, python-telegram-bot, FastAPI, PostgreSQL, Redis, Prefect. Details:
+[`SPEC.md`](SPEC.md), domain vocabulary: [`CONTEXT.md`](CONTEXT.md).
+
+## Constraints
+
+- **The bot cannot see forwards.** When someone forwards a meme from the bot,
+  Telegram tells the bot nothing. We only see a click on the
+  `s_{sharer}_{meme}` link under the meme, so real sharing is larger than what
+  we measure. Channel posts are different: their views and forwards are collected.
+- The bot can only message people who started it, and they can block it.
+  Pushes cost blocks; block rate is a guardrail.
+- Telegram rate limits apply to every send; the hot path is tap -> next meme.
+- Image understanding uses **free** OpenRouter models only.
+- This repository is public: no secrets, hosts or personal data in it
+  ([rule](docs/public-repo-rule.md)).
+
+## How to contribute
+
+- **Pick a track** in [`research/TRACKS.md`](research/TRACKS.md): users,
+  cold start, ranking, meme supply, content understanding, sharing,
+  channel crossposting, pushes, new Telegram Bot API features, bot speed and
+  reliability, pipeline refactoring. Any step from finding memes to showing
+  them and crossposting is open for improvement.
+- **The main feed UI is frozen.** The meme with its like / next buttons is the
+  core product. Any visible change to the bot (buttons, texts, messages, menus)
+  needs the maintainer's approval in the PR before it is built.
+- **A/B tests:** propose one as an experiment file (see
+  [`experiments/README.md`](experiments/README.md)) with the code behind a flag
+  and the readout SQL. If accepted, we run it on production and put the results
+  in your PR description when the test is done.
+- **Data:** contributors get no production access. For a current dataset write
+  to [t.me/okhlopkov](https://t.me/okhlopkov). You can also put SQL in your PR:
+  we run it read-only and post the aggregates.
+- Only the maintainer merges.
+
+## Local development
+
+Tests run like CI, without production or a `.env`: they need Docker for a
+throwaway Postgres and Redis, Python 3.14 and `pip install -r requirements/dev.txt`.
+
+```shell
+just test-local                     # whole suite
+just test-local tests/feed_turn -x  # one folder
+just lint-check                     # what CI lints (runs in the app container)
+```
+
+Running the bot itself needs your own test bot token from @BotFather:
+
+1. `cp .env.example .env` and fill it in
 2. `docker network create ffmemes_network`
 3. `docker-compose up -d --build`
 
-Don't forget to fill the local `.env` file with all envs you need.
-
-### Test local changes
-
-Before sending a PR you must test your new code. The easiest way is to run `ipython` shell, then import the functions you may need and test them. Note that ipython can run async functions without wrapping them with `asyncio.run(...)`.
-
-``` shell
-docker compose exec app ipython
-```
-
-### Linters
-Format and lint the same paths CI checks:
-```shell
-just lint
-```
-For a read-only CI-equivalent check, run `just lint-check`.
-
-### Migrations
-- Create an automatic migration from changes in `src/database.py`
-```shell
-docker compose exec app makemigrations *migration_name*
-```
-- Run migrations
-```shell
-docker compose exec app migrate
-```
-- Downgrade migrations
-```shell
-docker compose exec app downgrade -1  # or -2 or base or hash of the migration
-```
-
-### Tests
-All tests are integrational and require DB connection. 
-
-One of the choices I've made is to use default database (`postgres`), separated from app's `app` database.
-- Using default database makes it easier to run tests in CI/CD environments, since there is no need to setup additional databases
-- Tests are run with upgrading & downgrading alembic migrations. It's not perfect, but works fine. 
-
-Run tests
-```shell
-docker compose exec app pytest
-```
-### Justfile
-The template is using [Just](https://github.com/casey/just). 
-
-It's a Makefile alternative written in Rust with a nice syntax.
-
-You can find all the shortcuts in `justfile` or run the following command to list them all:
-```shell
-just --list
-```
-Info about installation can be found [here](https://github.com/casey/just#packages).
-
-### Backup and Restore database
-We are using `pg_dump` and `pg_restore` to backup and restore the database.
-- Backup
-```shell
-just backup
-# output example
-Backup process started.
-Backup has been created and saved to /backups/backup-year-month-date-HHMMSS.dump.gz
-```
-
-- Copy the backup file or a directory with all backups to your local machine
-```shell
-just mount-docker-backup  # get all backups
-just mount-docker-backup backup-year-month-date-HHMMSS.dump.gz  # get a specific backup
-```
-- Restore
-```shell
-just restore backup-year-month-date-HHMMSS.dump.gz
-# output example
-Dropping the database...
-Creating a new database...
-Applying the backup to the new database...
-Backup applied successfully.
-```
-
-
-### useful sql commands that should not be forgotten
-
-- `SET pg_trgm.similarity_threshold = 0.6;`
+Then `docker compose exec app ipython` to call functions directly (top-level
+`await` works). Migrations: `just mm "name"` creates one from `src/database.py`,
+`just migrate` applies, `just downgrade -1` rolls back. Backups: `just backup`,
+`just restore <file>`. All shortcuts: `just --list`.

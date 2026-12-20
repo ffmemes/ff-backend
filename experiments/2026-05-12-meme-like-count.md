@@ -1,6 +1,7 @@
 ---
 id: meme_like_count
 status: killed
+track: T3
 hypothesis: Showing a meme's like count on the like button (social proof) raises engagement vs a plain heart
 primary_metric: mean per-user LR (14d)
 guardrails: reaction rate, active days

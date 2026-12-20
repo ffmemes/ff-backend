@@ -1,6 +1,7 @@
 ---
 id: onboarding_first_tap_v1
 status: shipped
+track: T2
 hypothesis: New-user growth is gated by first meme to first tap, not by the language picker or share skipping welcome
 primary_metric: first tap % of got-meme, first like %, reached-5
 guardrails: block within 1h

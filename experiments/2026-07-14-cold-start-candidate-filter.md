@@ -1,6 +1,7 @@
 ---
 id: cold_start_candidate_guardrails
 status: shipped
+track: T2
 hypothesis: Excluding 4 weak sources from cold-start positions 2-10 improves depth for true-new users
 primary_metric: reached-10 sends (true-new users)
 guardrails: first-meme continuation >=84%, first-10 LR not -3 pp, no fallback spike, no routing leakage

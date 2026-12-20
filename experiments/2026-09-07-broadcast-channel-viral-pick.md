@@ -1,6 +1,7 @@
 ---
 id: broadcast_channel_viral_pick
 status: killed
+track: T8
 hypothesis: A meme the channel audience already forwarded is a better single push than the bot-internal HQ pick
 primary_metric: react_within_1h % vs HQ
 guardrails: LR on reacted rows not -3 pp, viral share of broadcasts >=10%

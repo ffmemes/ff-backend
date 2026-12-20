@@ -1,6 +1,7 @@
 ---
 id: early_channel_popup
 status: shipped
+track: T2
 hypothesis: Moving the channel popup from meme #50 to #5 raises channel subscriptions and D7 retention
 primary_metric: popup subscribe rate (shown to subscribed)
 guardrails: median session >=10 (all) and >=5 (new users), LR >=35%

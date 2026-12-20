@@ -1,5 +1,12 @@
 # ff-backend Agent Notes
 
+## Research contributions
+- Goals, constraints and the starter prompt are in [`README.md`](README.md). Directions to work on are in [`research/TRACKS.md`](research/TRACKS.md); outside agents follow [`research/SKILL.md`](research/SKILL.md).
+- **The bot's visible UI is frozen without the owner's approval.** Do not add, remove or reword buttons under memes, bot messages, menus or commands unless the owner approved that change in the PR or chat. The meme with like / next buttons is the core product.
+- One question per PR, titled `[T<n>] ...`. Claim work with a draft PR. Freeze the plan (metric, comparison, kill condition) before looking at outcomes. Negative results are merged.
+- Contributors have no production access. Their SQL is run read-only by the maintainer; datasets are given on request. A/B tests are proposed as experiment files; the maintainer runs them and posts results in the PR description.
+- Only the owner merges external PRs.
+
 ## Automated parsing & Prefect storage flows
 - The Prefect flows in [`src/flows/storage/memes.py`](src/flows/storage/memes.py) orchestrate ingestion from automated sources:
   - `tg_meme_pipeline` and `vk_meme_pipeline` ETL raw posts, download media, watermark images, push them into the storage bot chat, and hand off to `final_meme_pipeline`.
@@ -27,7 +34,7 @@
 - Share attribution: deep links `s_{user_id}_{meme_id}` in `user_deep_link_log` — see `CONTEXT.md` **Share Attribution**. Growth thesis and measurement plan: [`docs/growth/virality-loop.md`](docs/growth/virality-loop.md).
 
 ## Experiments
-- Experiments live in [`experiments/`](experiments/), one file each with flat front matter (id, status, check_on, result, learning, readout, ...).
+- Experiments live in [`experiments/`](experiments/), one file each with flat front matter (id, status, track, check_on, result, learning, readout, ...). `track` is a row ID from [`research/TRACKS.md`](research/TRACKS.md).
 - Before designing an experiment, read [`experiments/README.md`](experiments/README.md): open checks plus every decided result and learning.
 - When starting or closing one, edit its file, then run `python scripts/experiments.py index` and commit the README (CI fails if it is stale).
 - `python scripts/experiments.py due` lists checks that are due; `readout <id>` prints the read-only SQL command for `$ANALYST_DATABASE_URL`.

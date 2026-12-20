@@ -5,9 +5,12 @@
 Telegram meme recommendation bot (@ffmemesbot). Infinite personalized meme feed.
 User presses /start → meme with Like/Dislike → reaction triggers next meme.
 
-**Session north star**: session length (memes per session), not like rate alone.  
-**Growth north star**: organic users via share deep links — see
-[docs/growth/virality-loop.md](docs/growth/virality-loop.md).
+**North star 1, viral content**: non-self share clicks on meme links, the new users they
+bring, and forwards of our channel posts — see [docs/growth/virality-loop.md](docs/growth/virality-loop.md).  
+**North star 2, retention**: d1/d7 return, reactions per user per week.  
+**Guardrails**: session length (memes per session), like rate, block rate.
+Goals, constraints and research directions for contributors: [README.md](README.md),
+[research/TRACKS.md](research/TRACKS.md).
 **Measured by**: [docs/analyst/north_star.sql](docs/analyst/north_star.sql) on the
 shared `v_*` metric views (definitions: [docs/analyst/README.md](docs/analyst/README.md)).
 

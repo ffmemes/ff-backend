@@ -1,6 +1,7 @@
 ---
 id: phash_shadow_v1
 status: running
+track: T5
 hypothesis: An exact 64-bit dHash match finds duplicates OCR cannot (videos, animations, text-free images) with high precision
 primary_metric: precision on sampled exact-hash pairs, agreement with duplicate_of
 guardrails: no merges in shadow; degenerate (blank-frame) hash groups

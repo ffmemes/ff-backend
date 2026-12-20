@@ -1,6 +1,7 @@
 ---
 id: broadcast_reengagement_hq_pick
 status: shipped
+track: T8
 hypothesis: Picking the push meme by user x source affinity x raw like rate beats a blind queue pop on react-within-1h
 primary_metric: react_within_1h %
 guardrails: LR not -5 pp vs fallback, fallback share <80%

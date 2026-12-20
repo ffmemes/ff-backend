@@ -1,6 +1,7 @@
 ---
 id: ocr_dedup_watermark_fix
 status: shipped
+track: T5
 hypothesis: OCR duplicate merges that share only the watermark are false; stripping it and requiring similarity >=0.6 removes them
 primary_metric: false-merge rate on hand-labelled OCR merges
 guardrails: recall of true merges, lookup latency

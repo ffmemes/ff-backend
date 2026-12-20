@@ -60,3 +60,11 @@ If hits fall below 45 a week, ask for two skips instead of one before dropping a
   Compare with forward rate.
 - The `low_sent_pool` skip-rate alert needs 10 pool sends per meme and will now rarely fire.
   Remove it if it stays silent until the check date.
+
+## 2025-10-12: share button under every meme
+
+**Decided.** A persistent "share" button under every meme links back to the bot through the
+same deep link as the caption. Telegram strips callback buttons (like / next) from forwarded
+messages but keeps URL buttons, so the button should survive forwards and bring viewers to the bot.
+
+**Check.** Roll back if it hurts the meme experience. (Moved from the README on 2026-12-20.)

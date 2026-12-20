@@ -1,6 +1,7 @@
 ---
 id: raw_impr_rank_reaction_rate
 status: inconclusive
+track: T3
 hypothesis: Within-source reaction rate (reactions/views) beats views for ranking cold memes
 primary_metric: like rate of memes with raw_impr_rank = 0, 3 weeks before vs after deploy
 guardrails: LR of engines that use the rank (candidates.py rank-0 pool, crosspost impr penalty)

@@ -1,6 +1,7 @@
 ---
 id: goat_engine_investigation
 status: shipped
+track: T3
 hypothesis: goat LR decline (44% to 16% in 6 days) is per-user pool exhaustion, not content quality
 primary_metric: goat engine LR and session continuation
 guardrails: 

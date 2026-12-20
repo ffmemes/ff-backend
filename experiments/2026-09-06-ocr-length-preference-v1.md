@@ -1,6 +1,7 @@
 ---
 id: ocr_length_preference_v1
 status: inconclusive
+track: T3
 hypothesis: OCR text length predicts like preference (prospective observational confirmation; protocol not committed)
 primary_metric: positive-group effect (pp)
 guardrails: late OCR <=5% (validity gate)

@@ -1,6 +1,7 @@
 ---
 id: onboarding_skip_countdown_v1
 status: shipped
+track: T2
 hypothesis: Removing the ~9 s 3-2-1 countdown and sending the first meme right after welcome raises first tap
 primary_metric: first tap (empty start), seconds to first meme
 guardrails: 

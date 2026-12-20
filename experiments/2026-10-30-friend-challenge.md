@@ -1,6 +1,7 @@
 ---
 id: friend_challenge_h12
 status: killed
+track: T6
 hypothesis: A 'five memes for a friend' game turns regular users' friends into retained feed readers
 primary_metric: retained new invitees per 100 assigned senders (>=3 feed memes reacted on days 7-13)
 guardrails: recipient block rate <30%

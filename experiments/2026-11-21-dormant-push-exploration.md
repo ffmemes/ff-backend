@@ -1,6 +1,7 @@
 ---
 id: dormant_push_exploration_v1
 status: running
+track: T8
 hypothesis: Uniform exploration among up to three HQ candidates increases the chance of a button press within 24 hours of the existing one-week push
 primary_metric: first assigned person's callback on the accepted selected meme within 24h of assignment (ITT)
 guardrails: ambiguous dispatch or stale reservations, accepted and failed deliveries, recorded blocks, candidate coverage and latency

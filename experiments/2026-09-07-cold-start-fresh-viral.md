@@ -1,6 +1,7 @@
 ---
 id: cold_start_fresh_viral_v1
 status: killed
+track: T2
 hypothesis: Same cold-start floors but only memes from the last 30 days, newest first, lift first tap / first like
 primary_metric: first tap
 guardrails: reached-5, block within 1h, empty queue for new users

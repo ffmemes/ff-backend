@@ -1,6 +1,7 @@
 ---
 id: explore_budget_v1
 status: killed
+track: T3
 hypothesis: Spend exploration only on labeling fresh memes, show fresh winners to everyone, and fill the idle-return slot from like_spread
 primary_metric: likes per active user per week, memes per session
 guardrails: fresh_ru_labeled_share >=0.90, empty-queue errors, pos2_abandon <= control

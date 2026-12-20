@@ -1,6 +1,7 @@
 ---
 id: crosspost_ridge_loop_v1
 status: killed
+track: T7
 hypothesis: A ridge re-ranker on decision-time features, refit nightly and iterated by a daily agent (offline walk-forward gate + 5-post live check), raises forwards per post over the hand formula
 primary_metric: mean f24 per post by algorithm (no control arm after 2026-11-30)
 guardrails: 3-day ln(1+f24) vs 28-day base

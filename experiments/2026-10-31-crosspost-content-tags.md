@@ -1,6 +1,7 @@
 ---
 id: crosspost_content_tags_v5c
 status: killed
+track: T7
 hypothesis: Relatable jokes and tweet screenshots get ~8-10% fewer RU forwards at equal source and likes; down-weighting them raises forwards per post
 primary_metric: Gate A kappa >=0.6; Gate B refit coefficient <= -0.05 with CI excluding 0
 guardrails: tagged_pct, corr_v5c - corr_v5
