@@ -1,6 +1,7 @@
 ---
 id: cold_start_first_impression_v2
 status: shipped
+track: T2
 hypothesis: Raising cold_start_explore floors (raw LR >=0.50, >=25 reactions) and best_uploaded in CS3 lifts first-10 LR and reached-10
 primary_metric: first tap, first-10 LR
 guardrails: no empty-queue spike for new users, CS3 continuation

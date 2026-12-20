@@ -1,6 +1,7 @@
 ---
 id: onboarding_default_language_v1
 status: shipped
+track: T2
 hypothesis: Defaulting unknown/bare-en users to en (instead of a blocking picker) gets every signup a first meme and more first reactions
 primary_metric: share of signups with >=1 meme sent, share with a first reaction
 guardrails: no-language signups = 0

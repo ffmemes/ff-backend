@@ -1,6 +1,7 @@
 ---
 id: crosspost_v5_shadow
 status: inconclusive
+track: T7
 hypothesis: v5 score (source Beta hit rate x user taste, x like volume on RU) tracks channel virality better than v4
 primary_metric: corr(score_v5, zf) - corr(v4, zf) >= 0.05 on posted picks, per channel
 guardrails: n_posted >= 60 per channel

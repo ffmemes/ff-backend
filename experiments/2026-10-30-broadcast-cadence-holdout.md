@@ -1,6 +1,7 @@
 ---
 id: broadcast_cadence_holdout_v1
 status: running
+track: T8
 hypothesis: The 15m push mostly re-times sessions heavy users would start anyway; later steps (24h, 1w, 2w, 4w) bring back lapsing users
 primary_metric: reactions/user/week (15m, 24h); active d7-14 (1w, 2w, 4w)
 guardrails: blocks <1%, weekly-reactor % not lower in holdout, >=150 users/arm

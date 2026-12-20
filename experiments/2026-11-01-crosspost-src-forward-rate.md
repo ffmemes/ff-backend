@@ -1,6 +1,7 @@
 ---
 id: crosspost_src_fwd_v5f
 status: killed
+track: T7
 hypothesis: Memes whose source post was forwarded more than usual for that source get more forwards in our channels
 primary_metric: RU Spearman gain rho_v5f - rho_v5 with 95% CI excluding 0
 guardrails: coverage_pct >=50%

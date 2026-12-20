@@ -1,6 +1,7 @@
 ---
 id: source_affinity_demote_v1
 status: shipped
+track: T3
 hypothesis: Soft-demoting sources with ndislikes > nlikes (n>=5) by x0.15 raises feed quality without empty-queue symptoms
 primary_metric: weekly like rate
 guardrails: sends/day and active users not cliffing, empty-queue alerts

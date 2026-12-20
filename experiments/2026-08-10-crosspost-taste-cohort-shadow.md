@@ -1,6 +1,7 @@
 ---
 id: crosspost_taste_cohort_v1
 status: killed
+track: T7
 hypothesis: Likes from a fixed top-50 taste cohort add a weak signal for channel forwards on top of like volume
 primary_metric: mean f1k: top vs bottom half by n_taste_likes (posted, n_taste >=1)
 guardrails: shadow only, no pick change

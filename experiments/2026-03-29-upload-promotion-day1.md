@@ -1,6 +1,7 @@
 ---
 id: upload_promo_day1
 status: killed
+track: T2
 hypothesis: A day-1 message explaining meme upload raises upload adoption and D7 retention
 primary_metric: upload rate by day 7
 guardrails: D7 retention not lower, session length, spam uploads

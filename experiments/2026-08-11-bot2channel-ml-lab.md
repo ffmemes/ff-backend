@@ -1,6 +1,7 @@
 ---
 id: bot2channel_ml_lab_v1
 status: killed
+track: T7
 hypothesis: Simple models on pre-post bot features + source prior beat ln(pre_likes+1) for RU channel picks (then shadow v4_x_src_v1)
 primary_metric: walk-forward top-20% f1k lift; live corr(shadow_score, f1k)
 guardrails: no production pick change

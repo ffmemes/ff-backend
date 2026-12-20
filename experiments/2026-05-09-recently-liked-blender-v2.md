@@ -1,6 +1,7 @@
 ---
 id: recently_liked_blender_v2
 status: shipped
+track: T3
 hypothesis: With LR-stratified assignment, more recently_liked weight for mature users lifts session depth without an LR loss
 primary_metric: median session depth (14d)
 guardrails: LR >= control - 2 pp, high-volume skipper balance <=1.3x

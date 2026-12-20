@@ -1,6 +1,7 @@
 ---
 id: source_voting_weekly_v1
 status: running
+track: T4
 hypothesis: One source poll a week instead of one a day raises votes per poll and brings voted-in sources back to the feed's like rate
 primary_metric: like rate outside low_sent_pool of sources voted in after 2026-12-21, against other sources over the same 30 days
 guardrails: votes per poll not below 5; at least 3 polls a month reach quorum; moderator chat activity

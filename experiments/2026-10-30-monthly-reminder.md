@@ -1,6 +1,7 @@
 ---
 id: monthly_reminder_v1
 status: killed
+track: T8
 hypothesis: One monthly HQ meme raises 30d activity of idle users who reacted before by >=3 pp at <2% blocks
 primary_metric: react_30d_pct treated - holdout
 guardrails: blocked_30d_pct treated <2%

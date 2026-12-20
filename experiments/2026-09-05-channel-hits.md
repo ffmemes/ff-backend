@@ -1,6 +1,7 @@
 ---
 id: channel_hits_v1
 status: killed
+track: T6
 hypothesis: Showing proven channel hits (by 24h forward rate) to confirmed non-subscribers in their feed brings retained invited guests
 primary_metric: retained new invitees per host (needed >=6 in treatment)
 guardrails: host activity days 7-13, host reactions vs 28d baseline

@@ -17,8 +17,10 @@ what Claude-era workflows still rely on that is not already in `AGENTS.md`.
 ## What this is
 
 Telegram meme recommendation bot (`@ffmemesbot`). Infinite feed of memes with
-like/dislike that drives personalized recommendations. North star: **session
-length** (memes per session) and **organic growth via shares** (see growth doc).
+like/dislike that drives personalized recommendations. North star: **viral content**
+(share clicks, invites, channel forwards) and **retention**; session length is a
+guardrail (see README Goals and growth doc). The visible bot UI is frozen without
+the owner's approval (AGENTS.md).
 
 ## Commands
 

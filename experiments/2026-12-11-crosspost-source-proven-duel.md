@@ -1,6 +1,7 @@
 ---
 id: crosspost_source_proven_duel_v1
 status: running
+track: T7
 hypothesis: Memes whose source post out-forwarded its own source's norm get >= +0.15 more ln(1+f24) in our RU channel than the formula's pick
 primary_metric: mean ln(1+f24) per RU post, arm B minus arm A; arms alternate by slot within each day (first arm by date parity)
 guardrails: mean raw f24 not lower; views per post; forwards per view

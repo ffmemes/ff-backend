@@ -1,6 +1,7 @@
 ---
 id: crosspost_meme_level_v1
 status: shipped
+track: T7
 hypothesis: RU channel pick by bot like volume ln(nlikes+1) x source prior gets more forwards than v2; bot like rate does not
 primary_metric: hit rate (f1k >=31 or forwards_24h >=12)
 guardrails: views not < v2 - 15%, no empty slots

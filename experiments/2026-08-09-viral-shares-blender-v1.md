@@ -1,6 +1,7 @@
 ---
 id: viral_shares_blender_v1
 status: killed
+track: T3
 hypothesis: 0.2 weight on a viral_shares engine in the mature blend raises non-self share clickers and invites per 1k sends
 primary_metric: unique non-self share clickers per 1k sends
 guardrails: p50 session >= control - 10%, LR >= control - 3 pp

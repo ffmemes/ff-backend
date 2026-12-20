@@ -1,6 +1,7 @@
 ---
 id: cold_start_3phase
 status: killed
+track: T2
 hypothesis: Diversity-first cold start (best meme per top source, then adapt to reactions) beats single-engine lr_smoothed for new users
 primary_metric: new-user D1 retention, 10-meme reach, first-meme LR
 guardrails: median session >=17, WAU >=500, no new Sentry errors

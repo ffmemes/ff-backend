@@ -1,6 +1,7 @@
 ---
 id: inline_share_v1
 status: proposed
+track: T6
 hypothesis: Share button that sends the meme itself via inline mode (via @ffmemesbot + "more memes" button) yields >=2x more shared memes with a non-self click than the current link-only share
 primary_metric: distinct (sharer, meme) pairs with >=1 non-self share click, inline arm vs url arm (fixed-N binomial)
 guardrails: memes disabled as BROKEN_CONTENT_LINK per day not above baseline, new-user invites not lower in inline arm, block rate

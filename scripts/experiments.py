@@ -14,7 +14,7 @@ from pathlib import Path
 DIR = Path(__file__).resolve().parent.parent / "experiments"
 README = DIR / "README.md"
 KEYS = (
-    "id status hypothesis primary_metric guardrails unit variants started "
+    "id status track hypothesis primary_metric guardrails unit variants started "
     "check_on decided result learning code readout"
 ).split()
 STATUSES = ("proposed", "running", "shipped", "killed", "inconclusive")
@@ -54,6 +54,7 @@ TEMPLATE = """\
 ---
 id: my_experiment_v1
 status: proposed
+track: T3
 hypothesis: one line, falsifiable
 primary_metric: likes per active user per week
 guardrails: LR not down >3 pp, block rate, empty queue
@@ -83,7 +84,8 @@ One file per experiment: `experiments/YYYY-MM-DD-slug.md` (date = when it was
 designed or started). Status lives in the front matter, so files never move.
 This README is generated: `python scripts/experiments.py index`.
 **Read it before designing a new experiment:** the Decided table is everything
-we tried and what we now believe.
+we tried and what we now believe. `track` is the research direction in
+[`research/TRACKS.md`](../research/TRACKS.md).
 
 Growth bar for new experiments: ship only if the funnel gets less leaky
 (first tap / first like / reached-5) and/or the k-factor moves (unique non-self
@@ -128,16 +130,33 @@ def render(exps: list[dict]) -> str:
     )
     out = [HEADER, f"## Open ({len(open_)})", ""]
     out += _table(
-        ["check_on", "experiment", "status", "primary metric", "hypothesis"],
+        ["check_on", "track", "experiment", "status", "primary metric", "hypothesis"],
         (
-            [e["check_on"] or "-", link(e), e["status"], e["primary_metric"], e["hypothesis"]]
+            [
+                e["check_on"] or "-",
+                e["track"],
+                link(e),
+                e["status"],
+                e["primary_metric"],
+                e["hypothesis"],
+            ]
             for e in open_
         ),
     )
     out += ["", f"## Decided ({len(done)}, newest first)", ""]
     out += _table(
-        ["decided", "experiment", "status", "result", "learning"],
-        ([e["decided"] or "-", link(e), e["status"], e["result"], e["learning"]] for e in done),
+        ["decided", "track", "experiment", "status", "result", "learning"],
+        (
+            [
+                e["decided"] or "-",
+                e["track"],
+                link(e),
+                e["status"],
+                e["result"],
+                e["learning"],
+            ]
+            for e in done
+        ),
     )
     return "\n".join(out) + "\n"
 

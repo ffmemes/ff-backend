@@ -1,6 +1,7 @@
 ---
 id: broadcast_reengagement_label
 status: shipped
+track: T8
 hypothesis: Labeling retention pushes separately from feed engines lets us measure true in-session sec_to_react
 primary_metric: broadcast vs feed p50 sec_to_react
 guardrails: 

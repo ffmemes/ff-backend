@@ -1,6 +1,7 @@
 ---
 id: first_meme_nudge
 status: killed
+track: T2
 hypothesis: A nudge with the first delivered meme raises first tap for passive new viewers
 primary_metric: first meme reacted within 1h
 guardrails: mean per-user LR, return days 1-7

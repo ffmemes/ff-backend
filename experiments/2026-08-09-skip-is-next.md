@@ -1,6 +1,7 @@
 ---
 id: skip_is_next_not_ban
 status: shipped
+track: T3
 hypothesis: The dislike button is mostly 'next'; ranking should prefer likes + dwell, not treat skips as bans
 primary_metric: sec_to_react: skip vs like
 guardrails: 

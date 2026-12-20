@@ -1,6 +1,7 @@
 ---
 id: unstarve_like_spread
 status: shipped
+track: T3
 hypothesis: Dropping age_days<30 from like_spread_and_recent_memes multiplies its volume without hurting quality
 primary_metric: engine sends/7d, median session length
 guardrails: engine LR >=35% (revised from 40%), median session >=16
