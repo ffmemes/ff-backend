@@ -137,7 +137,7 @@ def test_meme_source_admin_card_is_compact_and_localized_ru() -> None:
 async def test_handle_meme_source_link_refreshes_to_moderator_and_opens_admin_card() -> None:
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=1007266539, language_code="ru"),
-        message=SimpleNamespace(
+        effective_message=SimpleNamespace(
             text="please add t.me/Cozy_Abomination/42?single",
             reply_text=AsyncMock(),
         ),
@@ -165,14 +165,16 @@ async def test_handle_meme_source_link_refreshes_to_moderator_and_opens_admin_ca
     assert get_or_create.await_args.kwargs["url"] == "https://t.me/cozy_abomination"
     assert get_or_create.await_args.kwargs["type"] == MemeSourceType.TELEGRAM
     admin_pipeline.assert_awaited_once_with(source_row, update, "ru")
-    update.message.reply_text.assert_not_awaited()
+    update.effective_message.reply_text.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_handle_meme_source_link_tells_non_moderator_why_nothing_happens() -> None:
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=42),
-        message=SimpleNamespace(text="https://t.me/cozy_abomination", reply_text=AsyncMock()),
+        effective_message=SimpleNamespace(
+            text="https://t.me/cozy_abomination", reply_text=AsyncMock()
+        ),
     )
     context = SimpleNamespace()
 
@@ -182,6 +184,6 @@ async def test_handle_meme_source_link_tells_non_moderator_why_nothing_happens()
     ):
         await meme_source.handle_meme_source_link(update, context)
 
-    update.message.reply_text.assert_awaited_once_with(
+    update.effective_message.reply_text.assert_awaited_once_with(
         "Только модераторы могут управлять источниками мемов."
     )

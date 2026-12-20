@@ -16,6 +16,7 @@ from src.tgbot.constants import (
     LANG_SETTINGS_END_CALLBACK_DATA,
     ONBOARDING_LANG_CALLBACK_DATA_PATTERN,
 )
+from src.tgbot.exceptions import UserNotFound
 from src.tgbot.handlers.onboarding import onboarding_flow
 from src.tgbot.senders.next_message import next_message
 from src.tgbot.service import (
@@ -205,7 +206,13 @@ async def handle_language_settings(
 ) -> None:
     """Handle language settings display and updates."""
     user_id = update.effective_user.id
-    user_info = await get_user_info(user_id)
+    try:
+        user_info = await get_user_info(user_id)
+    except UserNotFound:
+        # /lang before /start: languages need a user row, and /start creates it
+        from src.tgbot.handlers.start import handle_start  # avoid cycle
+
+        return await handle_start(update, context)
     user_languages = await get_user_languages(user_id)
 
     keyboard = create_language_keyboard(user_languages, user_info["interface_lang"])

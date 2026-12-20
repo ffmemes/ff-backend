@@ -15,6 +15,8 @@ DELETE_USER_DATA_CONFIRMATION_CALLBACK = "user_delete_confirm"
 
 
 async def handle_show_user_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
     await context.bot.send_chat_action(
         chat_id=update.effective_user.id,
         action="typing",

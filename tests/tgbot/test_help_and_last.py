@@ -5,8 +5,9 @@ import pytest
 
 from src.storage.constants import MemeType
 from src.tgbot.commands_catalog import PUBLIC_COMMANDS, menu_bot_commands
+from src.tgbot.exceptions import UserNotFound
 from src.tgbot.handlers import help as help_handlers
-from src.tgbot.handlers import private_message_log
+from src.tgbot.handlers import language, private_message_log
 
 
 def _make_update(user_id: int = 10001):
@@ -81,6 +82,39 @@ async def test_last_replies_when_no_history(monkeypatch):
 
     text = update.message.reply_text.call_args.args[0]
     assert "/last" in text or "исправлять" in text or "undo" in text.lower() or "скип" in text
+
+
+@pytest.mark.parametrize(
+    ("load_error", "logged"),
+    [(UserNotFound(10001), False), (RuntimeError("db is down"), True)],
+    ids=["before /start", "database failure"],
+)
+@pytest.mark.parametrize("handler", [help_handlers.handle_help, help_handlers.handle_last])
+async def test_help_and_last_answer_without_user_info(
+    monkeypatch, caplog, handler, load_error, logged
+):
+    """Only a real failure is an error; a command sent before /start is not."""
+    update = _make_update()
+    monkeypatch.setattr(help_handlers, "get_user_info", AsyncMock(side_effect=load_error))
+    monkeypatch.setattr(
+        help_handlers, "get_last_reacted_meme_for_user", AsyncMock(return_value=None)
+    )
+
+    await handler(update, _make_context())
+
+    update.message.reply_text.assert_awaited_once()
+    assert any(r.levelname == "ERROR" for r in caplog.records) is logged
+
+
+async def test_lang_before_start_registers_the_user(monkeypatch):
+    update, context = _make_update(), _make_context()
+    monkeypatch.setattr(language, "get_user_info", AsyncMock(side_effect=UserNotFound(10001)))
+    handle_start = AsyncMock()
+    monkeypatch.setattr("src.tgbot.handlers.start.handle_start", handle_start)
+
+    await language.handle_language_settings(update, context)
+
+    handle_start.assert_awaited_once_with(update, context)
 
 
 @pytest.mark.asyncio
