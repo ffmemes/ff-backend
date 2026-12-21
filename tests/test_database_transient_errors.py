@@ -26,6 +26,16 @@ def test_stale_connection_error_matches_sqlalchemy_asyncpg_wrapper() -> None:
     assert database._is_stale_connection_error(exc)
 
 
+def test_closed_idle_connection_is_stale() -> None:
+    # What the first query after a Postgres restart raises when pre-ping is off.
+    assert database._is_stale_connection_error(
+        _dbapi_error_wrapping(asyncpg.exceptions.InterfaceError("connection is closed"))
+    )
+    assert not database._is_stale_connection_error(
+        _dbapi_error_wrapping(asyncpg.exceptions.InterfaceError("invalid input for argument $1"))
+    )
+
+
 def test_concurrent_use_error_matches_raw_asyncpg_internal_client_error() -> None:
     exc = asyncpg.exceptions.InternalClientError(
         "cannot switch to state 15; another operation (2) is in progress"
