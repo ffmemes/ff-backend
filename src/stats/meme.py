@@ -425,7 +425,8 @@ async def calculate_meme_raw_impressions_stats() -> None:
         FROM MEME_RAW_IMPRESSIONS
         ON CONFLICT (meme_id) DO
         UPDATE SET
-            raw_impr_rank = EXCLUDED.raw_impr_rank;
+            raw_impr_rank = EXCLUDED.raw_impr_rank
+        WHERE meme_stats.raw_impr_rank IS DISTINCT FROM EXCLUDED.raw_impr_rank;
     """
     await execute(text(insert_query))
 
