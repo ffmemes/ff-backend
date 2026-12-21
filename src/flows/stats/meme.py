@@ -24,10 +24,9 @@ LOW_SENT_POOL_ALERT_SOURCE_URL_HTML_LIMIT = 80
     on_failure=[notify_telegram_on_failure],
 )
 async def calculate_meme_stats() -> None:
-    # Incremental: only recompute stats for memes active in the last 3 hours.
-    # Memes with no recent reactions keep their existing meme_stats rows.
-    # Heavy operations (raw_impr_rank, invited_count) run separately every hour
-    # via calculate_meme_stats_heavy to avoid blocking this 15-min flow.
+    # Counts of memes active in the last 3 hours. Scores (lr_smoothed,
+    # engagement_score) and other full-table stats run hourly in
+    # calculate_meme_stats_heavy.
     await meme.calculate_meme_reactions_and_engagement(lookback_hours=3)
 
 

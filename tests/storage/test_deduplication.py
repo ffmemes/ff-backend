@@ -15,7 +15,7 @@ from src.database import (
     user_meme_reaction_merged,
     user_meme_source_stats,
 )
-from src.stats.meme import calculate_meme_reactions_and_engagement
+from src.stats.meme import calculate_meme_reactions_and_engagement, calculate_meme_scores
 from src.storage.constants import MemeStatus
 from src.storage.deduplication import (
     deduplicate_described_meme,
@@ -197,6 +197,7 @@ async def test_resolve_duplicate_moves_reactions_and_refreshes_stats(dedup_setup
     assert await _row(meme_stats, meme_id=10002) is None
 
     await calculate_meme_reactions_and_engagement(lookback_hours=3)
+    await calculate_meme_scores()
 
     original_stats = await _row(meme_stats, meme_id=10001)
     assert original_stats["nlikes"] == 2
@@ -268,6 +269,7 @@ async def test_resolve_duplicate_recomputes_derived_original_stats(dedup_setup):
 
     await resolve_duplicate(10002, 10001, reason="test")
     await calculate_meme_reactions_and_engagement(lookback_hours=3)
+    await calculate_meme_scores()
 
     original_stats = await _row(meme_stats, meme_id=10001)
     assert original_stats["nlikes"] == 3

@@ -21,7 +21,15 @@ from src.stats.meme import (
     calculate_meme_invited_count,
     calculate_meme_raw_impressions_stats,
     calculate_meme_reactions_and_engagement,
+    calculate_meme_scores,
 )
+
+
+async def _calculate_all(min_user_reactions, min_meme_reactions, lookback_hours):
+    await calculate_meme_reactions_and_engagement(lookback_hours=lookback_hours)
+    await calculate_meme_scores(
+        min_user_reactions=min_user_reactions, min_meme_reactions=min_meme_reactions
+    )
 
 
 @pytest_asyncio.fixture()
@@ -109,9 +117,7 @@ async def conn():
 
 @pytest.mark.asyncio
 async def test_calculate_meme_reactions_stats(conn: AsyncConnection):
-    await calculate_meme_reactions_and_engagement(
-        min_meme_reactions=0, min_user_reactions=0, lookback_hours=999_999
-    )
+    await _calculate_all(min_meme_reactions=0, min_user_reactions=0, lookback_hours=999_999)
 
     res = await fetch_all(select(meme_stats))
     assert len(res) == 6
@@ -141,9 +147,7 @@ async def test_meme_stats_exclude_friend_challenge_answers(conn: AsyncConnection
     )
     await conn.commit()
 
-    await calculate_meme_reactions_and_engagement(
-        min_meme_reactions=0, min_user_reactions=0, lookback_hours=999_999
-    )
+    await _calculate_all(min_meme_reactions=0, min_user_reactions=0, lookback_hours=999_999)
 
     row = (await fetch_all(select(meme_stats).where(meme_stats.c.meme_id == 1)))[0]
     assert (row["nlikes"], row["ndislikes"], row["nmemes_sent"]) == (2, 0, 2)
