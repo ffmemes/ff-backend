@@ -2,6 +2,7 @@
 -- Read-only: psql "$ANALYST_DATABASE_URL" -f docs/analyst/lr-smoothed-full-history.sql
 -- Before: the 14 days to the deploy. After: 2026-12-22 to 2027-01-04 (first full hour of the
 -- new scores is 2026-12-21 evening; the cutover day is left out).
+-- Like rates are likes / explicit reactions (unanswered sends are not counted).
 
 WITH period(name, starts, ends) AS (
     VALUES ('before', TIMESTAMP '2026-12-07 16:00', TIMESTAMP '2026-12-21 16:00'),
