@@ -4,7 +4,7 @@ from datetime import datetime
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import select, text
 from tests.factories import (
     cleanup_test_data,
     create_meme,
@@ -150,3 +150,36 @@ async def test_multiple_users_independent(setup):
     assert stats_u1["ndislikes"] == 0
     assert stats_u2["nlikes"] == 0
     assert stats_u2["ndislikes"] == 1
+
+
+async def _get_xmin(user_id: int, meme_source_id: int) -> str:
+    async with engine.connect() as conn:
+        row = await conn.execute(
+            text(
+                "SELECT xmin::text FROM user_meme_source_stats "
+                "WHERE user_id = :u AND meme_source_id = :s"
+            ),
+            {"u": user_id, "s": meme_source_id},
+        )
+        return row.scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_unchanged_counts_are_not_rewritten(setup):
+    async with engine.connect() as conn:
+        await create_reaction(conn, 10001, 10001, reaction_id=1, reacted_at=datetime.utcnow())
+        await create_reaction(conn, 10001, 10005, reaction_id=2, reacted_at=datetime.utcnow())
+        await conn.commit()
+
+    await calculate_user_meme_source_stats()
+    xmin_unchanged = await _get_xmin(10001, 10002)
+    xmin_changed = await _get_xmin(10001, 10001)
+
+    async with engine.connect() as conn:
+        await create_reaction(conn, 10001, 10002, reaction_id=1, reacted_at=datetime.utcnow())
+        await conn.commit()
+    await calculate_user_meme_source_stats()
+
+    assert await _get_xmin(10001, 10002) == xmin_unchanged
+    assert await _get_xmin(10001, 10001) != xmin_changed
+    assert (await _get_umss(10001, 10001))["nlikes"] == 2
