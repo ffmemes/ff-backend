@@ -62,3 +62,23 @@ async def test_get_user_info_uses_cache_with_required_cold_start_age_keys():
     assert user_info["id"] == 123
     assert user_info["account_age_days"] == 12
     assert user_info["cold_start_account_too_old"] is False
+
+
+@pytest.mark.asyncio
+async def test_db_user_info_has_the_keys_the_cache_requires():
+    # Without them every get_user_info call skips Redis and queries Postgres.
+    from tests.factories import cleanup_test_data, create_user
+
+    from src.database import engine
+    from src.tgbot import service
+    from src.tgbot.user_info import USER_INFO_CACHE_REQUIRED_KEYS
+
+    async with engine.connect() as conn:
+        await create_user(conn, id=10001)
+        await conn.commit()
+    try:
+        row = await service.get_user_info(10001)
+        assert USER_INFO_CACHE_REQUIRED_KEYS <= row.keys()
+    finally:
+        async with engine.connect() as conn:
+            await cleanup_test_data(conn)
