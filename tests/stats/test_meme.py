@@ -246,3 +246,34 @@ async def test_raw_impr_rank_by_reaction_rate_within_source_and_type(conn: Async
     assert [ranks[i] for i in (3, 4)] == [0, 2]
     # Videos: 50% rate beats 10% despite 100x fewer views.
     assert (ranks[5], ranks[6]) == (0, 2)
+
+
+@pytest.mark.asyncio
+async def test_raw_impr_rank_rerun_rewrites_only_changed_rows(conn: AsyncConnection):
+    await conn.execute(
+        insert(meme_raw_telegram),
+        [
+            {
+                "id": i,
+                "meme_source_id": 1,
+                "post_id": i,
+                "url": f"https://t.me/s/x/{i}",
+                "date": datetime(2024, 1, 1),
+                "views": 100 * i,
+                "reactions": None,
+            }
+            for i in range(1, 7)
+        ],
+    )
+    await conn.commit()
+    await calculate_meme_raw_impressions_stats()
+    xmin_sql = text("SELECT meme_id, xmin::text AS xmin FROM meme_stats ORDER BY meme_id")
+    before = {r["meme_id"]: r["xmin"] for r in await fetch_all(xmin_sql)}
+
+    await conn.execute(text("UPDATE meme_raw_telegram SET views = 1 WHERE id = 6"))
+    await conn.commit()
+    await calculate_meme_raw_impressions_stats()
+
+    after = {r["meme_id"]: r["xmin"] for r in await fetch_all(xmin_sql)}
+    rewritten = {meme_id for meme_id in before if before[meme_id] != after[meme_id]}
+    assert rewritten == {1, 3, 4, 6}

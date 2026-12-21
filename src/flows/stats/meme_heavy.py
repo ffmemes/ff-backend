@@ -17,6 +17,8 @@ async def calculate_meme_stats_heavy() -> None:
     # Decoupled from the 15-min flow so a slow full-table scan can't block lr_smoothed.
     await meme.calculate_meme_raw_impressions_stats()
 
+    await meme.reconcile_meme_stats_ranking_columns()
+
     # invited_count: full scan of user_deep_link_log. Hourly is more than enough.
     await meme.calculate_meme_invited_count()
 

@@ -425,9 +425,19 @@ async def calculate_meme_raw_impressions_stats() -> None:
         FROM MEME_RAW_IMPRESSIONS
         ON CONFLICT (meme_id) DO
         UPDATE SET
-            raw_impr_rank = EXCLUDED.raw_impr_rank;
+            raw_impr_rank = EXCLUDED.raw_impr_rank
+        WHERE meme_stats.raw_impr_rank IS DISTINCT FROM EXCLUDED.raw_impr_rank;
     """
     await execute(text(insert_query))
+
+
+async def reconcile_meme_stats_ranking_columns() -> None:
+    """Repair meme_stats copies of meme columns that the sync triggers missed.
+
+    A meme updated while its first meme_stats row is being inserted by another
+    transaction keeps the pre-update values in the copy; this rewrites only such rows.
+    """
+    await execute(text("SELECT refresh_meme_stats_ranking_columns(NULL)"))
 
 
 async def calculate_meme_invited_count():
