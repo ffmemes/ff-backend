@@ -4,7 +4,7 @@ What we saw, what we decided, how we will know it worked. Newest first.
 A/B tests live in [`experiments/`](../../experiments/README.md); this file is for
 product changes shipped without a split. Add the result under the entry on its check date.
 
-## 2026-12-21: achievement popups come back
+## 2026-12-21: achievement popups and moderator invites fire on time again
 
 **Trigger.** Found while profiling the tap handler.
 
@@ -15,12 +15,15 @@ product changes shipped without a split. Add the result under the entry on its c
 - `user_stats.nmemes_sent` moves in steps, when the stats job runs. The popups for 10, 100 and 1000
   memes need an exact count, so most were missed: 102, 83 and 57 sent in May to July, 6, 5 and 4 in
   September to November.
+- The moderator invite (every 500th meme, Russian-language users) uses the same counter. While the
+  counter is stuck one below a milestone, every tap sends the invite again. Simulated on 60 days of
+  reactions: 639 invites to 51 users with the stale counter, 801 to 177 users with a live one.
 - The daily reward counts reactions live and kept working: paid on 99% of user-days with 10+
   reactions in July, 89% to 93% in September to November.
 
-**Decided** (Dan approved the visible change)
+**Decided** (Dan approved the popups; the invite change follows from the same fix)
 
-1. Restore the two keys. The counter grows by one per tap again, and the popups fire.
+1. Restore the two keys. The counter grows by one per tap again, so popups and invites fire once.
 2. Texts and thresholds stay as they are. No catch-up: users already past a threshold get nothing.
 
 **Check on 2027-01-21**
