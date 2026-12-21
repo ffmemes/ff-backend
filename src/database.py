@@ -512,6 +512,16 @@ meme_stats = Table(
         nullable=False,
         onupdate=func.now(),
     ),
+    # Copies of the meme columns, kept equal by DB triggers.
+    Column("language_code", String),
+    Column("meme_source_id", Integer),
+    Column("status", String),
+    Column("ocr_words", Integer),
+)
+Index(
+    "ix_meme_stats_ok_language_code",
+    meme_stats.c.language_code,
+    postgresql_where=text("status = 'ok'"),
 )
 
 

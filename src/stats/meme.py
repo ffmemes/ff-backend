@@ -431,6 +431,31 @@ async def calculate_meme_raw_impressions_stats() -> None:
     await execute(text(insert_query))
 
 
+async def reconcile_meme_stats_ranking_columns() -> None:
+    """Repair meme_stats copies of meme columns that the sync triggers missed.
+
+    A meme updated while its first meme_stats row is being inserted by another
+    transaction keeps the pre-update values in the copy; this rewrites only such rows.
+    """
+    await execute(
+        text(
+            """
+            UPDATE meme_stats MS
+            SET language_code = M.language_code,
+                meme_source_id = M.meme_source_id,
+                status = M.status,
+                ocr_words = meme_ocr_word_count(M.ocr_result)
+            FROM meme M
+            WHERE M.id = MS.meme_id
+                AND (MS.language_code, MS.meme_source_id, MS.status, MS.ocr_words)
+                    IS DISTINCT FROM
+                    (M.language_code, M.meme_source_id, M.status,
+                     meme_ocr_word_count(M.ocr_result))
+            """
+        )
+    )
+
+
 async def calculate_meme_invited_count():
     # ruff: noqa: W605
     # Counts non-self bot starts from in-bot share links (m_{user_id}_{meme_id})
