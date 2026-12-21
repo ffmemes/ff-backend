@@ -4,9 +4,12 @@ from src.database import execute
 
 
 async def calculate_user_stats() -> None:
-    """Batch recompute stats for recently active users (every 15 min).
+    """Batch recompute stats for recently active users (every 30 min).
 
-    Only upserts users who reacted in the last day.
+    Only upserts users who reacted in the last day and whose reactions changed
+    since their row was written: a send, a reaction or a dedup merge after
+    user_stats.updated_at (minus a margin for transactions still committing).
+    Everyone else already holds what a recompute would write.
     Normally the sole writer to user_stats, but Prefect retries can cause
     concurrent runs. execute() retries on DeadlockDetectedError automatically.
     """
@@ -15,6 +18,29 @@ async def calculate_user_stats() -> None:
             SELECT DISTINCT user_id
             FROM user_meme_reaction
             WHERE reacted_at > NOW() - INTERVAL '1 day'
+        ),
+
+        CHANGED_USER_IDS AS (
+            SELECT R.user_id
+            FROM RECENT_USER_IDS R
+            LEFT JOIN user_stats US
+                ON US.user_id = R.user_id
+            WHERE US.user_id IS NULL
+                OR EXISTS (
+                    SELECT 1 FROM user_meme_reaction E
+                    WHERE E.user_id = R.user_id
+                        AND E.reacted_at > US.updated_at - INTERVAL '10 minutes'
+                )
+                OR EXISTS (
+                    SELECT 1 FROM user_meme_reaction E
+                    WHERE E.user_id = R.user_id
+                        AND E.sent_at > US.updated_at - INTERVAL '10 minutes'
+                )
+                OR EXISTS (
+                    SELECT 1 FROM user_meme_reaction_merged X
+                    WHERE X.user_id = R.user_id
+                        AND X.merged_at > US.updated_at - INTERVAL '10 minutes'
+                )
         ),
 
         EVENTS AS (
@@ -32,7 +58,9 @@ async def calculate_user_stats() -> None:
                     IS NULL
                 THEN 1 ELSE 0 END AS is_new_session
             FROM user_meme_reaction
-            WHERE user_id IN (SELECT user_id FROM RECENT_USER_IDS)
+            -- = ANY(ARRAY()) makes the planner scan these users' index ranges;
+            -- IN (subquery) merge-joined against all 27M reactions.
+            WHERE user_id = ANY(ARRAY(SELECT user_id FROM CHANGED_USER_IDS))
         ),
 
         SESSION_IDS AS (

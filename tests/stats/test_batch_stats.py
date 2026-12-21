@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, select
+from sqlalchemy import delete, insert, select
 from tests.factories import (
     cleanup_test_data,
     create_meme,
@@ -17,7 +17,13 @@ from tests.factories import (
     create_user_language,
 )
 
-from src.database import engine, user_meme_source_stats, user_stats
+from src.database import (
+    engine,
+    user_meme_reaction,
+    user_meme_reaction_merged,
+    user_meme_source_stats,
+    user_stats,
+)
 from src.stats.user import calculate_user_stats
 from src.stats.user_meme_source import calculate_user_meme_source_stats
 
@@ -142,6 +148,48 @@ async def test_user_stats_only_recent_users(setup):
 
     stats_b = await _get_user_stats(USER_B)
     assert stats_b is None  # User B should be filtered out by HAVING
+
+
+@pytest.mark.asyncio
+async def test_user_stats_recomputes_only_changed_users(setup):
+    """A user whose reactions did not change since the last run is not rewritten."""
+    old = datetime.utcnow() - timedelta(hours=1)
+    async with engine.connect() as conn:
+        await create_reaction(conn, USER_A, 10001, 1, sent_at=old, reacted_at=old)
+        await create_reaction(conn, USER_A, 10002, 2, sent_at=old, reacted_at=old)
+        await conn.commit()
+
+    await _clear_stats()
+    await calculate_user_stats()
+    first = await _get_user_stats(USER_A)
+
+    await calculate_user_stats()
+    assert await _get_user_stats(USER_A) == first
+
+    # Dedup archives a reaction with its old timestamps; merged_at flags the user.
+    async with engine.connect() as conn:
+        await conn.execute(
+            insert(user_meme_reaction_merged).values(
+                user_id=USER_A, meme_id=10002, recommended_by="test", sent_at=old
+            )
+        )
+        await conn.execute(
+            delete(user_meme_reaction).where(
+                user_meme_reaction.c.user_id == USER_A, user_meme_reaction.c.meme_id == 10002
+            )
+        )
+        await conn.commit()
+
+    await calculate_user_stats()
+    merged = await _get_user_stats(USER_A)
+    assert (merged["nmemes_sent"], merged["ndislikes"]) == (1, 0)
+
+    async with engine.connect() as conn:
+        await create_reaction(conn, USER_A, 10003, sent_at=datetime.utcnow())
+        await conn.commit()
+
+    await calculate_user_stats()
+    assert (await _get_user_stats(USER_A))["nmemes_sent"] == 2
 
 
 @pytest.mark.asyncio
