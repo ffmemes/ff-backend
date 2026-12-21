@@ -14,7 +14,6 @@ from src.stats import meme
 async def calculate_meme_stats_heavy() -> None:
     # raw_impr_rank: quartile within source x meme type by reaction rate.
     # Changes only when new memes arrive (parsers run hourly), so hourly is sufficient.
-    # Decoupled from the 15-min flow so a slow full-table scan can't block lr_smoothed.
     await meme.calculate_meme_raw_impressions_stats()
 
     await meme.reconcile_meme_stats_ranking_columns()
@@ -25,3 +24,7 @@ async def calculate_meme_stats_heavy() -> None:
     # channel_invited_count: bot starts from channel crosspost links (sc_% deep links).
     # Separate from invited_count which only counts in-bot shares (s_% links).
     await meme.calculate_channel_invited_count()
+
+    # lr_smoothed + engagement_score: user baselines need each rater's whole
+    # history, so this is one pass over user_meme_reaction (~1 min).
+    await meme.calculate_meme_scores()

@@ -4,6 +4,41 @@ What we saw, what we decided, how we will know it worked. Newest first.
 A/B tests live in [`experiments/`](../../experiments/README.md); this file is for
 product changes shipped without a split. Add the result under the entry on its check date.
 
+## 2026-12-21: meme scores from each user's full history
+
+**Trigger.** Found while cutting the cost of the stats jobs.
+
+**Observed** (copy of production, 2026-12-21)
+
+- Since 2026-03-27 (commit c4f8763a) the 15-minute meme_stats job built each user's like baseline
+  only from their reactions to the memes in that run's 3-hour window. Few users have 10 such
+  reactions, so most reactions were dropped, and the rest were compared with a partial baseline.
+- Mean `lr_smoothed` of rated ok memes: -0.160 stored, -0.058 from full history. The order is
+  mostly kept (Spearman 0.93 to 0.96).
+- Pools behind score thresholds were starved. `goat` (`lr_smoothed` >= 0.20): 59 memes, 1,798 from
+  full history. Recent cold-start explore (>= 0.10): 106 against 3,164. `engagement_score` > 0:
+  33k against 118k. In 14 days regular users got 183 `goat` sends and 89 `cold_start_explore`.
+
+**Decided** (Dan: no A/B test, compare before and after)
+
+1. The 15-minute job writes counts only. The hourly heavy flow recomputes `lr_smoothed` and
+   `engagement_score` of every meme from full history: one pass over the table, about a minute,
+   only changed rows are written. A new meme gets its scores up to an hour later.
+2. Thresholds stay as they are.
+
+**Check on 2027-01-05** with [`lr-smoothed-full-history.sql`](../analyst/lr-smoothed-full-history.sql)
+
+| Metric | Before (14 days to 2026-12-21) | Expected |
+|---|---|---|
+| Regular-user feed like rate | 45.6% (100k sends) | not below 44.5% |
+| `lr_smoothed` engine like rate | 46.1% | at least 46% |
+| `goat` + `cold_start_explore` sends | 272 | more, like rate at least 42% |
+| New users with 10 reactions on day one | 30% (23 users a week) | too few users; watch only |
+| New users back on days 1 to 7 | 13% | too few users; watch only |
+
+If the feed like rate falls by more than 1 pp, raise `GOAT_MIN_LR` and
+`COLD_START_EXPLORE_MIN_LR_SMOOTHED` until the pools are back to their old sizes.
+
 ## 2026-12-18: moderators pick the best memes, not label everything
 
 **Trigger.** Moderators got an Iranian meme in the ru/en feed, and four of them had to skip it.

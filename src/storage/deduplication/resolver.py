@@ -170,10 +170,10 @@ async def _resolve_duplicate(
         # No inline meme_stats refresh for the original: the full-user-history
         # recompute scanned every reaction of every user who ever touched the
         # original (millions of rows per merge). The scheduled
-        # "Calculate meme_stats" flow picks the original up within its
-        # lookback_hours window via meme.duplicate_of + meme.updated_at and
-        # recomputes it with the same incremental semantics every active meme
-        # gets. Until then the original keeps its pre-merge stats row.
+        # "Calculate meme_stats" flow recounts the original within its
+        # lookback_hours window via meme.duplicate_of + meme.updated_at, and
+        # the hourly heavy flow rescores every meme. Until then the original
+        # keeps its pre-merge stats row.
         await refresh_user_meme_source_stats_on_connection(
             conn,
             user_ids=affected_user_ids,

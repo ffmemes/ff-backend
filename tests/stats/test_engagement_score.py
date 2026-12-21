@@ -12,7 +12,7 @@ Reaction values:
     Last meme (unknowable)        → excluded
 """
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
@@ -27,7 +27,7 @@ from src.database import (
     user,
     user_meme_reaction,
 )
-from src.stats.meme import calculate_meme_reactions_and_engagement
+from src.stats.meme import calculate_meme_reactions_and_engagement, calculate_meme_scores
 
 EPS = 1e-3
 
@@ -36,6 +36,13 @@ T0 = datetime(2024, 6, 1, 12, 0, 0)
 
 def _t(seconds: float) -> datetime:
     return T0 + timedelta(seconds=seconds)
+
+
+async def _calculate_all(min_user_reactions, min_meme_reactions, lookback_hours):
+    await calculate_meme_reactions_and_engagement(lookback_hours=lookback_hours)
+    await calculate_meme_scores(
+        min_user_reactions=min_user_reactions, min_meme_reactions=min_meme_reactions
+    )
 
 
 @pytest_asyncio.fixture()
@@ -113,9 +120,7 @@ async def test_like_value(conn):
                 }
             )
     await _insert_reactions(conn, reactions)
-    await calculate_meme_reactions_and_engagement(
-        min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999
-    )
+    await _calculate_all(min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999)
 
     score = await _get_engagement_score(1)
     assert score is not None
@@ -140,9 +145,7 @@ async def test_slow_dislike_value(conn):
                 }
             )
     await _insert_reactions(conn, reactions)
-    await calculate_meme_reactions_and_engagement(
-        min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999
-    )
+    await _calculate_all(min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999)
 
     score_disliked = await _get_engagement_score(1)
     score_liked = await _get_engagement_score(2)
@@ -191,9 +194,7 @@ async def test_fast_dislike_value(conn):
                     }
                 )
     await _insert_reactions(conn, reactions)
-    await calculate_meme_reactions_and_engagement(
-        min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999
-    )
+    await _calculate_all(min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999)
 
     fast_dislike_score = await _get_engagement_score(1)
     slow_dislike_score = await _get_engagement_score(2)
@@ -252,9 +253,7 @@ async def test_dislike_timing_edge_cases(conn):
                     }
                 )
     await _insert_reactions(conn, reactions)
-    await calculate_meme_reactions_and_engagement(
-        min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999
-    )
+    await _calculate_all(min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999)
 
     score_too_fast = await _get_engagement_score(1)
     score_too_slow = await _get_engagement_score(2)
@@ -304,9 +303,7 @@ async def test_skip_detection(conn):
                 }
             )
     await _insert_reactions(conn, reactions)
-    await calculate_meme_reactions_and_engagement(
-        min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999
-    )
+    await _calculate_all(min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999)
 
     score_skipped = await _get_engagement_score(1)
     score_liked = await _get_engagement_score(2)
@@ -342,9 +339,7 @@ async def test_last_meme_excluded(conn):
             }
         )
     await _insert_reactions(conn, reactions)
-    await calculate_meme_reactions_and_engagement(
-        min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999
-    )
+    await _calculate_all(min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999)
 
     # meme 1: all rows are NULL (last meme per user) → excluded from AVG →
     # engagement_score defaults to 0 (neutral, no engagement signal)
@@ -414,9 +409,7 @@ async def test_user_bias_smoothing(conn):
             )
 
     await _insert_reactions(conn, reactions)
-    await calculate_meme_reactions_and_engagement(
-        min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999
-    )
+    await _calculate_all(min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999)
 
     score_1 = await _get_engagement_score(1)
     score_2 = await _get_engagement_score(2)
@@ -446,9 +439,7 @@ async def test_min_user_threshold(conn):
                 }
             )
     await _insert_reactions(conn, reactions)
-    await calculate_meme_reactions_and_engagement(
-        min_user_reactions=5, min_meme_reactions=0, lookback_hours=999_999
-    )
+    await _calculate_all(min_user_reactions=5, min_meme_reactions=0, lookback_hours=999_999)
 
     # All users below threshold → engagement_score defaults to 0 (neutral)
     score = await _get_engagement_score(1)
@@ -482,9 +473,7 @@ async def test_min_meme_threshold(conn):
         }
     )
     await _insert_reactions(conn, reactions)
-    await calculate_meme_reactions_and_engagement(
-        min_user_reactions=0, min_meme_reactions=3, lookback_hours=999_999
-    )
+    await _calculate_all(min_user_reactions=0, min_meme_reactions=3, lookback_hours=999_999)
 
     assert await _get_engagement_score(1) is not None
     # meme 20 has only 1 reaction < threshold 3 → defaults to 0
@@ -529,9 +518,7 @@ async def test_all_skips_meme(conn):
             }
         )
     await _insert_reactions(conn, reactions)
-    await calculate_meme_reactions_and_engagement(
-        min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999
-    )
+    await _calculate_all(min_user_reactions=0, min_meme_reactions=0, lookback_hours=999_999)
 
     score_all_skips = await _get_engagement_score(1)
     score_all_likes = await _get_engagement_score(2)
@@ -540,3 +527,41 @@ async def test_all_skips_meme(conn):
     assert score_all_skips < score_all_likes
     # Skip = -0.3, user avg is positive → smoothed skip is negative
     assert score_all_skips < 0
+
+
+@pytest.mark.asyncio
+async def test_scores_use_each_users_full_history(conn):
+    """Baselines include reactions to memes outside the 3-hour counts window."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    reactions = []
+    for uid in (1, 2, 3):
+        for mid in range(1, 11):
+            sent_at = now - timedelta(days=10, minutes=mid)
+            reactions.append(
+                {
+                    "user_id": uid,
+                    "meme_id": mid,
+                    "reaction_id": 2,
+                    "sent_at": sent_at,
+                    "reacted_at": sent_at + timedelta(seconds=5),
+                }
+            )
+        sent_at = now - timedelta(hours=1)
+        reactions.append(
+            {
+                "user_id": uid,
+                "meme_id": 11,
+                "reaction_id": 1,
+                "sent_at": sent_at,
+                "reacted_at": sent_at + timedelta(seconds=5),
+            }
+        )
+    await _insert_reactions(conn, reactions)
+
+    await calculate_meme_reactions_and_engagement(lookback_hours=3)
+    await calculate_meme_scores()
+
+    # Each like follows 10 dislikes: baseline (-10 + 1) / 11, so 1 - (-9/11) = 20/11.
+    rows = await fetch_all(select(meme_stats).where(meme_stats.c.meme_id == 11))
+    assert rows[0]["lr_smoothed"] == pytest.approx(20 / 11, abs=EPS)
+    assert rows[0]["engagement_score"] == pytest.approx(20 / 11, abs=EPS)

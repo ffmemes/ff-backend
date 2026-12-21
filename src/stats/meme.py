@@ -51,6 +51,19 @@ async def calculate_meme_reactions_and_engagement_on_connection(
     )
 
 
+async def calculate_meme_scores(
+    min_user_reactions: int = 10,
+    min_meme_reactions: int = 3,
+) -> None:
+    """lr_smoothed + engagement_score of every meme from the full reaction history."""
+    await _execute_meme_scores(
+        execute,
+        min_user_reactions=min_user_reactions,
+        min_meme_reactions=min_meme_reactions,
+        meme_ids=None,
+    )
+
+
 async def _execute_meme_reactions_and_engagement(
     execute_query: Callable[[Any, dict[str, Any]], Awaitable[Any]],
     *,
@@ -60,31 +73,18 @@ async def _execute_meme_reactions_and_engagement(
     meme_ids: list[int] | None,
     include_user_history: bool,
 ) -> None:
-    """Combined lr_smoothed + engagement_score + basic counts — incremental mode.
+    """Basic counts (nlikes, ndislikes, nmemes_sent, age_days, sec_to_react).
 
-    Only recomputes stats for memes that received reactions in the last
-    `lookback_hours` hours, plus originals that absorbed a duplicate within
-    that window (`meme.duplicate_of` set and `meme.updated_at` recent), so
-    reactions moved by deduplication are folded in without an inline full
-    recompute. Memes with no recent activity keep their existing meme_stats
-    rows unchanged unless explicitly included in `meme_ids`.
-    When `include_user_history` is true, user baselines are built from all
-    reactions by users who touched the target memes. This scans the full
-    history of every affected user and is reserved for the explicit
-    `refresh_original_stats` tool; the scheduled flow never sets it.
+    Recomputes memes that were sent or reacted to in the last `lookback_hours`
+    hours, plus originals that absorbed a duplicate within that window
+    (`meme.duplicate_of` set and `meme.updated_at` recent), or exactly
+    `meme_ids` when given. Other memes keep their rows unchanged.
 
-    lr_smoothed algorithm:
-        1. like_symmetrical: reaction_id=1 → +1, else → -1
-        2. user_like_rate = running avg(like_symmetrical) per user
-        3. like_smoothed = like_symmetrical - user_like_rate
-        4. lr_smoothed = avg(like_smoothed) per meme
-
-    engagement_score algorithm:
-        Like → +1.0, Slow dislike (>3s) → -1.0, Fast dislike (≤3s) → -0.5,
-        Skip (sent, no reaction, user continued) → -0.3
-        Same running-average user-bias correction as lr_smoothed.
-
-    Both metrics are computed from one pass over user_meme_reaction.
+    lr_smoothed and engagement_score need every reaction of every user who
+    rated the meme, which is nearly the whole table, so the hourly heavy flow
+    computes them (`calculate_meme_scores`). `include_user_history` also
+    recomputes them here for `meme_ids` (the explicit `refresh_original_stats`
+    tool).
     """
 
     if meme_ids:
@@ -109,37 +109,10 @@ async def _execute_meme_reactions_and_engagement(
               AND M.updated_at > NOW() - :lookback_hours * INTERVAL '1 hour'
         """
 
-    if include_user_history:
-        affected_users_cte = """
-        AFFECTED_USERS AS (
-            SELECT DISTINCT R.user_id
-            FROM user_meme_reaction R
-            INNER JOIN TARGET_MEME_IDS T
-                ON T.meme_id = R.meme_id
-        ),
-        """
-        base_reactions_from = """
-            FROM user_meme_reaction R
-            INNER JOIN AFFECTED_USERS AU
-                ON AU.user_id = R.user_id
-            INNER JOIN meme
-                ON R.meme_id = meme.id
-        """
-    else:
-        affected_users_cte = ""
-        base_reactions_from = """
-            FROM user_meme_reaction R
-            INNER JOIN TARGET_MEME_IDS T
-                ON T.meme_id = R.meme_id
-            INNER JOIN meme
-                ON R.meme_id = meme.id
-        """
-
     query = f"""
         INSERT INTO meme_stats (
             meme_id, nlikes, ndislikes, nmemes_sent,
-            age_days, sec_to_react, updated_at,
-            lr_smoothed, engagement_score
+            age_days, sec_to_react, updated_at
         )
 
         WITH RECENT_MEME_IDS AS (
@@ -157,8 +130,102 @@ async def _execute_meme_reactions_and_engagement(
             SELECT meme_id FROM RECENT_MEME_IDS
             UNION
             SELECT meme_id FROM FORCED_MEME_IDS
+        )
+
+        SELECT
+            M.id AS meme_id
+            , COUNT(*) FILTER (WHERE E.reaction_id = 1) AS nlikes
+            , COUNT(*) FILTER (WHERE E.reaction_id = 2) AS ndislikes
+            , COUNT(E.*) AS nmemes_sent
+            , MAX(EXTRACT('DAYS' FROM NOW() - M.published_at)) AS age_days
+            , COALESCE(EXTRACT(
+                EPOCH FROM
+                percentile_cont(0.5)
+                    WITHIN GROUP (ORDER BY E.reacted_at - E.sent_at)
+                    FILTER (
+                        WHERE E.reacted_at - E.sent_at
+                        BETWEEN '0.5 second'
+                        AND '1 minute'
+                    )
+            ), 99999) AS sec_to_react
+            , NOW() AS updated_at
+        FROM meme M
+        INNER JOIN TARGET_MEME_IDS T
+            ON T.meme_id = M.id
+        LEFT JOIN user_meme_reaction E ON E.meme_id = M.id
+            AND E.recommended_by IS DISTINCT FROM 'friend_challenge'
+        GROUP BY 1
+        ORDER BY 1
+
+        ON CONFLICT (meme_id) DO
+        UPDATE SET
+            nlikes = EXCLUDED.nlikes,
+            ndislikes = EXCLUDED.ndislikes,
+            nmemes_sent = EXCLUDED.nmemes_sent,
+            age_days = EXCLUDED.age_days,
+            sec_to_react = EXCLUDED.sec_to_react,
+            updated_at = EXCLUDED.updated_at
+    """
+    await execute_query(
+        text(query),
+        {
+            "lookback_hours": lookback_hours,
+            "has_forced_meme_ids": bool(meme_ids),
+            "meme_ids": meme_ids or [0],
+        },
+    )
+    if include_user_history and meme_ids:
+        await _execute_meme_scores(
+            execute_query,
+            min_user_reactions=min_user_reactions,
+            min_meme_reactions=min_meme_reactions,
+            meme_ids=meme_ids,
+        )
+
+
+async def _execute_meme_scores(
+    execute_query: Callable[[Any, dict[str, Any]], Awaitable[Any]],
+    *,
+    min_user_reactions: int,
+    min_meme_reactions: int,
+    meme_ids: list[int] | None,
+) -> None:
+    """lr_smoothed + engagement_score from every reaction of the memes' raters.
+
+    Each user's baseline is a running average over that user's whole history,
+    so a meme's score depends on reactions to other memes too. `meme_ids=None`
+    scores every meme (one pass over user_meme_reaction); otherwise only the
+    given memes, from the full history of the users who reacted to them.
+
+    lr_smoothed algorithm:
+        1. like_symmetrical: reaction_id=1 → +1, else → -1
+        2. user_like_rate = running avg(like_symmetrical) per user
+        3. like_smoothed = like_symmetrical - user_like_rate
+        4. lr_smoothed = avg(like_smoothed) per meme
+
+    engagement_score algorithm:
+        Like → +1.0, Slow dislike (>3s) → -1.0, Fast dislike (≤3s) → -0.5,
+        Skip (sent, no reaction, user continued) → -0.3
+        Same running-average user-bias correction as lr_smoothed.
+
+    Rows whose scores did not change are not written.
+    """
+
+    if meme_ids:
+        affected_users_cte = """
+        AFFECTED_USERS AS (
+            SELECT DISTINCT user_id
+            FROM user_meme_reaction
+            WHERE meme_id = ANY(:meme_ids)
         ),
-        {affected_users_cte}
+        """
+        affected_users_join = "INNER JOIN AFFECTED_USERS AU ON AU.user_id = R.user_id"
+        meme_filter = "WHERE meme_id = ANY(:meme_ids)"
+    else:
+        affected_users_cte = affected_users_join = meme_filter = ""
+
+    query = f"""
+        WITH {affected_users_cte}
 
         BASE_REACTIONS AS (
             SELECT
@@ -170,7 +237,10 @@ async def _execute_meme_reactions_and_engagement(
                 EXTRACT(EPOCH FROM R.reacted_at - R.sent_at) AS sec_to_react,
                 MAX(CASE WHEN R.reaction_id IS NOT NULL THEN R.sent_at END)
                     OVER (PARTITION BY R.user_id) AS user_last_reaction_sent_at
-            {base_reactions_from}
+            FROM user_meme_reaction R
+            {affected_users_join}
+            INNER JOIN meme
+                ON R.meme_id = meme.id
             -- Friend-challenge answers are game picks, not feed impressions.
             WHERE R.recommended_by IS DISTINCT FROM 'friend_challenge'
         ),
@@ -203,7 +273,7 @@ async def _execute_meme_reactions_and_engagement(
 
         SMOOTHED AS (
             SELECT
-                user_id, meme_id,
+                meme_id,
                 -- lr_smoothed per reaction
                 CASE WHEN n_user_lr_reactions >= :min_user_reactions
                     THEN like_sym - lr_avg
@@ -215,87 +285,43 @@ async def _execute_meme_reactions_and_engagement(
                         PARTITION BY user_id ORDER BY sent_at
                     )
                     ELSE NULL
-                END AS es_smoothed_val,
-                n_user_lr_reactions
+                END AS es_smoothed_val
             FROM WITH_USER_AVGS
         ),
 
         MEME_SCORES AS (
             SELECT
                 meme_id,
-                AVG(lr_smoothed_val) AS lr_smoothed,
-                AVG(es_smoothed_val) AS engagement_score,
-                COUNT(lr_smoothed_val) AS n_lr_reactions,
-                COUNT(es_smoothed_val) AS n_es_reactions
+                COALESCE(
+                    CASE WHEN COUNT(lr_smoothed_val) >= :min_meme_reactions
+                        THEN AVG(lr_smoothed_val) END,
+                    0
+                ) AS lr_smoothed,
+                COALESCE(
+                    CASE WHEN COUNT(es_smoothed_val) >= :min_meme_reactions
+                        THEN AVG(es_smoothed_val) END,
+                    0
+                ) AS engagement_score
             FROM SMOOTHED
-            WHERE meme_id IN (SELECT meme_id FROM TARGET_MEME_IDS)
+            {meme_filter}
             GROUP BY meme_id
-        ),
-
-        BASIC_COUNTS AS (
-            SELECT
-                M.id AS meme_id
-                , COUNT(*) FILTER (WHERE E.reaction_id = 1) AS nlikes
-                , COUNT(*) FILTER (WHERE E.reaction_id = 2) AS ndislikes
-                , COUNT(E.*) AS nmemes_sent
-                , MAX(EXTRACT('DAYS' FROM NOW() - M.published_at)) AS age_days
-                , COALESCE(EXTRACT(
-                    EPOCH FROM
-                    percentile_cont(0.5)
-                        WITHIN GROUP (ORDER BY E.reacted_at - E.sent_at)
-                        FILTER (
-                            WHERE E.reacted_at - E.sent_at
-                            BETWEEN '0.5 second'
-                            AND '1 minute'
-                        )
-                ), 99999) AS sec_to_react
-                , NOW() AS updated_at
-            FROM meme M
-            INNER JOIN TARGET_MEME_IDS T
-                ON T.meme_id = M.id
-            LEFT JOIN user_meme_reaction E ON E.meme_id = M.id
-                AND E.recommended_by IS DISTINCT FROM 'friend_challenge'
-            GROUP BY 1
         )
 
-        SELECT
-            BC.meme_id, BC.nlikes, BC.ndislikes, BC.nmemes_sent,
-            BC.age_days, BC.sec_to_react, BC.updated_at,
-            COALESCE(
-                CASE WHEN MS.n_lr_reactions >= :min_meme_reactions
-                    THEN MS.lr_smoothed ELSE NULL END,
-                0
-            ) AS lr_smoothed,
-            COALESCE(
-                CASE WHEN MS.n_es_reactions >= :min_meme_reactions
-                    THEN MS.engagement_score ELSE NULL END,
-                0
-            ) AS engagement_score
-        FROM BASIC_COUNTS BC
-        LEFT JOIN MEME_SCORES MS ON MS.meme_id = BC.meme_id
-        ORDER BY BC.meme_id
-
-        ON CONFLICT (meme_id) DO
-        UPDATE SET
-            nlikes = EXCLUDED.nlikes,
-            ndislikes = EXCLUDED.ndislikes,
-            nmemes_sent = EXCLUDED.nmemes_sent,
-            age_days = EXCLUDED.age_days,
-            sec_to_react = EXCLUDED.sec_to_react,
-            updated_at = EXCLUDED.updated_at,
-            lr_smoothed = EXCLUDED.lr_smoothed,
-            engagement_score = EXCLUDED.engagement_score
+        UPDATE meme_stats S
+        SET
+            lr_smoothed = MS.lr_smoothed,
+            engagement_score = MS.engagement_score
+        FROM MEME_SCORES MS
+        WHERE S.meme_id = MS.meme_id
+            AND (S.lr_smoothed, S.engagement_score)
+                IS DISTINCT FROM (MS.lr_smoothed, MS.engagement_score)
     """
-    forced_meme_ids = meme_ids or [0]
     await execute_query(
         text(query),
         {
             "min_user_reactions": min_user_reactions,
             "min_meme_reactions": min_meme_reactions,
-            "lookback_hours": lookback_hours,
-            "has_forced_meme_ids": bool(meme_ids),
-            "meme_ids": forced_meme_ids,
-            "include_user_history": include_user_history,
+            "meme_ids": meme_ids or [0],
         },
     )
 
