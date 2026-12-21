@@ -4,6 +4,32 @@ What we saw, what we decided, how we will know it worked. Newest first.
 A/B tests live in [`experiments/`](../../experiments/README.md); this file is for
 product changes shipped without a split. Add the result under the entry on its check date.
 
+## 2026-12-21: achievement popups come back
+
+**Trigger.** Found while profiling the tap handler.
+
+**Observed** (production, read-only)
+
+- Since 2026-08-09 (commit c75e11ef) `get_user_info` returned rows without two keys that its Redis
+  cache requires, so every tap skipped the cache and read the counters from Postgres.
+- `user_stats.nmemes_sent` moves in steps, when the stats job runs. The popups for 10, 100 and 1000
+  memes need an exact count, so most were missed: 102, 83 and 57 sent in May to July, 6, 5 and 4 in
+  September to November.
+- The daily reward counts reactions live and kept working: paid on 99% of user-days with 10+
+  reactions in July, 89% to 93% in September to November.
+
+**Decided** (Dan approved the visible change)
+
+1. Restore the two keys. The counter grows by one per tap again, and the popups fire.
+2. Texts and thresholds stay as they are. No catch-up: users already past a threshold get nothing.
+
+**Check on 2027-01-21**
+
+| Metric | Before | Expected |
+|---|---|---|
+| Achievement popups per month | 4 to 6 | at least 50 |
+| Daily rewards / user-days with 10+ reactions | 89% (November) | not below 89% |
+
 ## 2026-12-21: meme scores from each user's full history
 
 **Trigger.** Found while cutting the cost of the stats jobs.
