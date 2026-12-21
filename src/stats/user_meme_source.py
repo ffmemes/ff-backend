@@ -117,6 +117,8 @@ async def calculate_user_meme_source_stats() -> None:
             nlikes = EXCLUDED.nlikes,
             ndislikes = EXCLUDED.ndislikes,
             updated_at = EXCLUDED.updated_at
+        WHERE (user_meme_source_stats.nlikes, user_meme_source_stats.ndislikes)
+            IS DISTINCT FROM (EXCLUDED.nlikes, EXCLUDED.ndislikes)
     """
 
     async def _calculate(conn: AsyncConnection) -> None:
