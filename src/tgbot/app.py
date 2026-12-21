@@ -388,6 +388,10 @@ async def process_event(payload: dict) -> None:
     with telegram_update_scope(update):
         try:
             user_id = _get_update_user_id(update)
+            # Inline share updates only read and log; queuing them behind the feed lock
+            # can outlive the inline query's ~10 s lifetime.
+            if update.inline_query or update.chosen_inline_result:
+                user_id = None
             if user_id is not None:
                 try:
                     # FastAPI runs webhook background tasks concurrently across Gunicorn workers.

@@ -5,6 +5,8 @@
 -- Primary: distinct (sharer, meme) pairs with >= 1 non-self click, meme sent to the
 -- sharer after launch, sharer not in segment 'excluded'. Frozen rule: N = 30 pairs,
 -- ship if inline >= 20 (and invites not lower), kill if <= 14, 15-19 -> extend to N = 60.
+-- Guardrail for broken memes: watch the admin log / Sentry for "is disabled now" in the
+-- first hours (ETL resets broken_content_link, so a status count reads ~0).
 -- Set STARTED_AT to the launch time (INLINE_SHARE_ENABLED=true) before running.
 
 WITH P AS (
@@ -56,22 +58,19 @@ SENT AS (
     WHERE L.created_at >= P.started_at AND L.deep_link ~ '^(sent|pick)_[0-9]+_[0-9]+'
 ),
 
-BROKEN AS (
-    -- guardrail: memes disabled as broken per day, 28 days before launch vs after
+SENT_PAIRS AS (
+    -- denominator: (sharer, meme) pairs delivered per arm since launch
     SELECT
-        ROUND(COUNT(*) FILTER (WHERE M.updated_at < P.started_at) / 28.0, 2) AS broken_per_day_before,
-        ROUND(
-            COUNT(*) FILTER (WHERE M.updated_at >= P.started_at)
-            / GREATEST(EXTRACT(EPOCH FROM NOW() - P.started_at) / 86400.0, 1), 2
-        ) AS broken_per_day_after
-    FROM meme M, P
-    WHERE M.status = 'broken_content_link'
-      AND M.updated_at >= P.started_at - INTERVAL '28 days'
-    GROUP BY P.started_at
+        CASE WHEN (R.user_id + R.meme_id) % 2 = 0 THEN 'inline' ELSE 'url' END AS arm,
+        COUNT(*) AS pairs_sent
+    FROM user_meme_reaction R, P
+    WHERE R.sent_at >= P.started_at
+    GROUP BY 1
 )
 
 SELECT
     A.arm,
+    (SELECT pairs_sent FROM SENT_PAIRS S WHERE S.arm = A.arm) AS pairs_sent,
     COUNT(*) AS pairs_with_nonself_click,
     SUM(A.clicks) AS clicks,
     SUM(A.clickers) AS clickers,
@@ -80,9 +79,7 @@ SELECT
     (SELECT sent_events FROM SENT) AS sent_events_total,
     (SELECT senders FROM SENT) AS senders_total,
     (SELECT pick_events FROM SENT) AS pick_events_total,
-    (SELECT picks_to_groups FROM SENT) AS picks_to_groups_total,
-    (SELECT broken_per_day_before FROM BROKEN) AS broken_per_day_before,
-    (SELECT broken_per_day_after FROM BROKEN) AS broken_per_day_after
+    (SELECT picks_to_groups FROM SENT) AS picks_to_groups_total
 FROM PAIRS A
 GROUP BY A.arm
 ORDER BY A.arm;

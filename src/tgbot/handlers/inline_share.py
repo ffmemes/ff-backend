@@ -74,7 +74,8 @@ async def handle_inline_share_query(update: Update, _: ContextTypes.DEFAULT_TYPE
                 )
             )
 
-    await inline_query.answer(results, cache_time=INLINE_SHARE_CACHE_SECONDS, is_personal=True)
+    cache_time = INLINE_SHARE_CACHE_SECONDS if results else 0  # don't pin a transient miss
+    await inline_query.answer(results, cache_time=cache_time, is_personal=True)
 
     if results:
         # Funnel step before "sent": which kind of chat memes go to (private/group/channel).

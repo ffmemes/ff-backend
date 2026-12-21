@@ -101,6 +101,8 @@ async def next_message(
             else:
                 msg = await send_new_message_with_meme(bot, user_id, meme, prepared.reply_markup)
         except BadRequest as error:
+            if _is_button_error(error):
+                raise  # e.g. inline mode off for an inline share button: not the meme's fault
             await _disable_broken_meme(meme, error)
             attempt += 1
             continue
@@ -168,6 +170,10 @@ async def _replace_previous_message(
 async def _disable_broken_meme(meme: MemeData, error: BadRequest) -> None:
     await update_meme(meme.id, status=MemeStatus.BROKEN_CONTENT_LINK)
     await log(f"meme {meme.id} is disabled now because of: {error.__class__.__name__}: {error}")
+
+
+def _is_button_error(error: BadRequest) -> bool:
+    return "button" in str(error).lower()
 
 
 def _is_missing_message_error(error: BadRequest) -> bool:
