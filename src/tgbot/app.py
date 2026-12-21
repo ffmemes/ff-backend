@@ -6,7 +6,9 @@ from telegram.ext import (
     Application,
     CallbackQueryHandler,
     ChatMemberHandler,
+    ChosenInlineResultHandler,
     CommandHandler,
+    InlineQueryHandler,
     MessageHandler,
     filters,
 )
@@ -29,6 +31,7 @@ from src.tgbot.handlers import (
     alerts,
     broken,
     error,
+    inline_share,
     language,
     popup,
     reaction,
@@ -336,6 +339,10 @@ def add_handlers(application: Application) -> None:
         ChatMemberHandler(handle_chat_member_update, ChatMemberHandler.MY_CHAT_MEMBER)
     )
 
+    # inline_share_v1: share button sends the meme itself (works even with the flag off)
+    application.add_handler(InlineQueryHandler(inline_share.handle_inline_share_query))
+    application.add_handler(ChosenInlineResultHandler(inline_share.handle_inline_share_chosen))
+
     application.add_error_handler(error.send_stacktrace_to_tg_chat, block=False)
 
     # show user info
@@ -381,6 +388,10 @@ async def process_event(payload: dict) -> None:
     with telegram_update_scope(update):
         try:
             user_id = _get_update_user_id(update)
+            # Inline share updates only read and log; queuing them behind the feed lock
+            # can outlive the inline query's ~10 s lifetime.
+            if update.inline_query or update.chosen_inline_result:
+                user_id = None
             if user_id is not None:
                 try:
                     # FastAPI runs webhook background tasks concurrently across Gunicorn workers.

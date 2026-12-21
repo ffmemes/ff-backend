@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram.error import NetworkError
+from telegram.error import BadRequest, NetworkError
 
 from src.storage.constants import MemeType
 from src.storage.schemas import MemeData
@@ -63,6 +63,34 @@ async def test_next_message_does_not_try_another_meme_after_ambiguous_send_error
     assert send_new.await_count == 1
     create_reaction.assert_not_awaited()
     check_queue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_next_message_does_not_disable_meme_when_telegram_rejects_a_button(monkeypatch):
+    # inline_share_v1: an inline button rejected (inline mode off) must not burn the meme.
+    send_new = AsyncMock(side_effect=BadRequest("Button_type_invalid"))
+    disable = AsyncMock()
+    monkeypatch.setattr(
+        next_message,
+        "get_user_info",
+        AsyncMock(return_value={"interface_lang": "en", "nmemes_sent": 1}),
+    )
+    monkeypatch.setattr(next_message, "get_popup_to_send", AsyncMock(return_value=None))
+    monkeypatch.setattr(next_message, "get_next_meme_for_user", AsyncMock(return_value=_meme()))
+    monkeypatch.setattr(
+        next_message, "prepare_meme_delivery", AsyncMock(return_value=_prepared_delivery())
+    )
+    monkeypatch.setattr(next_message, "send_new_message_with_meme", send_new)
+    monkeypatch.setattr(next_message, "_disable_broken_meme", disable)
+
+    with pytest.raises(BadRequest):
+        await next_message.next_message(
+            bot=object(),
+            user_id=12001,
+            prev_update=SimpleNamespace(callback_query=None),
+        )
+
+    disable.assert_not_awaited()
 
 
 @pytest.mark.asyncio
