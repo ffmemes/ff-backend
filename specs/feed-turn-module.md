@@ -79,7 +79,7 @@ Keep these public functions import-compatible at first:
 
 ## Adapter Seams
 
-- `ReactionLedgerPort`: wraps `create_user_meme_reaction`, `update_user_meme_reaction`, and `user_meme_reaction_exists`.
+- `ReactionLedgerPort`: wraps `create_user_meme_reaction` and `update_user_meme_reaction`.
 - `QueuePort`: wraps Redis LIST operations, queue length, queued IDs, and per-user refill lock.
 - `CandidateRetrieverPort`: wraps `CandidatesRetriever`.
 - `BlenderPort`: wraps `blend()` exactly, including `fixed_pos` and `random_seed`.

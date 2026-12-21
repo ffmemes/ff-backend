@@ -2,7 +2,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import exists, select, text
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from src.database import (
@@ -147,17 +147,3 @@ async def get_user_reactions_for_meme_ids(
         .where(user_meme_reaction.c.meme_id.in_(meme_ids))
     )
     return await fetch_all(select_statement)
-
-
-async def user_meme_reaction_exists(
-    user_id: int,
-    meme_id: int,
-) -> bool:
-    exists_statement = (
-        exists(user_meme_reaction)
-        .where(user_meme_reaction.c.user_id == user_id)
-        .where(user_meme_reaction.c.meme_id == meme_id)
-        .select()
-    )
-    res = await execute(exists_statement)
-    return res.scalar()

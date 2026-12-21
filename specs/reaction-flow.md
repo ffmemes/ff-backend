@@ -20,8 +20,7 @@ The most important code path in the system. A bug here breaks the core UX.
 3. next_message() [src/tgbot/senders/next_message.py]
    ├─> get_user_info()                 — from Redis cache or DB
    ├─> get_next_meme_for_user()        — pop from Redis queue (up to 10 attempts)
-   │     ├─> meme_queue.get_next_meme_for_user()  — Redis spop
-   │     ├─> user_meme_reaction_exists()           — DB: check already seen
+   │     ├─> meme_queue.get_next_meme_for_user()  — Redis pop + DB check already seen
    │     └─> if queue empty: generate_recommendations(limit=7)
    ├─> create_user_meme_reaction()     — DB: INSERT with sent_at (pre-reactive)
    ├─> send meme (edit_last_message or send_new_message)
