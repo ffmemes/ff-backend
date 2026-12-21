@@ -12,19 +12,6 @@ down_revision = "c4f1a8e2d7b3"
 branch_labels = None
 depends_on = None
 
-RECONCILE_SQL = """
-UPDATE meme_stats MS
-SET language_code = M.language_code,
-    meme_source_id = M.meme_source_id,
-    status = M.status,
-    ocr_words = meme_ocr_word_count(M.ocr_result)
-FROM meme M
-WHERE M.id = MS.meme_id
-    AND (MS.language_code, MS.meme_source_id, MS.status, MS.ocr_words)
-        IS DISTINCT FROM
-        (M.language_code, M.meme_source_id, M.status, meme_ocr_word_count(M.ocr_result))
-"""
-
 
 def upgrade() -> None:
     op.execute("""
@@ -47,23 +34,51 @@ def upgrade() -> None:
         ) t
     $$;
 
+    -- The only place that lists the copied columns. NULL means every row. Two
+    -- UPDATEs on purpose: one "meme_ids IS NULL OR ... = ANY(meme_ids)" statement
+    -- would plan a scan of all of meme_stats on every trigger call.
+    -- force_generic_plan: the custom plan is re-planned on every call (the generic one
+    -- is costed for 10 ids, so plpgsql never adopts it); the generic one is an index scan.
+    CREATE OR REPLACE FUNCTION refresh_meme_stats_ranking_columns(meme_ids integer[])
+    RETURNS void LANGUAGE plpgsql SET plan_cache_mode = force_generic_plan AS $$
+    BEGIN
+        IF meme_ids IS NULL THEN
+            UPDATE meme_stats MS
+            SET language_code = M.language_code,
+                meme_source_id = M.meme_source_id,
+                status = M.status,
+                ocr_words = meme_ocr_word_count(M.ocr_result)
+            FROM meme M
+            WHERE M.id = MS.meme_id
+                AND (MS.language_code, MS.meme_source_id, MS.status, MS.ocr_words)
+                    IS DISTINCT FROM
+                    (M.language_code, M.meme_source_id, M.status,
+                     meme_ocr_word_count(M.ocr_result));
+        ELSE
+            UPDATE meme_stats MS
+            SET language_code = M.language_code,
+                meme_source_id = M.meme_source_id,
+                status = M.status,
+                ocr_words = meme_ocr_word_count(M.ocr_result)
+            FROM meme M
+            WHERE M.id = MS.meme_id
+                AND MS.meme_id = ANY(meme_ids)
+                AND (MS.language_code, MS.meme_source_id, MS.status, MS.ocr_words)
+                    IS DISTINCT FROM
+                    (M.language_code, M.meme_source_id, M.status,
+                     meme_ocr_word_count(M.ocr_result));
+        END IF;
+    END
+    $$;
+
     CREATE OR REPLACE FUNCTION sync_meme_stats_ranking_columns() RETURNS trigger
     LANGUAGE plpgsql AS $$
-    DECLARE
-        target_meme_id integer;
     BEGIN
         IF TG_TABLE_NAME = 'meme' THEN
-            target_meme_id := NEW.id;
+            PERFORM refresh_meme_stats_ranking_columns(ARRAY[NEW.id]);
         ELSE
-            target_meme_id := NEW.meme_id;
+            PERFORM refresh_meme_stats_ranking_columns(ARRAY[NEW.meme_id]);
         END IF;
-        UPDATE meme_stats MS
-        SET language_code = M.language_code,
-            meme_source_id = M.meme_source_id,
-            status = M.status,
-            ocr_words = meme_ocr_word_count(M.ocr_result)
-        FROM meme M
-        WHERE M.id = target_meme_id AND MS.meme_id = target_meme_id;
         RETURN NULL;
     END
     $$;
@@ -89,7 +104,7 @@ def upgrade() -> None:
         # A re-checked row keeps the meme values the first pass read at its start,
         # undoing trigger updates made meanwhile; the second pass repairs those.
         for _ in range(2):
-            op.execute(RECONCILE_SQL)
+            op.execute("SELECT refresh_meme_stats_ranking_columns(NULL)")
         op.execute("DROP INDEX CONCURRENTLY IF EXISTS ix_meme_stats_ok_language_code")
         op.execute(
             "CREATE INDEX CONCURRENTLY ix_meme_stats_ok_language_code "
@@ -103,6 +118,7 @@ def downgrade() -> None:
     DROP TRIGGER IF EXISTS meme_stats_ranking_columns_on_meme_update ON meme;
     DROP TRIGGER IF EXISTS meme_stats_ranking_columns_on_insert ON meme_stats;
     DROP FUNCTION IF EXISTS sync_meme_stats_ranking_columns();
+    DROP FUNCTION IF EXISTS refresh_meme_stats_ranking_columns(integer[]);
     DROP FUNCTION IF EXISTS meme_ocr_word_count(jsonb);
     DROP INDEX IF EXISTS ix_meme_stats_ok_language_code;
     ALTER TABLE meme_stats
