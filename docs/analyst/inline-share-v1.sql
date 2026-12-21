@@ -46,10 +46,14 @@ PAIRS AS (
 ),
 
 SENT AS (
-    -- chosen_inline_result: the sharer actually sent the meme (inline arm only, diagnostic)
-    SELECT COUNT(*) AS sent_events, COUNT(DISTINCT L.user_id) AS senders
+    -- inline arm funnel (diagnostic): pick_ = chat chosen (with chat type), sent_ = meme sent
+    SELECT
+        COUNT(*) FILTER (WHERE L.deep_link LIKE 'sent\_%') AS sent_events,
+        COUNT(DISTINCT L.user_id) FILTER (WHERE L.deep_link LIKE 'sent\_%') AS senders,
+        COUNT(*) FILTER (WHERE L.deep_link LIKE 'pick\_%') AS pick_events,
+        COUNT(*) FILTER (WHERE L.deep_link ~ '^pick_.*_(group|supergroup)$') AS picks_to_groups
     FROM user_deep_link_log L, P
-    WHERE L.created_at >= P.started_at AND L.deep_link ~ '^sent_[0-9]+_[0-9]+$'
+    WHERE L.created_at >= P.started_at AND L.deep_link ~ '^(sent|pick)_[0-9]+_[0-9]+'
 ),
 
 BROKEN AS (
@@ -75,6 +79,8 @@ SELECT
     COUNT(*) FILTER (WHERE A.any_inline_prefix <> (A.arm = 'inline')) AS prefix_arm_mismatch,
     (SELECT sent_events FROM SENT) AS sent_events_total,
     (SELECT senders FROM SENT) AS senders_total,
+    (SELECT pick_events FROM SENT) AS pick_events_total,
+    (SELECT picks_to_groups FROM SENT) AS picks_to_groups_total,
     (SELECT broken_per_day_before FROM BROKEN) AS broken_per_day_before,
     (SELECT broken_per_day_after FROM BROKEN) AS broken_per_day_after
 FROM PAIRS A

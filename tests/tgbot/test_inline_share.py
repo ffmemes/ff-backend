@@ -19,6 +19,7 @@ MEME_ID = 20001
 def _inline_update(query: str):
     inline_query = SimpleNamespace(
         query=query,
+        chat_type="private",
         from_user=SimpleNamespace(id=SHARER_ID),
         answer=AsyncMock(),
     )
@@ -60,10 +61,12 @@ async def test_inline_query_answers_one_personal_result():
         patch.object(
             inline_share, "get_shareable_meme_by_id", AsyncMock(return_value=_meme("image"))
         ) as get_meme,
+        patch.object(inline_share, "log_user_deep_link", AsyncMock()) as log_link,
     ):
         await inline_share.handle_inline_share_query(update, None)
 
     get_meme.assert_awaited_once_with(MEME_ID)
+    log_link.assert_awaited_once_with(SHARER_ID, f"pick_{SHARER_ID}_{MEME_ID}_private")
     [results] = inline_query.answer.await_args.args
     assert len(results) == 1
     assert results[0].reply_markup.inline_keyboard[0][0].text == "More memes 🍔"

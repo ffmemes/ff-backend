@@ -22,6 +22,7 @@ from src.storage.constants import MemeType
 from src.tgbot.exceptions import UserNotFound
 from src.tgbot.service import get_shareable_meme_by_id, log_user_deep_link
 from src.tgbot.sharing import (
+    MEME_INLINE_SHARE_PICK_PREFIX,
     MEME_INLINE_SHARE_SENT_PREFIX,
     get_inline_share_link,
     parse_inline_share_query,
@@ -74,6 +75,14 @@ async def handle_inline_share_query(update: Update, _: ContextTypes.DEFAULT_TYPE
             )
 
     await inline_query.answer(results, cache_time=INLINE_SHARE_CACHE_SECONDS, is_personal=True)
+
+    if results:
+        # Funnel step before "sent": which kind of chat memes go to (private/group/channel).
+        sharer_id = inline_query.from_user.id
+        await log_user_deep_link(
+            sharer_id,
+            f"{MEME_INLINE_SHARE_PICK_PREFIX}_{sharer_id}_{meme_id}_{inline_query.chat_type}",
+        )
 
 
 async def handle_inline_share_chosen(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:

@@ -14,6 +14,8 @@ MEME_SHARE_DEEP_LINK_PREFIX = "m"
 MEME_INLINE_SHARE_DEEP_LINK_PREFIX = "s"
 # chosen_inline_result is logged to user_deep_link_log as sent_{sharer}_{meme}.
 MEME_INLINE_SHARE_SENT_PREFIX = "sent"
+# inline query from the share button = the sharer picked a chat: pick_{sharer}_{meme}_{chat_type}.
+MEME_INLINE_SHARE_PICK_PREFIX = "pick"
 
 _SHARE_DEEP_LINK_RE = re.compile(r"^(?:m|s)_(?P<sharer_user_id>\d+)_(?P<meme_id>\d+)$")
 _INLINE_SHARE_QUERY_RE = re.compile(r"^m(?P<meme_id>\d+)$")

@@ -52,7 +52,8 @@ a caption link instead of a button.
   keep `m_`, so the click prefix confirms the arm. The inline handler answers
   only exact `m<id>` queries from registered users, even with the flag off.
 - `chosen_inline_result` is logged as `sent_{sharer}_{meme}` in
-  user_deep_link_log. This is the first direct share count. It exists only in
+  user_deep_link_log, and the inline query itself (the chat picked) as
+  `pick_{sharer}_{meme}_{chat_type}`. This is the first direct share count. It exists only in
   the inline arm, so it is a diagnostic, not the primary metric.
 - Only memes delivered after launch count; older messages keep the old button.
 - Orthogonal to push_cap_v1.
@@ -86,7 +87,9 @@ the baseline over the 28 days before launch.
    video and an animation, sends the result to a test chat, and checks the media,
    "via" and the button; account B starts the bot with `s_{A}_{id}`. Show the
    owner the real message before step 4.
-4. Then set `INLINE_SHARE_ENABLED=true`, `status: running`, `started:`, and set
+4. Then set `INLINE_SHARE_ENABLED=true` on both `app` and `app_prefect` (Prefect
+   sends memes too; one side off dilutes the inline arm), restart both, set
+   `status: running`, `started:`, and set
    `started_at` in the readout SQL. Enabling it before step 2 is unsafe:
    Telegram rejects the button with BadRequest and the meme is marked
    BROKEN_CONTENT_LINK.
