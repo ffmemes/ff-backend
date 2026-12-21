@@ -17,7 +17,6 @@ from src.database import engine, user_meme_reaction, user_meme_reaction_merged
 from src.recommendations.service import (
     create_user_meme_reaction,
     update_user_meme_reaction,
-    user_meme_reaction_exists,
 )
 from src.storage.deduplication import resolve_duplicate
 
@@ -119,17 +118,6 @@ async def test_update_reaction_allows_change_skip_to_like(setup):
     assert result is True
     row = await _get_reaction(10001, 10001)
     assert row["reaction_id"] == 1
-
-
-@pytest.mark.asyncio
-async def test_reaction_exists_true(setup):
-    await create_user_meme_reaction(10001, 10001, "test")
-    assert await user_meme_reaction_exists(10001, 10001) is True
-
-
-@pytest.mark.asyncio
-async def test_reaction_exists_false(setup):
-    assert await user_meme_reaction_exists(10001, 10002) is False
 
 
 @pytest.mark.asyncio

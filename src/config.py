@@ -10,7 +10,9 @@ class Config(BaseSettings):
     DATABASE_URL: PostgresDsn
     DATABASE_POOL_SIZE: int = 20
     DATABASE_POOL_TTL: int = 60 * 20  # 20 minutes
-    DATABASE_POOL_PRE_PING: bool = True
+    # Off: the DB helpers already retry stale connections; a ping per checkout
+    # cost 3 extra round trips on every query.
+    DATABASE_POOL_PRE_PING: bool = False
     DATABASE_POOL_TIMEOUT: int = 15  # seconds; wait up to 15s for a free connection before failing
     DATABASE_POOL_MAX_OVERFLOW: int = 20
 

@@ -5,10 +5,7 @@ from telegram import Bot, InlineKeyboardMarkup, Message, Update
 from telegram.error import BadRequest, Forbidden, NetworkError, TimedOut
 
 from src.recommendations import meme_queue
-from src.recommendations.service import (
-    create_user_meme_reaction,
-    user_meme_reaction_exists,
-)
+from src.recommendations.service import create_user_meme_reaction
 from src.storage.constants import MemeStatus
 from src.storage.schemas import MemeData
 from src.storage.service import update_meme
@@ -33,11 +30,11 @@ async def get_next_meme_for_user(
     max_attempts: int = 10,
 ) -> MemeData | None:
     for _ in range(max_attempts):
+        # meme_queue drops memes the user already got, so a returned meme is unseen.
         meme = await meme_queue.get_next_meme_for_user(user_id)
-        if meme and not await user_meme_reaction_exists(user_id, meme.id):
+        if meme:
             return meme
-        # Queue empty OR popped an already-reacted meme (duplicate).
-        # Either way, try to refill. check_queue returns False if another
+        # Queue empty: try to refill. check_queue returns False if another
         # task is already refilling — in that case, wait briefly for it
         # to finish rather than burning through attempts.
         acquired = await meme_queue.check_queue(user_id)

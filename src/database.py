@@ -62,6 +62,9 @@ else:
     )
 
 engine = create_async_engine(DATABASE_URL, **_engine_kwargs)
+# fetch_one / fetch_all / execute run one statement, which is atomic on its own:
+# autocommit skips the BEGIN and COMMIT round trips around it.
+_autocommit_engine = engine.execution_options(isolation_level="AUTOCOMMIT")
 
 
 @event.listens_for(engine.sync_engine, "handle_error")
@@ -812,7 +815,7 @@ async def fetch_one(
 ) -> dict[str, Any] | None:
     for attempt in range(_TRANSIENT_MAX_RETRIES + 1):
         try:
-            async with engine.begin() as conn:
+            async with _autocommit_engine.connect() as conn:
                 cursor: CursorResult = await conn.execute(select_query, params or {})
                 row = cursor.first()
                 return row._asdict() if row is not None else None
@@ -830,7 +833,7 @@ async def fetch_all(
 ) -> list[dict[str, Any]]:
     for attempt in range(_TRANSIENT_MAX_RETRIES + 1):
         try:
-            async with engine.begin() as conn:
+            async with _autocommit_engine.connect() as conn:
                 cursor: CursorResult = await conn.execute(select_query, params or {})
                 return [r._asdict() for r in cursor.all()]
         except Exception as exc:
@@ -862,7 +865,7 @@ async def execute(
 
     for attempt in range(_max_attempts):
         try:
-            async with engine.begin() as conn:
+            async with _autocommit_engine.connect() as conn:
                 return await conn.execute(select_query, params or {})
         except Exception as exc:
             if _is_transient_connection_error(exc) and _transient_attempts < _TRANSIENT_MAX_RETRIES:
