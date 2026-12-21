@@ -36,18 +36,64 @@ COLD_START_ADAPT_RECOMMENDED_BY = "cold_start_adapt"
 COLD_START_EXPLORE_GUARDED_RECOMMENDED_BY = "cold_start_explore_guarded"
 COLD_START_ADAPT_GUARDED_RECOMMENDED_BY = "cold_start_adapt_guarded"
 
-_OCR_TEXT_SQL = "trim(coalesce(M.ocr_result->>'text', M.ocr_result->'raw_result'->>'ocr_text', ''))"
-TEXT_LIGHT_OCR_FILTER_SQL = f"""
-            AND (
-                CASE
-                    WHEN {_OCR_TEXT_SQL} = '' THEN 0
-                    ELSE cardinality(regexp_split_to_array({_OCR_TEXT_SQL}, '[[:space:]]+'))
-                END
-            ) <= :text_light_max_ocr_words
-"""
-COLD_START_GUARDRAIL_SOURCE_FILTER_SQL = """
-            AND NOT (S.url = ANY(:cold_start_guardrail_source_urls))
-"""
+TEXT_LIGHT_OCR_FILTER_SQL = "AND MS.ocr_words <= :text_light_max_ocr_words"
+SOURCE_JOIN_SQL = "INNER JOIN meme_source S ON S.id = MS.meme_source_id"
+COLD_START_GUARDRAIL_SOURCE_FILTER_SQL = "AND NOT (S.url = ANY(:cold_start_guardrail_source_urls))"
+
+
+def _unseen_memes_query(
+    *,
+    where: str,
+    order_by: str,
+    exclude_meme_ids: list[int],
+    joins: str = "",
+    ctes: str = "",
+) -> str:
+    """`where`, `order_by` and `joins` may use MS (meme_stats) and UMSS (user_meme_source_stats)."""
+    return f"""
+        WITH {ctes}
+        RANKED AS (
+            SELECT *
+            FROM unnest(ARRAY(
+                SELECT MS.meme_id
+                FROM meme_stats MS
+                INNER JOIN user_language L
+                    ON L.language_code = MS.language_code
+                    AND L.user_id = :user_id
+
+                LEFT JOIN user_meme_source_stats UMSS
+                    ON UMSS.meme_source_id = MS.meme_source_id
+                    AND UMSS.user_id = :user_id
+                {joins}
+
+                WHERE MS.status = 'ok'
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM user_meme_reaction R
+                        WHERE R.user_id = :user_id
+                            AND R.meme_id = MS.meme_id
+                    )
+                    {where}
+                    {exclude_meme_ids_sql_filter(exclude_meme_ids, "MS.meme_id")}
+                ORDER BY {order_by}, MS.meme_id
+                LIMIT :limit
+            )) WITH ORDINALITY AS RANKED(meme_id, ranking)
+        )
+
+        SELECT
+            M.id
+            , M.type, M.telegram_file_id, M.caption
+            , :recommended_by AS recommended_by
+            , MS.nlikes
+
+        FROM RANKED
+        INNER JOIN meme M
+            ON M.id = RANKED.meme_id
+            AND M.status = 'ok'
+        INNER JOIN meme_stats MS
+            ON MS.meme_id = RANKED.meme_id
+        ORDER BY RANKED.ranking
+    """
 
 
 def _build_params(
@@ -100,46 +146,18 @@ async def best_uploaded_memes(
     limit: int = 10,
     exclude_meme_ids: list[int] = [],
 ):
-    query = f"""
-        SELECT
-            M.id
-            , M.type, M.telegram_file_id, M.caption
-            , 'best_uploaded_memes' AS recommended_by
-            , COALESCE(MS.nlikes, 0) AS nlikes
-
-        FROM meme M
-        INNER JOIN meme_stats MS
-            ON MS.meme_id = M.id
-
-        INNER JOIN meme_source S
-            ON S.id = M.meme_source_id
-
-        INNER JOIN user_language L
-            ON L.language_code = M.language_code
-            AND L.user_id = :user_id
-
-        LEFT JOIN user_meme_reaction R
-            ON R.meme_id = M.id
-            AND R.user_id = :user_id
-
-        LEFT JOIN user_meme_source_stats UMSS
-            ON UMSS.meme_source_id = M.meme_source_id
-            AND UMSS.user_id = :user_id
-
-        WHERE 1=1
-            AND M.status = 'ok'
-            AND R.meme_id IS NULL
-            AND S.type = 'user upload'
-            {exclude_meme_ids_sql_filter(exclude_meme_ids)}
-
-        ORDER BY -1
+    query = _unseen_memes_query(
+        joins=SOURCE_JOIN_SQL,
+        where="AND S.type = 'user upload'",
+        order_by=f"""-1
             * COALESCE((UMSS.nlikes + 1.) / (UMSS.nlikes + UMSS.ndislikes + 1.), 0.5)
             * {disliked_source_demote_sql()}
             * (MS.nlikes + 1.) / (MS.nlikes + MS.ndislikes + 1.)
-        NULLS LAST
-        LIMIT :limit
-    """
-    return await fetch_all(text(query), _build_params(user_id, limit, exclude_meme_ids))
+            NULLS LAST""",
+        exclude_meme_ids=exclude_meme_ids,
+    )
+    params = _build_params(user_id, limit, exclude_meme_ids, recommended_by="best_uploaded_memes")
+    return await fetch_all(text(query), params)
 
 
 async def like_spread_and_recent_memes(
@@ -147,42 +165,19 @@ async def like_spread_and_recent_memes(
     limit: int = 10,
     exclude_meme_ids: list[int] = [],
 ):
-    query = f"""
-        SELECT
-            M.id
-            , M.type, M.telegram_file_id, M.caption
-            , 'like_spread_and_recent' AS recommended_by
-            , COALESCE(MS.nlikes, 0) AS nlikes
-
-        FROM meme M
-        INNER JOIN meme_stats MS
-            ON MS.meme_id = M.id
-
-        INNER JOIN user_language L
-            ON L.user_id = :user_id
-            AND L.language_code = M.language_code
-
-        LEFT JOIN user_meme_reaction R
-                ON R.meme_id = M.id
-                AND R.user_id = :user_id
-
-        LEFT JOIN user_meme_source_stats UMSS
-            ON UMSS.meme_source_id = M.meme_source_id
-            AND UMSS.user_id = :user_id
-
-        WHERE 1=1
-            AND M.status = 'ok'
-            AND R.meme_id IS NULL
-
-            AND MS.nlikes > MS.ndislikes
-            AND MS.raw_impr_rank = 0
-            {exclude_meme_ids_sql_filter(exclude_meme_ids)}
-        ORDER BY -1
+    query = _unseen_memes_query(
+        where="""
+                AND MS.nlikes > MS.ndislikes
+                AND MS.raw_impr_rank = 0""",
+        order_by=f"""-1
             * (MS.nlikes - MS.ndislikes) / (MS.nmemes_sent + 1.)
-            * {disliked_source_demote_sql()}
-        LIMIT :limit
-    """
-    return await fetch_all(text(query), _build_params(user_id, limit, exclude_meme_ids))
+            * {disliked_source_demote_sql()}""",
+        exclude_meme_ids=exclude_meme_ids,
+    )
+    params = _build_params(
+        user_id, limit, exclude_meme_ids, recommended_by="like_spread_and_recent"
+    )
+    return await fetch_all(text(query), params)
 
 
 async def _get_lr_smoothed_candidates(
@@ -206,43 +201,17 @@ async def _get_lr_smoothed_candidates(
     min_sends_filter = "AND MS.nmemes_sent >= :min_sends" if min_sends > 0 else ""
     text_light_filter = TEXT_LIGHT_OCR_FILTER_SQL if text_light else ""
 
-    query = f"""
-        SELECT
-            M.id
-            , M.type, M.telegram_file_id, M.caption
-            , :recommended_by AS recommended_by
-            , COALESCE(MS.nlikes, 0) AS nlikes
-
-        FROM meme M
-        INNER JOIN meme_stats MS
-            ON MS.meme_id = M.id
-
-        INNER JOIN user_language L
-            ON L.language_code = M.language_code
-            AND L.user_id = :user_id
-
-        LEFT JOIN user_meme_reaction R
-            ON R.meme_id = M.id
-            AND R.user_id = :user_id
-
-        LEFT JOIN user_meme_source_stats UMSS
-            ON UMSS.meme_source_id = M.meme_source_id
-            AND UMSS.user_id = :user_id
-
-        WHERE 1=1
-            AND M.status = 'ok'
-            AND R.meme_id IS NULL
-            AND MS.nlikes > 1
-            {min_sends_filter}
-            {text_light_filter}
-            {exclude_meme_ids_sql_filter(exclude_meme_ids)}
-
-        ORDER BY -1
+    query = _unseen_memes_query(
+        where=f"""
+                AND MS.nlikes > 1
+                {min_sends_filter}
+                {text_light_filter}""",
+        order_by=f"""-1
             * COALESCE((UMSS.nlikes + 1.) / (UMSS.nlikes + UMSS.ndislikes + 1.), 0.5)
             * {disliked_source_demote_sql()}
-            * MS.lr_smoothed
-        LIMIT :limit
-    """
+            * MS.lr_smoothed""",
+        exclude_meme_ids=exclude_meme_ids,
+    )
     params = _build_params(user_id, limit, exclude_meme_ids, recommended_by=recommended_by)
     if min_sends > 0:
         params["min_sends"] = int(min_sends)
@@ -295,42 +264,16 @@ async def get_es_ranked(
     and skip detection (-0.3).
     """
 
-    query = f"""
-        SELECT
-            M.id
-            , M.type, M.telegram_file_id, M.caption
-            , 'es_ranked' AS recommended_by
-            , COALESCE(MS.nlikes, 0) AS nlikes
-
-        FROM meme M
-        INNER JOIN meme_stats MS
-            ON MS.meme_id = M.id
-
-        INNER JOIN user_language L
-            ON L.language_code = M.language_code
-            AND L.user_id = :user_id
-
-        LEFT JOIN user_meme_reaction R
-            ON R.meme_id = M.id
-            AND R.user_id = :user_id
-
-        LEFT JOIN user_meme_source_stats UMSS
-            ON UMSS.meme_source_id = M.meme_source_id
-            AND UMSS.user_id = :user_id
-
-        WHERE 1=1
-            AND M.status = 'ok'
-            AND R.meme_id IS NULL
-            AND MS.engagement_score > 0
-            {exclude_meme_ids_sql_filter(exclude_meme_ids)}
-
-        ORDER BY -1
+    query = _unseen_memes_query(
+        where="AND MS.engagement_score > 0",
+        order_by=f"""-1
             * COALESCE((UMSS.nlikes + 1.) / (UMSS.nlikes + UMSS.ndislikes + 1.), 0.5)
             * {disliked_source_demote_sql()}
-            * MS.engagement_score
-        LIMIT :limit
-    """
-    return await fetch_all(text(query), _build_params(user_id, limit, exclude_meme_ids))
+            * MS.engagement_score""",
+        exclude_meme_ids=exclude_meme_ids,
+    )
+    params = _build_params(user_id, limit, exclude_meme_ids, recommended_by="es_ranked")
+    return await fetch_all(text(query), params)
 
 
 async def goat(
@@ -502,41 +445,20 @@ async def cold_start_explore(
     Used for memes 1-5 (first impression).
     """
 
-    query = f"""
-        SELECT
-            M.id
-            , M.type, M.telegram_file_id, M.caption
-            , :recommended_by AS recommended_by
-            , COALESCE(MS.nlikes, 0) AS nlikes
-
-        FROM meme M
-        INNER JOIN meme_stats MS
-            ON MS.meme_id = M.id
-        INNER JOIN meme_source S
-            ON S.id = M.meme_source_id
-        INNER JOIN user_language L
-            ON L.language_code = M.language_code
-            AND L.user_id = :user_id
-        LEFT JOIN user_meme_reaction R
-            ON R.meme_id = M.id
-            AND R.user_id = :user_id
-
-        WHERE 1=1
-            AND M.status = 'ok'
-            AND R.meme_id IS NULL
-            AND (MS.nlikes + MS.ndislikes) >= :cold_start_explore_min_reactions
-            AND MS.lr_smoothed >= :cold_start_explore_min_lr_smoothed
-            AND (MS.nlikes::float / NULLIF(MS.nlikes + MS.ndislikes, 0))
-                >= :cold_start_explore_min_raw_like_rate
-            {TEXT_LIGHT_OCR_FILTER_SQL}
-            {_cold_start_guardrail_source_filter(candidate_guardrails_enabled)}
-            {exclude_meme_ids_sql_filter(exclude_meme_ids)}
-
-        ORDER BY MS.lr_smoothed DESC NULLS LAST,
+    query = _unseen_memes_query(
+        joins=SOURCE_JOIN_SQL,
+        where=f"""
+                AND (MS.nlikes + MS.ndislikes) >= :cold_start_explore_min_reactions
+                AND MS.lr_smoothed >= :cold_start_explore_min_lr_smoothed
+                AND (MS.nlikes::float / NULLIF(MS.nlikes + MS.ndislikes, 0))
+                    >= :cold_start_explore_min_raw_like_rate
+                {TEXT_LIGHT_OCR_FILTER_SQL}
+                {_cold_start_guardrail_source_filter(candidate_guardrails_enabled)}""",
+        order_by="""MS.lr_smoothed DESC NULLS LAST,
                  (MS.nlikes::float / NULLIF(MS.nlikes + MS.ndislikes, 0)) DESC,
-                 (MS.nlikes + MS.ndislikes) DESC
-        LIMIT :limit
-    """
+                 (MS.nlikes + MS.ndislikes) DESC""",
+        exclude_meme_ids=exclude_meme_ids,
+    )
     params = _cold_start_params(
         user_id,
         limit,
@@ -571,8 +493,8 @@ async def cold_start_adapt(
     Used for memes 6-15 (early personalization).
     """
 
-    query = f"""
-        WITH recent_reactions AS (
+    query = _unseen_memes_query(
+        ctes="""recent_reactions AS (
             SELECT
                 M.meme_source_id,
                 SUM(CASE WHEN UMR.reaction_id = 1 THEN 1.0 ELSE -0.5 END) AS raw_weight
@@ -585,44 +507,20 @@ async def cold_start_adapt(
             ) UMR
             INNER JOIN meme M ON M.id = UMR.meme_id
             GROUP BY M.meme_source_id
-        )
-        SELECT
-            M.id
-            , M.type, M.telegram_file_id, M.caption
-            , :recommended_by AS recommended_by
-            , COALESCE(MS.nlikes, 0) AS nlikes
-
-        FROM meme M
-        INNER JOIN meme_stats MS
-            ON MS.meme_id = M.id
-        INNER JOIN meme_source S
-            ON S.id = M.meme_source_id
-
-        INNER JOIN user_language L
-            ON L.language_code = M.language_code
-            AND L.user_id = :user_id
-
-        LEFT JOIN user_meme_reaction R
-            ON R.meme_id = M.id
-            AND R.user_id = :user_id
-
-        LEFT JOIN recent_reactions RR
-            ON RR.meme_source_id = M.meme_source_id
-
-        WHERE 1=1
-            AND M.status = 'ok'
-            AND R.meme_id IS NULL
-            AND MS.nlikes > 1
-            AND MS.nmemes_sent >= 10
-            {TEXT_LIGHT_OCR_FILTER_SQL}
-            {_cold_start_guardrail_source_filter(candidate_guardrails_enabled)}
-            {exclude_meme_ids_sql_filter(exclude_meme_ids)}
-
-        ORDER BY -1
+        ),""",
+        joins=f"""{SOURCE_JOIN_SQL}
+            LEFT JOIN recent_reactions RR
+                ON RR.meme_source_id = MS.meme_source_id""",
+        where=f"""
+                AND MS.nlikes > 1
+                AND MS.nmemes_sent >= 10
+                {TEXT_LIGHT_OCR_FILTER_SQL}
+                {_cold_start_guardrail_source_filter(candidate_guardrails_enabled)}""",
+        order_by="""-1
             * GREATEST(COALESCE(RR.raw_weight, 0) + 0.5, 0.1)
-            * MS.lr_smoothed
-        LIMIT :limit
-    """
+            * MS.lr_smoothed""",
+        exclude_meme_ids=exclude_meme_ids,
+    )
     return await fetch_all(
         text(query),
         _cold_start_params(

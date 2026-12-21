@@ -67,7 +67,6 @@ async def base_data():
             conn, user_id=10001, meme_id=10012, reaction_id=None, sent_at=recent, reacted_at=None
         )
 
-        # meme_stats for all ok memes (10001-10008, 10011-10012)
         stats_defaults = dict(
             nlikes=15,
             ndislikes=5,
@@ -78,7 +77,7 @@ async def base_data():
             invited_count=3,
             sec_to_react=6.0,
         )
-        for mid in list(range(10001, 10009)) + [10011, 10012]:
+        for mid in list(range(10001, 10013)):
             await create_meme_stats(conn, meme_id=mid, **stats_defaults)
 
         # meme_source_stats
