@@ -1,5 +1,6 @@
 import logging
 
+import httpx
 from telegram import Update
 from telegram.ext import (
     AIORateLimiter,
@@ -12,6 +13,7 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
+from telegram.request import HTTPXRequest
 
 from src.config import settings
 from src.observability.sentry import telegram_update_scope
@@ -435,6 +437,12 @@ async def _post_init(application: Application) -> None:
     await sync_bot_commands(application.bot)
 
 
+TELEGRAM_POOL_SIZE = 256
+# httpx drops an idle connection after 5 s, so most taps paid for a new one: 48 ms instead of 15,
+# sometimes over 1 s. Telegram keeps idle connections for at least 55 s; stay below that.
+TELEGRAM_KEEPALIVE_SECONDS = 50
+
+
 def setup_application(is_webhook: bool = False) -> Application:
     application_builder = Application.builder().token(settings.TELEGRAM_BOT_TOKEN)
     application_builder.rate_limiter(AIORateLimiter(max_retries=10))
@@ -443,9 +451,20 @@ def setup_application(is_webhook: bool = False) -> Application:
     if is_webhook:
         application_builder.updater(None)
 
-    application_builder.connect_timeout(10)
-    application_builder.read_timeout(10)
-    application_builder.write_timeout(10)
+    application_builder.request(
+        HTTPXRequest(
+            connection_pool_size=TELEGRAM_POOL_SIZE,
+            connect_timeout=10,
+            read_timeout=10,
+            write_timeout=10,
+            httpx_kwargs={
+                "limits": httpx.Limits(
+                    max_connections=TELEGRAM_POOL_SIZE,
+                    keepalive_expiry=TELEGRAM_KEEPALIVE_SECONDS,
+                )
+            },
+        )
+    )
 
     application = application_builder.build()
     add_handlers(application)

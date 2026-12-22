@@ -44,6 +44,9 @@ The webhook reply carries one Bot API method for free, so the handler makes the 
 - The result of a method in the webhook reply is unknown, so never deliver a meme this way.
 - Polling (local) has no webhook reply: there the handler answers the skip itself.
 
+The bot keeps idle connections to Telegram open for 50 s (`setup_application`). A new connection
+costs 48 ms at the median against 15 ms for an open one, and sometimes over a second.
+
 `BadRequest` is never retried. A 429 pauses every request of that worker; it is logged as
 "Rate limit hit" by `telegram.ext.AIORateLimiter`.
 
