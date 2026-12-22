@@ -2,8 +2,10 @@
 
 import asyncio
 import logging
+from contextlib import suppress
 
-from telegram import Update
+from telegram import InlineKeyboardMarkup, MaybeInaccessibleMessage, Message, Update
+from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from src.flows.rewards.daily import reward_user_for_daily_activity
@@ -13,9 +15,12 @@ from src.recommendations.service import (
 )
 from src.tgbot.handlers.moderator.invite import maybe_send_moderator_invite
 from src.tgbot.senders.next_message import next_message
-from src.tgbot.sharing import MEME_REACTION_CONTEXT_ONBOARD
 from src.tgbot.user_info import update_user_info_counters
-from src.tgbot.utils import safe_answer_callback_query
+from src.tgbot.utils import (
+    is_skip_callback,
+    remove_buttons_with_callback,
+    safe_answer_callback_query,
+)
 
 
 def _fire_and_forget(coro):
@@ -26,12 +31,14 @@ def _fire_and_forget(coro):
 
 
 async def handle_reaction(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    # Answer first: unanswered callbacks keep a spinner on the button until timeout.
-    await safe_answer_callback_query(update.callback_query)
+    is_skip = is_skip_callback(update.callback_query.data)
+    # Unanswered callbacks keep a spinner on the button until timeout.
+    # A webhook (no updater) has already answered a skip in its reply, see router.py.
+    if not is_skip or context.application.updater is not None:
+        _fire_and_forget(safe_answer_callback_query(update.callback_query))
     user_id = update.effective_user.id
     callback_parts = update.callback_query.data[2:].split(":")
     meme_id, reaction_id = callback_parts[:2]
-    reaction_context = callback_parts[2] if len(callback_parts) > 2 else None
     logging.info(f"🛜 reaction: user_id={user_id}, meme_id={meme_id}, reaction_id={reaction_id}")
 
     # do that in sync since we'll use counters in next_message
@@ -46,20 +53,27 @@ async def handle_reaction(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         reaction_id=int(reaction_id),
     )
 
-    if reaction_is_new:
-        # Share-link first meme already taught the product. Skip welcome +
-        # countdown and continue the feed (H11).
-        if reaction_context == MEME_REACTION_CONTEXT_ONBOARD:
-            return await next_message(
-                context.bot,
-                user_id,
-                prev_update=update,
-                prev_reaction_id=int(reaction_id),
-            )
+    if not reaction_is_new:
+        return
 
-        return await next_message(
-            context.bot,
-            user_id,
-            prev_update=update,
-            prev_reaction_id=int(reaction_id),
-        )
+    shown = await next_message(
+        context.bot,
+        user_id,
+        prev_update=update,
+        prev_reaction_id=int(reaction_id),
+    )
+    if is_skip:
+        await _remove_buttons_unless_replaced(update.callback_query.message, shown)
+
+
+async def _remove_buttons_unless_replaced(
+    skipped: MaybeInaccessibleMessage | None, shown: Message | None
+) -> None:
+    """After a popup or an empty queue the skipped meme stays in the chat."""
+    if not isinstance(skipped, Message) or skipped.reply_markup is None:
+        return
+    if shown is not None and shown.message_id == skipped.message_id:
+        return
+    keyboard = remove_buttons_with_callback(skipped.reply_markup.to_dict())
+    with suppress(BadRequest):  # already deleted when a rejected edit became a new message
+        await skipped.edit_reply_markup(InlineKeyboardMarkup.de_json(keyboard))

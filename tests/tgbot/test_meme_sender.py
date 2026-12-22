@@ -41,8 +41,6 @@ async def test_edit_last_message_retries_transient_edit_media_error(monkeypatch)
             self.edit_media_calls += 1
             if self.edit_media_calls == 1:
                 raise NetworkError("Server disconnected without sending a response")
-
-        async def edit_caption(self, **_kwargs):
             return "edited"
 
     message = Message()
@@ -63,14 +61,22 @@ async def test_edit_last_message_treats_not_modified_as_success():
                 "are exactly the same"
             )
 
-        async def edit_caption(self, **_kwargs):
-            return self
-
     message = Message()
 
     result = await edit_last_message_with_meme(message, _meme())
 
     assert result is message
+
+
+@pytest.mark.asyncio
+async def test_edit_last_message_does_not_repeat_a_rejected_edit():
+    message = AsyncMock()
+    message.edit_media.side_effect = BadRequest("Message_id_invalid")
+
+    with pytest.raises(BadRequest):
+        await edit_last_message_with_meme(message, _meme())
+
+    assert message.edit_media.await_count == 1
 
 
 @pytest.mark.asyncio

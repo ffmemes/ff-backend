@@ -55,7 +55,7 @@ restore *args:
 # just test-local tests/feed_turn -x
 test-local *args='tests/ -x -q':
   #!/usr/bin/env bash
-  set -u
+  set -eu
   trap 'docker rm -f ff_test_pg ff_test_redis >/dev/null 2>&1' EXIT
   docker rm -f ff_test_pg ff_test_redis >/dev/null 2>&1
   docker run -d --rm --name ff_test_pg --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=postgres -p 55432:5432 postgres:19.0 >/dev/null

@@ -28,6 +28,25 @@ The most important code path in the system. A bug here breaks the core UX.
    └─> check_queue()                   — trigger refill if queue length <= 8
 ```
 
+## Bot API calls per tap
+
+The webhook reply carries one Bot API method for free, so the handler makes the rest.
+
+| Tap | Webhook reply (`router.py`) | Handler |
+|---|---|---|
+| Skip | `answerCallbackQuery` | `editMessageMedia` with the media, HTML caption and keyboard |
+| Like | `editMessageReplyMarkup` removes like and skip, the share button stays | `answerCallbackQuery` (not awaited), `sendPhoto` / `sendVideo` / `sendAnimation` |
+
+- Do not edit a skipped message before `editMessageMedia`, not even its buttons. Telegram runs edits
+  of one chat in order, so the next meme waits for the first edit. Do not split the caption into a
+  second edit either: users see raw tags in between.
+- When a popup or an empty queue leaves the skipped meme in the chat, the handler removes its buttons.
+- The result of a method in the webhook reply is unknown, so never deliver a meme this way.
+- Polling (local) has no webhook reply: there the handler answers the skip itself.
+
+`BadRequest` is never retried. A 429 pauses every request of that worker; it is logged as
+"Rate limit hit" by `telegram.ext.AIORateLimiter`.
+
 ## Race Conditions
 
 **Double-tap**: User taps Like twice fast. Both callbacks arrive. First `update_user_meme_reaction()` succeeds (rowcount=1), second fails (rowcount=0, reaction already set). Handler checks `reaction_is_new` to prevent double next-meme delivery. Works correctly, but generates 391 warnings/day.
