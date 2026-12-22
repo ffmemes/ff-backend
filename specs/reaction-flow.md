@@ -28,6 +28,18 @@ The most important code path in the system. A bug here breaks the core UX.
    └─> check_queue()                   — trigger refill if queue length <= 8
 ```
 
+## Bot API calls per tap
+
+Three, for like and skip:
+
+1. `editMessageReplyMarkup` in the webhook reply removes the old buttons (no extra request from us).
+2. `answerCallbackQuery` stops the button spinner.
+3. Like: `sendPhoto` / `sendVideo` / `sendAnimation`. Skip: one `editMessageMedia` with the media,
+   HTML caption and keyboard. Do not split the caption into a second edit: users see raw tags in between.
+
+`BadRequest` is never retried. A 429 pauses every request of that worker; it is logged as
+"Rate limit hit" by `telegram.ext.AIORateLimiter`.
+
 ## Race Conditions
 
 **Double-tap**: User taps Like twice fast. Both callbacks arrive. First `update_user_meme_reaction()` succeeds (rowcount=1), second fails (rowcount=0, reaction already set). Handler checks `reaction_is_new` to prevent double next-meme delivery. Works correctly, but generates 391 warnings/day.

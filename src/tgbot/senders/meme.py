@@ -148,16 +148,19 @@ def get_input_media(
         return InputMediaPhoto(
             media=meme.telegram_file_id,
             caption=meme.caption,
+            parse_mode=ParseMode.HTML,
         )
     elif meme.type == MemeType.VIDEO:
         return InputMediaVideo(
             media=meme.telegram_file_id,
             caption=meme.caption,
+            parse_mode=ParseMode.HTML,
         )
     elif meme.type == MemeType.ANIMATION:
         return InputMediaAnimation(
             media=meme.telegram_file_id,
             caption=meme.caption,
+            parse_mode=ParseMode.HTML,
         )
     else:
         raise NotImplementedError(f"Can't send meme. Unknown meme type: {meme.type}")
@@ -249,25 +252,12 @@ async def edit_last_message_with_meme(
     reply_markup: InlineKeyboardMarkup | None = None,
 ) -> Message | None:
     try:
-        try:
-            await telegram_call_with_retry(
-                lambda: message.edit_media(
-                    media=get_input_media(meme),
-                    reply_markup=reply_markup,
-                ),
-                action="edit_media",
-            )
-        except BadRequest as error:
-            if not _is_message_not_modified_error(error):
-                raise
-            logger.info("Telegram media for meme %s was already current", meme.id)
         return await telegram_call_with_retry(
-            lambda: message.edit_caption(
-                caption=meme.caption,
-                parse_mode=ParseMode.HTML,
+            lambda: message.edit_media(
+                media=get_input_media(meme),
                 reply_markup=reply_markup,
             ),
-            action="edit_caption",
+            action="edit_media",
         )
     except BadRequest as error:
         if "Message to edit not found" in str(error):

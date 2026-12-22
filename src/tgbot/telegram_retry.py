@@ -5,7 +5,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TypeVar
 
-from telegram.error import NetworkError, TimedOut
+from telegram.error import BadRequest, NetworkError, TimedOut
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +28,8 @@ async def telegram_call_with_retry(
     for attempt in range(1, attempts + 1):
         try:
             return await call()
+        except BadRequest:
+            raise  # a NetworkError subclass in PTB, but a repeat gets the same answer
         except TRANSIENT_TELEGRAM_ERRORS as error:
             if attempt == attempts:
                 logger.warning(
