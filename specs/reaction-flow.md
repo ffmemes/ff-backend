@@ -30,12 +30,19 @@ The most important code path in the system. A bug here breaks the core UX.
 
 ## Bot API calls per tap
 
-Three, for like and skip:
+The webhook reply carries one Bot API method for free, so the handler makes the rest.
 
-1. `editMessageReplyMarkup` in the webhook reply removes the old buttons (no extra request from us).
-2. `answerCallbackQuery` stops the button spinner.
-3. Like: `sendPhoto` / `sendVideo` / `sendAnimation`. Skip: one `editMessageMedia` with the media,
-   HTML caption and keyboard. Do not split the caption into a second edit: users see raw tags in between.
+| Tap | Webhook reply (`router.py`) | Handler |
+|---|---|---|
+| Skip | `answerCallbackQuery` | `editMessageMedia` with the media, HTML caption and keyboard |
+| Like | `editMessageReplyMarkup` removes like and skip, the share button stays | `answerCallbackQuery` (not awaited), `sendPhoto` / `sendVideo` / `sendAnimation` |
+
+- Do not edit a skipped message before `editMessageMedia`, not even its buttons. Telegram runs edits
+  of one chat in order, so the next meme waits for the first edit. Do not split the caption into a
+  second edit either: users see raw tags in between.
+- When a popup or an empty queue leaves the skipped meme in the chat, the handler removes its buttons.
+- The result of a method in the webhook reply is unknown, so never deliver a meme this way.
+- Polling (local) has no webhook reply: there the handler answers the skip itself.
 
 `BadRequest` is never retried. A 429 pauses every request of that worker; it is logged as
 "Rate limit hit" by `telegram.ext.AIORateLimiter`.

@@ -1,7 +1,8 @@
 """Handler orchestration tests for handle_reaction()."""
 
+import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
@@ -49,13 +50,13 @@ def _make_update(
         callback_query=SimpleNamespace(
             data=data,
             answer=AsyncMock(),
-            message=SimpleNamespace(message_id=999, chat=SimpleNamespace(id=user_id)),
+            message=MagicMock(message_id=999, edit_reply_markup=AsyncMock()),
         ),
     )
 
 
 def _make_context():
-    return SimpleNamespace(bot=AsyncMock())
+    return SimpleNamespace(bot=AsyncMock(), application=SimpleNamespace(updater=None))
 
 
 HANDLER_MODULE = "src.tgbot.handlers.reaction"
@@ -263,18 +264,18 @@ async def test_passes_reaction_id_to_next_message(
 @patch(f"{HANDLER_MODULE}.update_user_last_active_at", new_callable=AsyncMock)
 @patch(f"{HANDLER_MODULE}.maybe_send_moderator_invite", new_callable=AsyncMock)
 @patch(f"{HANDLER_MODULE}.update_user_info_counters", new_callable=AsyncMock)
-async def test_answers_callback_before_heavy_work(
+async def test_does_not_wait_for_the_callback_answer(
     mock_counters, mock_mod_invite, mock_active, mock_reward, mock_next, setup
 ):
-    """Unanswered callbacks leave a spinner on the client until Telegram times out."""
     from src.tgbot.handlers.reaction import handle_reaction
 
     await create_user_meme_reaction(10001, 10001, "test")
     update = _make_update(meme_id=10001, reaction_id=1)
-    mock_counters.side_effect = lambda _uid: (
-        update.callback_query.answer.assert_awaited_once()
-        or {"nmemes_sent": 51, "memes_watched_today": 1}
-    )
+    mock_counters.return_value = {"nmemes_sent": 51, "memes_watched_today": 1}
+    never = asyncio.Event()
+    update.callback_query.answer.side_effect = never.wait
     await handle_reaction(update, _make_context())
 
     update.callback_query.answer.assert_awaited_once_with()
+    mock_next.assert_called_once()
+    never.set()

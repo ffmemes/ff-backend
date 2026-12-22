@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 
 import telegram
 from telegram.constants import ChatMemberStatus
@@ -12,10 +13,15 @@ from src.tgbot.constants import (
     TELEGRAM_CHANNEL_EN_LINK,
     TELEGRAM_CHANNEL_RU_CHAT_ID,
     TELEGRAM_CHANNEL_RU_LINK,
+    Reaction,
 )
 from src.tgbot.service import add_user_tg_chat_membership
 
 logger = logging.getLogger(__name__)
+
+
+def is_skip_callback(data: str | None) -> bool:
+    return bool(re.match(rf"r:\d+:{Reaction.DISLIKE.value}(:|$)", data or ""))
 
 
 def remove_buttons_with_callback(reply_markup: dict) -> dict:
