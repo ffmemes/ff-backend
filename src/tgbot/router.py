@@ -7,7 +7,7 @@ from fastapi import (
 
 from src.tgbot.app import process_event
 from src.tgbot.dependencies import validate_webhook_secret
-from src.tgbot.utils import is_skip_callback, remove_buttons_with_callback
+from src.tgbot.utils import has_callback_button, is_skip_callback, remove_buttons_with_callback
 
 router = APIRouter()
 
@@ -31,7 +31,8 @@ async def tgbot_webhook_events(
             return {"method": "answerCallbackQuery", "callback_query_id": query["id"]}
 
         message = query.get("message", {})
-        if message.get("reply_markup"):
+        # A late tap can arrive after a skip has put the next meme, with its own buttons, here.
+        if has_callback_button(message.get("reply_markup"), query.get("data")):
             return {
                 "method": "editMessageReplyMarkup",
                 "chat_id": message["chat"]["id"],

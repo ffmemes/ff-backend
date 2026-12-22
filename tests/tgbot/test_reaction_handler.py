@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
+from telegram import Message
 from tests.factories import (
     cleanup_test_data,
     create_meme,
@@ -50,7 +51,7 @@ def _make_update(
         callback_query=SimpleNamespace(
             data=data,
             answer=AsyncMock(),
-            message=MagicMock(message_id=999, edit_reply_markup=AsyncMock()),
+            message=MagicMock(spec=Message, message_id=999, edit_reply_markup=AsyncMock()),
         ),
     )
 

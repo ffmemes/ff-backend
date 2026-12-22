@@ -24,6 +24,11 @@ def is_skip_callback(data: str | None) -> bool:
     return bool(re.match(rf"r:\d+:{Reaction.DISLIKE.value}(:|$)", data or ""))
 
 
+def has_callback_button(reply_markup: dict | None, data: str | None) -> bool:
+    rows = (reply_markup or {}).get("inline_keyboard", [])
+    return any(button.get("callback_data") == data for row in rows for button in row)
+
+
 def remove_buttons_with_callback(reply_markup: dict) -> dict:
     original_keyboard = reply_markup["inline_keyboard"]
 

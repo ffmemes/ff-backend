@@ -4,7 +4,7 @@ import asyncio
 import logging
 from contextlib import suppress
 
-from telegram import InlineKeyboardMarkup, Message, Update
+from telegram import InlineKeyboardMarkup, MaybeInaccessibleMessage, Message, Update
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
@@ -66,8 +66,12 @@ async def handle_reaction(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await _remove_buttons_unless_replaced(update.callback_query.message, shown)
 
 
-async def _remove_buttons_unless_replaced(skipped: Message, shown: Message | None) -> None:
+async def _remove_buttons_unless_replaced(
+    skipped: MaybeInaccessibleMessage | None, shown: Message | None
+) -> None:
     """After a popup or an empty queue the skipped meme stays in the chat."""
+    if not isinstance(skipped, Message) or skipped.reply_markup is None:
+        return
     if shown is not None and shown.message_id == skipped.message_id:
         return
     keyboard = remove_buttons_with_callback(skipped.reply_markup.to_dict())
