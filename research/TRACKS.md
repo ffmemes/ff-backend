@@ -37,7 +37,9 @@ is in [`experiments/README.md`](../experiments/README.md).
 - **T6** Channel hits in the feed did not create invitees. The friend challenge was never played, so the idea is untested, not disproven. Inline share is next.
 - **T7** Bot like volume (not like rate) predicts channel forwards. Offline ranker wins did not survive live checks three times; test pool, volume or format changes as concurrent duels.
 - **T8** Push reactions are delayed opens. A monthly reminder woke ~7% of idle users but made ~2.4% block. Affinity × like rate is a solid push pick.
-- **T1, T4, T9, T10, T11** No decided experiment yet.
+- **T9** Ranked list of features from Bot API 8.2 to 10.5: [`bot-api-features.md`](bot-api-features.md). Nothing tried yet. HTML widgets cannot be forwarded, so they do not help sharing for now.
+- **T10** A tap costs 3 Bot API calls, like or skip: remove the old buttons (in the webhook reply), answer the callback, deliver the meme. Skip took 4 until December 2026. `tests/tgbot/test_tap_api_calls.py` guards the last two.
+- **T1, T4, T11** No decided experiment yet.
 
 ## How tracks grow, split and close
 
