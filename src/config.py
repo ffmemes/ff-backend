@@ -33,8 +33,9 @@ class Config(BaseSettings):
 
     TELEGRAM_BOT_TOKEN: str | None = None
     TELEGRAM_BOT_USERNAME: str | None = None
-    # inline_share_v1 kill switch; BotFather /setinline must be on first (else BadRequest)
-    INLINE_SHARE_ENABLED: bool = False
+    # The share button sends the meme itself. False brings the link back. Needs inline mode
+    # on in BotFather: without it Telegram rejects the button.
+    INLINE_SHARE_ENABLED: bool = True
     TELEGRAM_BOT_WEBHOOK_SECRET: str | None = None
     MEME_STORAGE_TELEGRAM_CHAT_ID: str | None = None
     UPLOADED_MEMES_REVIEW_CHAT_ID: str | None = None

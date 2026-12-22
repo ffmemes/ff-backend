@@ -339,7 +339,7 @@ def add_handlers(application: Application) -> None:
         ChatMemberHandler(handle_chat_member_update, ChatMemberHandler.MY_CHAT_MEMBER)
     )
 
-    # inline_share_v1: share button sends the meme itself (works even with the flag off)
+    # share button sends the meme itself (works even with INLINE_SHARE_ENABLED off)
     application.add_handler(InlineQueryHandler(inline_share.handle_inline_share_query))
     application.add_handler(ChosenInlineResultHandler(inline_share.handle_inline_share_chosen))
 

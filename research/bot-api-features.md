@@ -12,21 +12,19 @@ through `bot.do_api_request("methodName", api_kwargs={...})`.
 
 | # | Feature | What it gives us | Goal metric | Cost |
 | --- | --- | --- | --- | --- |
-| 1 | Bot settings from code, 10.5 | Removes a manual step before `inline_share_v1` can start | non-self share clicks | one call |
+| 1 | Bot settings from code, 10.5 | Done 2026-12-22: the bot hears about every meme sent through inline mode | non-self share clicks | one call |
 | 2 | Ephemeral replies to buttons, 10.3 and 10.4 | A friend scrolls memes inside the chat where one was shared, without /start | new users per shared meme | medium, needs a probe |
 | 3 | Guest mode, 10.0 | Anyone writes `@ffmemesbot` in any chat and the bot posts a meme there | new users from guest memes | small |
 | 4 | Polls with pictures, 9.6 and 10.0 | "Which meme is funnier" posts in our channels | forwards in 24 h | small |
 | 5 | Rich messages with media and buttons, 10.1 to 10.3 | A meme digest with a button to the bot; albums cannot have buttons | `sc_` clicks | small |
 | 6 | Communities, 10.2 | Our channels and the bot listed together | new users from channels | no code |
 
-### 1. Bot settings from code: start inline_share_v1
+### 1. Bot settings from code: done
 
-[`setMySettings`](https://core.telegram.org/bots/api#setmysettings) sets
-`inline_feedback_share_denominator`. With 1 the bot hears about every meme sent
-through inline mode, which is what the experiment logs as `sent_`. This replaces
-the BotFather step in the [rollout checklist](../experiments/2026-12-10-inline-share.md).
-Inline mode is already on for the production bot. Still to do: the check with two
-real accounts, then the flag. Items 2 and 3 build on this test, so it goes first.
+[`setMySettings`](https://core.telegram.org/bots/api#setmysettings) with
+`inline_feedback_share_denominator` = 1 makes Telegram report every meme sent through inline mode.
+Set on the production bot on 2026-12-22, when the share button started sending the meme itself. The
+bot logs each one as `sent_`. Items 2 and 3 build on this button.
 
 ### 2. A feed inside the friend's chat
 

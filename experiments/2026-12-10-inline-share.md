@@ -1,6 +1,6 @@
 ---
 id: inline_share_v1
-status: proposed
+status: shipped
 track: T6
 hypothesis: Share button that sends the meme itself via inline mode (via @ffmemesbot + "more memes" button) yields >=2x more shared memes with a non-self click than the current link-only share
 primary_metric: distinct (sharer, meme) pairs with >=1 non-self share click, inline arm vs url arm (fixed-N binomial)
@@ -9,9 +9,9 @@ unit: user x meme send (within-user)
 variants: url_button:50,inline_button:50
 started:
 check_on: 2027-01-08
-decided:
-result: unknown
-learning:
+decided: 2026-12-22
+result: no A/B data, shipped to everyone by the owner before the split started
+learning: a product call, not evidence that inline shares bring more clicks; before/after check in docs/product/decision-log.md
 code: INLINE_SHARE_ENABLED, src/tgbot/sharing.py, src/tgbot/handlers/inline_share.py, src/tgbot/utils.py
 readout: docs/analyst/inline-share-v1.sql
 ---
@@ -106,3 +106,7 @@ shipping.
   animations included; inline button kept after reactions; June canary noted.
   Owner approved the user-visible change (same button label, friend gets the
   meme + "Ещё мемы 🍔").
+- 2026-12-22: the owner tried the live button, got a link instead of a meme and asked to show the
+  meme at once. Shipped to 100% with no url arm. The live check passed for an image, a video and an
+  animation: meme, "via", button, `pick_` and `sent_` rows. The readout SQL and the decision rule
+  above need two arms and no longer apply.
