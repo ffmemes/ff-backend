@@ -4,6 +4,32 @@ What we saw, what we decided, how we will know it worked. Newest first.
 A/B tests live in [`experiments/`](../../experiments/README.md); this file is for
 product changes shipped without a split. Add the result under the entry on its check date.
 
+## 2026-12-22: the share button sends the meme itself
+
+**Trigger.** Dan pressed the share button and the friend's chat got a link with "Посмотри мем".
+
+**Observed** (production, 28 days before the change)
+
+- Shares with a click from someone else: 11 (sharer, meme) pairs, 13 people. The 28 days before
+  that: 33 pairs, 26 people. New users from them: 5 and 14.
+- How many links were sent is unknown: Telegram does not report it for links.
+
+**Decided** (Dan)
+
+1. The button opens the chat picker and sends the meme itself with a "more memes" button, for
+   everyone. This replaces the planned 50/50 test `inline_share_v1`, so there is no control group.
+2. `INLINE_SHARE_ENABLED=false` brings the link back.
+
+**Check on 2027-01-22**
+
+| Metric, 28 days | Before | Expected |
+|---|---|---|
+| Pairs with a click from someone else (`s_` and `m_` links) | 11 and 33 | above 33 |
+| New users from shares | 5 and 14 | above 14 |
+| Memes sent (`sent_` rows) | not measured | first number |
+
+Fewer than 11 pairs would mean friends laugh in the chat and never open the bot.
+
 ## 2026-12-21: achievement popups and moderator invites fire on time again
 
 **Trigger.** Found while profiling the tap handler.

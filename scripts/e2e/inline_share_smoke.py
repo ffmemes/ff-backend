@@ -49,7 +49,7 @@ def buttons(msg) -> list:
 async def last_meme_id(a: TelegramClient) -> int:
     for msg in await a.get_messages(BOT, limit=20):
         for b in buttons(msg):
-            match = REACTION_DATA_RE.match(getattr(b, "data", None) or b"")
+            match = REACTION_DATA_RE.match(getattr(b.type, "data", None) or b"")
             if match:
                 return int(match.group(1))
     sys.exit("no meme with reaction buttons in the last 20 bot messages; pass meme ids")
@@ -70,7 +70,7 @@ async def check_meme(a, b, me_id: int, meme_id: int, out: Path) -> bool:
         "via_bot": sent.via_bot_id == bot_entity.id,
         "media": sent.media is not None,
         "no_caption": not sent.message,
-        "more_button": bool(more and getattr(more, "url", "").endswith(expected)),
+        "more_button": bool(more and getattr(more.type, "url", "").endswith(expected)),
     }
     print(f"m{meme_id}: button={getattr(more, 'text', None)!r} media={media_path} {checks}")
 

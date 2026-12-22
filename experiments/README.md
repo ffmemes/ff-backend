@@ -57,7 +57,7 @@ Design, assignment, frozen decision rules, confounds.
 - YYYY-MM-DD: started (deploy sha / PR).
 ```
 
-## Open (7)
+## Open (6)
 
 | check_on | track | experiment | status | primary metric | hypothesis |
 | --- | --- | --- | --- | --- | --- |
@@ -66,13 +66,13 @@ Design, assignment, frozen decision rules, confounds.
 | 2026-12-25 | T8 | [broadcast_cadence_holdout_v1](2026-10-30-broadcast-cadence-holdout.md) | running | reactions/user/week (15m, 24h); active d7-14 (1w, 2w, 4w) | The 15m push mostly re-times sessions heavy users would start anyway; later steps (24h, 1w, 2w, 4w) bring back lapsing users |
 | 2027-01-07 | T8 | [push_cap_v1](2026-12-10-push-cap.md) | running | organic (non-broadcast) reactions/user/week, capped vs uncapped holdout | Capping retention pushes at 3 per rolling 24h and 2h apart removes push-chain spam without cutting organic reactions of capped users by more than 10% |
 | 2027-01-08 | T7 | [crosspost_source_proven_duel_v1](2026-12-11-crosspost-source-proven-duel.md) | running | mean ln(1+f24) per RU post, arm B minus arm A; arms alternate by slot within each day (first arm by date parity) | Memes whose source post out-forwarded its own source's norm get >= +0.15 more ln(1+f24) in our RU channel than the formula's pick |
-| 2027-01-08 | T6 | [inline_share_v1](2026-12-10-inline-share.md) | proposed | distinct (sharer, meme) pairs with >=1 non-self share click, inline arm vs url arm (fixed-N binomial) | Share button that sends the meme itself via inline mode (via @ffmemesbot + "more memes" button) yields >=2x more shared memes with a non-self click than the current link-only share |
 | 2027-02-02 | T4 | [source_voting_weekly_v1](2026-12-16-source-voting-weekly.md) | running | like rate outside low_sent_pool of sources voted in after 2026-12-21, against other sources over the same 30 days | One source poll a week instead of one a day raises votes per poll and brings voted-in sources back to the feed's like rate |
 
-## Decided (37, newest first)
+## Decided (38, newest first)
 
 | decided | track | experiment | status | result | learning |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-22 | T6 | [inline_share_v1](2026-12-10-inline-share.md) | shipped | no A/B data, shipped to everyone by the owner before the split started | a product call, not evidence that inline shares bring more clicks; before/after check in docs/product/decision-log.md |
 | 2026-12-11 | T8 | [monthly_reminder_v1](2026-10-30-monthly-reminder.md) | killed | react_30d 10.8% treated vs 3.8% holdout (+7.0 pp, n 941/925); blocked_30d 2.87% vs 0.43% (bar <2%) | A monthly HQ meme wakes ~7% of idle reactors but makes ~2.4% block; net harmful under the frozen bar |
 | 2026-12-11 | T7 | [crosspost_src_fwd_v5f](2026-11-01-crosspost-src-forward-rate.md) | killed | never decidable; 3.6% of selected RU memes had a source read (collector read only posts aged 20-48h, picks are ~2 years old) | Check live coverage of a signal on real candidate ages before shipping a shadow; superseded by crosspost_source_proven_duel_v1 (lifetime backfill + kill-screen) |
 | 2026-12-11 | T7 | [crosspost_ridge_loop_v1](2026-11-27-crosspost-ridge-loop.md) | killed | no measurable lift. RU f24 9.3 over the first 38 model posts vs 9.15 on the formula; 4 RU activations in 2 weeks, all inside noise (SE of two 15-post means ~1.5 f24). Randomized top-3 slice: exploit rank 1/2/3 f24 8.0/8.1/9.6 (n 15/18/29), so the model's order showed no live value | Re-ranking a preselected top-20 by small offline Spearman gains (+0.01..0.03) cannot move f24 enough to see in months, and sequential before/after checks measure the calendar. Test pool/volume/format changes as concurrent randomized duels with a fixed horizon |

@@ -1,4 +1,4 @@
-"""inline_share_v1: the share button sends the meme itself through inline mode.
+"""The share button sends the meme itself through inline mode.
 
 The share button (src/tgbot/sharing.py) opens the chat picker with query
 `m{meme_id}`. We answer with that one meme by cached file_id and a
@@ -34,7 +34,7 @@ INLINE_SHARE_VIDEO_TITLE = "Fast Food Memes"
 
 
 def build_inline_share_result(meme: dict, meme_id: int, sharer_id: int, lang: str | None):
-    # meme_id is the requested id (not a resolved duplicate) so the arm parity holds.
+    # meme_id is the requested id, not a resolved duplicate: clicks join the sharer's delivery.
     keyboard = InlineKeyboardMarkup(
         [
             [

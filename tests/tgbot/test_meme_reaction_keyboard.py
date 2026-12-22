@@ -29,7 +29,7 @@ def test_keyboard_renders_share_button_above_reactions(monkeypatch):
     )
 
     assert _button_texts(markup) == ["Send to a friend", "❤️", "⏬"]
-    assert markup.inline_keyboard[0][0].url.startswith("https://t.me/share/url?")
+    assert markup.inline_keyboard[0][0].switch_inline_query_chosen_chat.query == "m1"
 
 
 def test_keyboard_assigns_random_styles_to_buttons_under_meme(monkeypatch):
