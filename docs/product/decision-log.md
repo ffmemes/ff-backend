@@ -4,6 +4,21 @@ What we saw, what we decided, how we will know it worked. Newest first.
 A/B tests live in [`experiments/`](../../experiments/README.md); this file is for
 product changes shipped without a split. Add the result under the entry on its check date.
 
+## 2026-12-23: the queue waits two days for a returning user
+
+**Trigger.** Dan asked to test the speed of the bot to the end and fix what is slow.
+
+**Observed** (production, 2026-12-16 to 12-23, 2,212 returns after an hour or more without a feed meme)
+
+- The queue of picked memes lived in Redis for one hour. A user who answered a meme later than that waited for a full selection: over 800 ms in 9 taps of 10, against 0.1-0.2 s for a normal tap.
+- 77% of these returns come within 24 hours of the last feed meme, 91% within 48.
+
+**Decided.** The queue lives 48 hours. A queued meme is still checked when it is taken: status, already seen, moderator votes, cold start rules.
+
+**The price.** Up to 23 memes after a return were picked up to two days ago.
+
+**Check on 2027-01-06.** The share of taps over 800 ms after a pause of 1 to 48 hours, expected under 20%. Undo if the like rate of the first 8 memes after a pause of an hour or more falls by more than 2 points from 41.3% (45,624 answers, 2026-12-02 to 12-23).
+
 ## 2026-12-23: the first minute is only memes
 
 **Trigger.** Dan: onboarding is half of the bot's success, and 130 of 152 power users came in 2024. Show a meme at once, make the language choice a single tap.

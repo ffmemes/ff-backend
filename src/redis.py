@@ -88,7 +88,14 @@ async def get_meme_queue_length_by_key(key: str) -> int:
         return 0
 
 
-async def add_memes_to_queue_by_key(key: str, memes: list[dict], expire: int = 3600) -> None:
+# Long enough for a user who comes back the next day: an empty queue means a wait of about 1 s.
+# A queued meme is checked again (status, already seen) when it is taken.
+MEME_QUEUE_TTL = 48 * 60 * 60
+
+
+async def add_memes_to_queue_by_key(
+    key: str, memes: list[dict], expire: int = MEME_QUEUE_TTL
+) -> None:
     jsoned_memes = [_dumps(meme) for meme in memes]
     try:
         async with redis_client.pipeline(transaction=True) as pipe:
