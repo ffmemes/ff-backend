@@ -1,4 +1,6 @@
-from src.recommendations.blender import blend
+import pytest
+
+from src.recommendations.blender import blend, space_by_source
 
 
 def test_blender_few_candidates():
@@ -137,3 +139,34 @@ def test_blender_skips_duplicate_heads_without_mutating_inputs():
 
     assert [item["id"] for item in res] == [1, 3, 2]
     assert [item["id"] for item in candidates_dict["engine_2"]] == [1, 3]
+
+
+def _sources(sources, tail=(), limit=None):
+    candidates = [{"id": i, "meme_source_id": source} for i, source in enumerate(sources)]
+    spaced = space_by_source(candidates, tail, len(candidates) if limit is None else limit)
+    return [item["meme_source_id"] for item in spaced], [item["id"] for item in spaced]
+
+
+@pytest.mark.parametrize(
+    ("sources", "tail", "limit", "expected"),
+    [
+        # nothing to fix: the order stays
+        ([1, 2, 3, 4], (), None, [1, 2, 3, 4]),
+        # a repeat waits for three other sources, then goes first
+        ([1, 1, 2, 3, 4, 5], (), None, [1, 2, 3, 4, 1, 5]),
+        # memes already in the queue count
+        ([7, 8, 1, 2], (8, 9, 7), None, [1, 8, 2, 7]),
+        # one source only: same length, same order
+        ([1, 1, 1], (1,), None, [1, 1, 1]),
+        # two sources alternate
+        ([1, 1, 1, 2, 2], (), None, [1, 2, 1, 2, 1]),
+        # unknown source never waits
+        ([None, None, 1, 1], (None,), None, [None, None, 1, 1]),
+        # spare candidates are used only to replace repeats
+        ([1, 1, 1, 2, 3], (), 3, [1, 2, 3]),
+    ],
+)
+def test_space_by_source(sources, tail, limit, expected):
+    spaced, ids = _sources(sources, tail, limit)
+    assert spaced == expected
+    assert len(set(ids)) == len(ids)

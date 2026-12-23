@@ -459,3 +459,90 @@ async def test_moderator_low_sent_candidates_are_prepended():
     )
 
     assert _ids(result.selected) == [901, 902, 101, 102]
+
+
+def _run(engine: str, sources: list[int], start_id: int = 1) -> list[dict[str, Any]]:
+    return [_meme(start_id + i, engine, source) for i, source in enumerate(sources)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("overrides", "engines", "low_sent"),
+    [
+        ({"nmemes_sent": 200}, {"lr_smoothed": [1] * 5, "goat": [2, 3, 4, 9]}, []),
+        # one source fills the top of every engine: needs more candidates than the batch size
+        ({"nmemes_sent": 200}, {"lr_smoothed": [1] * 7 + [2, 3, 4, 9]}, []),
+        (
+            {"nmemes_sent": 8, "nsessions": 1},
+            {"cold_start_adapt": [1, 1, 1, 1, 1, 2, 3, 4, 9]},
+            [],
+        ),
+        (
+            {"nmemes_sent": 200, "user_type": "moderator"},
+            {"lr_smoothed": [1] * 5, "goat": [2, 3, 4, 9]},
+            [5, 5, 5, 5, 6, 7, 8],
+        ),
+        (  # only a fallback engine has memes
+            {"nmemes_sent": 2, "nsessions": 1},
+            {"text_light_lr_smoothed": [1, 1, 1, 1, 1, 2, 3, 4, 9]},
+            [],
+        ),
+    ],
+)
+async def test_batch_never_repeats_a_source_within_three_memes(overrides, engines, low_sent):
+    async def low_sent_fetcher(request, limit, exclude_meme_ids):
+        del request, exclude_meme_ids
+        return _run("low_sent_pool", low_sent, start_id=900)[:limit]
+
+    retriever = FakeRetriever(
+        {
+            engine: _run(engine, sources, start_id=100 * n)
+            for n, (engine, sources) in enumerate(engines.items(), start=1)
+        }
+    )
+
+    result = await _pipeline(retriever, low_sent_fetcher=low_sent_fetcher).run(
+        _request(queue_tail_sources=[2, 3, 1], **overrides)
+    )
+
+    shown = [2, 3, 1] + [item["meme_source_id"] for item in result.selected]
+    assert len(result.selected) == 5
+    assert all(source not in shown[max(0, i - 3) : i] for i, source in enumerate(shown)), shown
+
+
+@pytest.mark.asyncio
+async def test_moderator_regular_memes_avoid_the_sources_of_the_pool_before_them():
+    async def low_sent_fetcher(request, limit, exclude_meme_ids):
+        del request, limit, exclude_meme_ids
+        return _run("low_sent_pool", [13, 12, 11], start_id=900)
+
+    retriever = FakeRetriever(
+        {
+            "lr_smoothed": _run("lr_smoothed", [11, 12, 13]),
+            "goat": _run("goat", [21, 22, 23], start_id=100),
+        }
+    )
+
+    result = await _pipeline(retriever, low_sent_fetcher=low_sent_fetcher).run(
+        _request(limit=6, user_type="moderator", nmemes_sent=200)
+    )
+
+    sources = [m["meme_source_id"] for m in result.selected]
+    assert len(sources) == 6
+    assert all(len(set(sources[i : i + 4])) == 4 for i in range(3)), sources
+
+
+@pytest.mark.asyncio
+async def test_last_resort_is_spaced():
+    async def fetch_all(query, params):
+        assert "M.meme_source_id" in str(query)
+        if "low_sent_pool" in str(query):
+            return []
+        return _run("last_resort", [1, 1, 1, 2, 3, 4])[: params["limit"]]
+
+    pipeline = RecommendationBatchPipeline(
+        retriever=FakeRetriever({}), blend_func=_fake_blend, fetch_all_func=fetch_all
+    )
+    result = await pipeline.run(_request(limit=4, user_type="moderator", nmemes_sent=200))
+
+    assert [m["meme_source_id"] for m in result.selected] == [1, 2, 3, 4]

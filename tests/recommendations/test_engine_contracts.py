@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import text
 from tests.factories import (
     FIXED_DT,
     cleanup_test_data,
@@ -17,8 +18,9 @@ from tests.factories import (
     create_user_meme_source_stats,
 )
 
-from src.database import engine
+from src.database import engine, fetch_one
 from src.recommendations.candidates import CandidatesRetriever
+from src.recommendations.service import log_recommendation_batch
 
 USER_ID = 10001
 SOURCE_TELEGRAM = 10001
@@ -186,7 +188,14 @@ async def test_returns_required_fields(base_data, engine_name):
     results = await retriever.get_candidates(engine_name, USER_ID, limit=50)
     if len(results) == 0:
         pytest.skip(f"{engine_name} returned no results")
-    required = {"id", "type", "telegram_file_id", "recommended_by", "nlikes"}
+    required = {
+        "id",
+        "type",
+        "telegram_file_id",
+        "recommended_by",
+        "nlikes",
+        "meme_source_id",
+    }
     for r in results:
         missing = required - set(r.keys())
         assert not missing, f"{engine_name} missing fields: {missing}"
@@ -293,3 +302,29 @@ async def test_engine_with_all_memes_seen(base_data):
     ok_meme_ids = set(range(10001, 10009))
     returned_ok = {r["id"] for r in results} & ok_meme_ids
     assert len(returned_ok) == 0
+
+
+@pytest.mark.asyncio
+async def test_cold_start_adapt_starts_with_two_memes_per_source(base_data):
+    """USER_ID liked SOURCE_TELEGRAM, whose five memes used to fill the top of the list."""
+    results = await retriever.get_candidates("cold_start_adapt", USER_ID, limit=50)
+
+    sources = [r["meme_source_id"] for r in results]
+    assert sources[:4].count(SOURCE_TELEGRAM) == 2
+    assert sources[:4].count(SOURCE_USER_UPLOAD) == 2
+    assert len(results) == 8
+    assert sources[0] == SOURCE_TELEGRAM
+
+
+@pytest.mark.asyncio
+async def test_recommendation_batch_log_is_written_and_never_raises(base_data):
+    candidate = {"id": 10001, "recommended_by": "goat", "nlikes": 15}
+    await log_recommendation_batch(USER_ID, "mature", 8, [candidate])
+    row = await fetch_one(
+        text("SELECT stage, queue_len, items FROM recommendation_batch WHERE user_id = :u"),
+        {"u": USER_ID},
+    )
+    assert (row["stage"], row["queue_len"], row["items"]) == ("mature", 8, [[10001, "goat", 15]])
+
+    await log_recommendation_batch(-1, "mature", 8, [])  # no such user
+    await log_recommendation_batch(USER_ID, "mature", 8, [{}])  # broken candidate

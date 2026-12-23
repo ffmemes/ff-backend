@@ -101,8 +101,7 @@ unique `broadcast_id`. Language detection uses `user_language`, not
 
 ## Known issues (current)
 
-- Queue refill threshold is **≤ 8** (docs that still say 2 are stale)
-- Source diversity flag is dormant without `meme_source_id` on engine rows
+- Queue refill threshold is **≤ 8**, and **≤ 3** for users with fewer than 30 memes
 - No strong exploration mechanism (engines mostly exploit)
 - VK ETL lacks some TG quality guards (`parsing_enabled`, auto-snooze) — intentional debt
 
