@@ -73,6 +73,17 @@ async def test_pool_serves_unseen_then_liked_and_never_rejected_memes(
 
 
 @pytest.mark.asyncio
+async def test_a_channel_with_many_new_memes_does_not_fill_the_pool(conn: AsyncConnection) -> None:
+    for meme_id in range(10021, 10027):
+        await create_meme(conn, id=meme_id, meme_source_id=LOW_SENT_SOURCE_ID)
+    await create_meme_source(conn, id=LOW_SENT_SOURCE_ID + 1)
+    await create_meme(conn, id=10027, meme_source_id=LOW_SENT_SOURCE_ID + 1)
+    await create_meme_stats(conn, meme_id=10027, nlikes=1, ndislikes=0, nmemes_sent=1)
+
+    assert await _pool_ids(conn) == [10021, 10022, 10023, 10024, 10027]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("reaction_id", "minutes_ago", "served"),
     [
