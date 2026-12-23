@@ -27,10 +27,12 @@ blocks. The group was chosen after seeing the data, so it needs a new test. Evid
 (about 1,000 people, half of them get the meme). The holdout is stable: the same people stay without
 the meme on every send.
 
-**Decision rule.** Read days 0-30, before the second send. Keep if the tap-within-30-days gain is at
+**Decision rule.** Read days 0-30 on 2027-01-31 after 13:10 MSK (the window closes then), before the
+second send. The rule uses the point estimates. Keep if the tap-within-30-days gain is at
 least +5 pp and there are at least 5 extra active days per extra block (no extra blocks also passes).
-Otherwise set `MONTHLY_REMINDER_ENABLED=false` before 2027-02-01 13:00 MSK. Keep the holdout for three
-sends to see how fast the effect wears out.
+Otherwise set `MONTHLY_REMINDER_ENABLED=false` before 2027-02-01 13:00 MSK. If it stays, keep the
+holdout until 2027-04-01 and then compare active days per person over the first 90 days: set 30 to 90
+in the readout.
 
 **Why not the first draft (300+ taps, blocks under +2 pp).** In the November data the 100+ group gains
 +0.26 active days per person [0.13, 0.40] and +2.0 pp blocks (449 / 427 people); under 100 taps it is

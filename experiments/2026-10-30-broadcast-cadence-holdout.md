@@ -140,5 +140,7 @@ vs 30.6% holdout, with blocks of 2.26% vs 0. For 2w it is 15.7% vs 15.6% (blocks
 - **2w: back for people with 100+ taps only**, as [a new test](2026-12-24-push-2w-heavy-users.md).
 - **The holdouts stay in the code for now.** Removing the 15m and 24h ones would add people to
   push_cap_v1 (readout 2027-01-07), removing the 1w one would change who enters
-  dormant_push_exploration_v1 (enrollment ends 2027-01-17). On 2027-01-18 remove all three and close
-  this record. Every step has a decision, nothing else is left to learn here.
+  dormant_push_exploration_v1 (enrollment ends 2027-01-17). On 2027-01-18 delete `15m`,
+  `24h` and `1w` from `CADENCE_HOLDOUT_PCT` and close this record. Leave
+  `BROADCAST_CADENCE_HOLDOUT_ENABLED` on: it also holds the 2w control group. Every
+  step has a decision, nothing else is left to learn here.

@@ -8,7 +8,7 @@ guardrails: blocks within 14 days; at least 5 extra active days per extra block
 unit: user
 variants: treatment:80,holdout:20
 started: 2026-12-24
-check_on: 2027-03-31
+check_on: 2027-01-31
 decided:
 result: unknown
 learning:
@@ -38,7 +38,8 @@ like November's is visible, a gain of 0.15 is not told apart from zero. The rule
 point estimate and the block price, and the readout must say so.
 
 **Harm check on 2027-01-31**, together with the monthly meme: stop if blocks within 14 days are more
-than 5 pp above the holdout with 100 or more people in treatment.
+than 5 pp above the holdout with 100 or more people in treatment. If it passes, set `check_on` to
+2027-03-31.
 
 ## Log
 - 2026-12-23: approved by the owner.

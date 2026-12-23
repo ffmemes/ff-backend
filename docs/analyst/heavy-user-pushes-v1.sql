@@ -5,7 +5,11 @@
 --        experiments/2026-12-24-push-2w-heavy-users.md
 --
 -- Intent to treat from the first assignment, segment 'user', closed windows only.
--- active_days = Moscow days with at least one tap inside the window.
+-- active_days = Moscow days with at least one tap inside the window. The like that is
+-- written for the author of an approved upload is not a tap.
+-- blocked = Telegram told us at that moment (whole-second timestamp). A block that a send
+-- only discovers has microseconds; the holdout has no sends, so those rows would count
+-- against the push.
 -- *_diff is treated minus holdout, *_ci the half-width of its 95% interval.
 -- days_per_block = extra active days per extra block; empty when blocks did not grow.
 
@@ -22,7 +26,8 @@ PER_USER AS (
         R.active_days::numeric AS active_days,
         (R.active_days > 0)::int::numeric AS tapped,
         COALESCE(
-            U.blocked_bot_at > EA.assigned_at
+            U.blocked_bot_at = date_trunc('second', U.blocked_bot_at)
+            AND U.blocked_bot_at > EA.assigned_at
             AND U.blocked_bot_at <= EA.assigned_at + E.days * INTERVAL '1 day', FALSE
         )::int::numeric AS blocked
     FROM EXPERIMENT E
@@ -33,6 +38,7 @@ PER_USER AS (
         SELECT COUNT(DISTINCT (UMR.reacted_at + INTERVAL '3 hours')::date) AS active_days
         FROM user_meme_reaction UMR
         WHERE UMR.user_id = EA.user_id
+          AND UMR.recommended_by IS DISTINCT FROM 'uploaded_meme'
           AND UMR.reacted_at > EA.assigned_at
           AND UMR.reacted_at <= EA.assigned_at + E.days * INTERVAL '1 day'
     ) R
