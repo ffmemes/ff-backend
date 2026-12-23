@@ -250,7 +250,7 @@ async def edit_last_message_with_meme(
     message: Message,
     meme: MemeData,
     reply_markup: InlineKeyboardMarkup | None = None,
-) -> Message | None:
+) -> Message:
     try:
         return await telegram_call_with_retry(
             lambda: message.edit_media(
@@ -260,8 +260,6 @@ async def edit_last_message_with_meme(
             action="edit_media",
         )
     except BadRequest as error:
-        if "Message to edit not found" in str(error):
-            return None
         if _is_message_not_modified_error(error):
             logger.info("Telegram message for meme %s was already current", meme.id)
             return message

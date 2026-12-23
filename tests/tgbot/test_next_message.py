@@ -113,3 +113,20 @@ async def test_replace_previous_message_does_not_send_new_message_after_transien
         )
 
     send_new.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["Message to edit not found", "Message_id_invalid"])
+async def test_refused_edit_is_logged_and_the_meme_comes_as_a_new_message(
+    monkeypatch, caplog, answer
+):
+    previous = AsyncMock(chat_id=12001, date="2026-12-22 20:37")
+    previous.edit_media.side_effect = BadRequest(answer)
+    previous.delete.side_effect = BadRequest("Message to delete not found")
+    monkeypatch.setattr(next_message, "send_new_message_with_meme", AsyncMock(return_value="new"))
+
+    with caplog.at_level("INFO"):
+        shown = await next_message._replace_previous_message(object(), previous, _meme(), None)
+
+    assert shown == "new"
+    assert answer in caplog.text and "Message to delete not found" in caplog.text
