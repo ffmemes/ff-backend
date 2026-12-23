@@ -31,7 +31,7 @@ NEW_USER_ID = 90201
 EXISTING_USER_ID = 90202
 
 
-def _make_tg_user(user_id: int = NEW_USER_ID) -> User:
+def _make_tg_user(user_id: int = NEW_USER_ID, language_code: str = "en") -> User:
     # Real telegram.User so init_user_languages_from_tg_user can read
     # full_name/language_code/id without us mocking the Cyrillic detection.
     return User(
@@ -40,7 +40,7 @@ def _make_tg_user(user_id: int = NEW_USER_ID) -> User:
         last_name="User",
         is_bot=False,
         username=f"u{user_id}",
-        language_code="en",
+        language_code=language_code,
         is_premium=False,
     )
 
@@ -313,6 +313,18 @@ async def test_new_user_no_deep_link_runs_universal_side_effects(cleanup):
     mocks["onboarding"].assert_called_once()
     mocks["next_message"].assert_not_called()
     mocks["kitchen"].assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_new_user_with_uzbek_app_starts_in_russian_and_is_asked(cleanup, monkeypatch):
+    from src.tgbot.repo.languages import get_user_languages
+
+    uzbek = _make_tg_user(language_code="uz")
+    monkeypatch.setitem(globals(), "_make_tg_user", lambda user_id: uzbek)
+    mocks = await _run_handle_start(deep_link=None)
+    assert await get_user_languages(NEW_USER_ID) == {"ru"}
+    mocks["onboarding"].assert_called_once()
+    mocks["lang_picker"].assert_called_once()
 
 
 @pytest.mark.asyncio

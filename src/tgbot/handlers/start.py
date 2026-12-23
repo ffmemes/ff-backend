@@ -8,6 +8,7 @@ from src.storage.schemas import MemeData
 from src.tgbot.handlers.deep_link import handle_invited_user, handle_shared_meme_reward
 from src.tgbot.handlers.language import (
     SUPPORTED_MEME_LANGUAGES,
+    app_language_has_no_memes,
     init_user_languages_from_tg_user,
     resolve_onboarding_auto_language,
     send_onboarding_language_picker,
@@ -173,10 +174,13 @@ async def handle_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     # Every branch needs user_language before serving memes (feed queries
     # join on it). Bare-EN / unknown Telegram language defaults to "en"; the
     # picker is offered after the first meme instead of blocking it.
-    offer_language_picker = False
+    is_language_unknown = offer_language_picker = False
     if not has_languages:
         auto_language = resolve_onboarding_auto_language(update.effective_user)
-        offer_language_picker = auto_language is None
+        is_language_unknown = auto_language is None
+        offer_language_picker = is_language_unknown or app_language_has_no_memes(
+            update.effective_user
+        )
         await set_user_languages_exclusive(user_id, [auto_language or "en"])
         await update_user_info_cache(user_id)
 
@@ -200,7 +204,7 @@ async def handle_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
         if shared_meme_sent:
             # The shared meme's language is the only real signal; drop the "en" placeholder.
-            if offer_language_picker:
+            if is_language_unknown:
                 languages = await get_user_languages(user_id)
                 if SUPPORTED_MEME_LANGUAGES.keys() & (set(languages) - {"en"}):
                     await set_user_languages_exclusive(
