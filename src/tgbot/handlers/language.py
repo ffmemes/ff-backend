@@ -254,6 +254,7 @@ async def handle_language_settings_button(
         await del_user_language(user_id, lang_code)
 
     await update_user_info_cache(user_id)
+    await clear_meme_queue_for_user(user_id)
     return await handle_language_settings(update, context)
 
 
