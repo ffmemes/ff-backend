@@ -467,3 +467,32 @@ async def test_refused_calls_do_not_use_the_daily_budget(monkeypatch, status, ch
 
     assert len(counters) == 2
     assert set(counters.values()) == {charged}
+
+
+@pytest.mark.asyncio
+async def test_call_without_keys_uses_the_checked_account_budget(monkeypatch):
+    seen = {}
+
+    async def usable(_log):
+        return (openrouter_vision.OpenRouterKey("primary", "key", "account", daily_budget=900),)
+
+    async def no_rotation(keys):
+        return keys
+
+    async def zero(*_args, **_kwargs):
+        return 0
+
+    async def reserve(_key, _log, *, global_daily_budget):
+        seen["budget"] = global_daily_budget
+        return False, 900, 900, "global"  # stops before the model call
+
+    monkeypatch.setattr(openrouter_vision, "get_usable_openrouter_keys", usable)
+    monkeypatch.setattr(openrouter_vision, "_rotate_openrouter_keys", no_rotation)
+    monkeypatch.setattr(openrouter_vision, "_get_openrouter_model_cooldown", zero)
+    monkeypatch.setattr(openrouter_vision, "_get_openrouter_key_cooldown", zero)
+    monkeypatch.setattr(openrouter_vision, "_reserve_openrouter_free_request", reserve)
+
+    result = await openrouter_vision.call_openrouter_vision("image", _Log())
+
+    assert result[openrouter_vision.DAILY_BUDGET_EXHAUSTED] is True
+    assert seen["budget"] == 900
