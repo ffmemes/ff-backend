@@ -17,6 +17,7 @@ uses other session rules (reaction gaps, >= 2 memes); do not copy it.
 - `v_feed_session` — feed sends only (`recommended_by NOT LIKE 'broadcast%'`), new session after a 30-min gap; memes_sent, reactions, likes, started_by_push.
 - `v_user_day` — per user per day: memes_sent / reactions / likes (feed + push), feed sessions, non-self share clicks on the user's links.
 - `v_new_user` — per signup: got_first_meme, first_tap, first_like, reached_5_reactions (7d), d1/d7 return, blocked_within_24h.
+- `v_user_lifecycle` — `new` (signed up within 7 days), `active` (tap within 28 days), `dormant` (last tap 29-365 days ago), `churned` (blocked, never tapped, silent for a year, or silent for 180 days with under 30 taps). Boundaries: [`research/2026-12-23-retention/blocks-and-lifecycle.md`](research/2026-12-23-retention/blocks-and-lifecycle.md).
 - `v_experiment_user` — per `experiment_assignment`: outcomes since assignment, for user-level-mean readouts.
 - `docs/analyst/north_star.sql` — THE north-star queries built on the views.
 - Always drop `segment = 'excluded'` (automated accounts in `analytics_excluded_user`; candidates from `excluded-users-detector.sql`, inserted by an operator). Drop moderators/admins too when volume metrics matter (they work `low_sent_pool`).
