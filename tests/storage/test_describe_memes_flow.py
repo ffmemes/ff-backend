@@ -17,6 +17,17 @@ class _Log:
     info = warning
 
 
+@pytest.fixture(autouse=True)
+def silent_alert(monkeypatch):
+    calls = []
+
+    async def record(described):
+        calls.append(described)
+
+    monkeypatch.setattr(describe_memes, "_alert_if_silent", record)
+    return calls
+
+
 @pytest.mark.asyncio
 async def test_flow_completes_without_work_when_no_ocr_key_is_configured(monkeypatch):
     log = _Log()
@@ -141,3 +152,44 @@ async def test_flow_describes_crosspost_candidates_first_within_a_third(monkeypa
 
     assert seen_limits == {"candidates": 3, "memes": 7}
     assert described == [100, 7, 0, 1, 2, 3, 4, 5, 6]  # meme 7 not described twice
+
+
+@pytest.mark.asyncio
+async def test_flow_retries_the_same_meme_after_a_short_rate_limit(monkeypatch, silent_alert):
+    answers = [("rate_limited", 10.0), ("rate_limited", 10.0), "ok", ("rate_limited", 900.0)]
+    tried = []
+
+    async def usable(_log):
+        return ("key",)
+
+    async def memes(limit):
+        return [{"id": i, "ocr_result": None} for i in (1, 2, 3)]
+
+    async def no_candidates(limit):
+        return []
+
+    async def used_today():
+        return len(tried)
+
+    async def fake_describe(meme_row, log, *, deadline, keys):
+        tried.append(meme_row["id"])
+        return answers[len(tried) - 1]
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(describe_memes, "get_run_logger", _Log)
+    monkeypatch.setattr(describe_memes, "get_configured_openrouter_keys", lambda: ("key",))
+    monkeypatch.setattr(describe_memes, "get_usable_openrouter_keys", usable)
+    monkeypatch.setattr(describe_memes, "get_crosspost_candidates_to_describe", no_candidates)
+    monkeypatch.setattr(describe_memes, "get_memes_to_describe", memes)
+    monkeypatch.setattr(describe_memes, "get_free_requests_used_today", used_today)
+    monkeypatch.setattr(describe_memes, "run_attempt_cap", lambda *_a: 100)
+    monkeypatch.setattr(describe_memes, "describe_single_meme", fake_describe)
+    monkeypatch.setattr(describe_memes.asyncio, "sleep", no_sleep)
+
+    await describe_memes.describe_memes_flow.fn()
+
+    # Meme 1 is retried until it works; a long cooldown on meme 2 ends the batch.
+    assert tried == [1, 1, 1, 2]
+    assert silent_alert == [1]

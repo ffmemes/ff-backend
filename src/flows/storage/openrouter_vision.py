@@ -20,6 +20,7 @@ OPENROUTER_FREE_TIER_DAILY_REQUEST_BUDGET = 45
 OPENROUTER_FREE_REQUEST_COUNTER_TTL_SECONDS = 60 * 60 * 48
 OPENROUTER_FREE_STATS_TTL_SECONDS = 60 * 60 * 24 * 14
 OPENROUTER_DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 60 * 15
+OPENROUTER_MIN_RATE_LIMIT_COOLDOWN_SECONDS = 10
 OPENROUTER_MAX_RATE_LIMIT_COOLDOWN_SECONDS = 60 * 60
 OPENROUTER_TRANSIENT_MODEL_COOLDOWN_SECONDS = 60 * 15
 OPENROUTER_FORBIDDEN_MODEL_COOLDOWN_SECONDS = 60 * 60 * 6
@@ -29,15 +30,18 @@ OPENROUTER_FORBIDDEN_MODEL_COOLDOWN_SECONDS = 60 * 60 * 6
 # lifetime purchases for 1,000 req/day (vs 50/day without).
 # See specs/describe-memes.md for full OpenRouter constraints.
 #
-# Verified available on OpenRouter API as of 2026-10-30 (see specs/describe-memes.md).
+# Verified available on OpenRouter API as of 2026-12-23 (see specs/describe-memes.md).
 # Ordered by preference. Falls back to next model on 429/403/timeout/bad response.
 # Transient failures set Redis cooldowns so later memes/runs try other free models.
 VISION_MODELS = [
-    "dots-studio/dots-3-note-preview:free",  # best OCR in 2026-10-30 test, keeps typos
     "nvidia/nemotron-3.5-super-vl:free",  # fast, reliable; may "fix" misspelled text
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",  # accurate, often malformed JSON
+    # Accurate, but ~85% of calls get 429 with Retry-After: 1 (2026-12-23), so it goes
+    # after the Nvidia models and the batch retries it (see describe_memes_flow).
+    "particle-ai/particle-1:free",
     "google/gemma-4-31b-it:free",  # 429 on every test call; kept for off-peak windows
     "google/gemma-4-26b-a4b-it:free",  # same as above
+    # dots-studio/dots-3-note-preview:free returns HTTP 404 (removed by 2026-12-18).
     # inclusionai/ling-3.0-flash-vl:free returns HTTP 404 (removed, 2026-09-24).
     # thinkingmachines/inkling*:free return 403 "only available on agentic harnesses".
     # Gemma 3 free vision fallbacks are no longer listed by OpenRouter.
@@ -203,7 +207,7 @@ def _rate_limit_cooldown_seconds(raw_retry_after: float | None) -> int:
         return OPENROUTER_DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS
     return int(
         min(
-            max(retry_after, 60.0),
+            max(retry_after, OPENROUTER_MIN_RATE_LIMIT_COOLDOWN_SECONDS),
             OPENROUTER_MAX_RATE_LIMIT_COOLDOWN_SECONDS,
         )
     )

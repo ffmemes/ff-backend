@@ -103,19 +103,29 @@ failure notification hook.
 
 ## Model Chain
 
-Current production chain (re-benchmarked 2026-10-30):
+Current production chain (checked 2026-12-23):
 
 ```python
 [
-    "dots-studio/dots-3-note-preview:free",
     "nvidia/nemotron-3.5-super-vl:free",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "particle-ai/particle-1:free",
     "google/gemma-4-31b-it:free",
     "google/gemma-4-26b-a4b-it:free",
 ]
 ```
 
-Benchmark: every free image-input model from `GET /api/v1/models`
+**December 2026 outage.** From 2026-12-18 15:31 UTC nothing was described: `dots` was
+removed (404), both Nvidia models answered 503 ("content safety screening is temporarily
+unavailable", an Nvidia-side fault) and Gemma stayed at 429. Runs still ended as Completed.
+Since then:
+
+- `particle-1` joined the chain. It reads Russian and English text well, but most calls get
+  429 with `Retry-After: 1` (3 of 20 answered on 2026-12-23). A wait of up to 60 s is retried
+  within the batch instead of ending it, up to the run's attempt cap.
+- The admin chat gets one message a day while nothing has been described for 24 hours.
+
+Benchmark of 2026-10-30: every free image-input model from `GET /api/v1/models`
 (`pricing.prompt == pricing.completion == 0`), 10 real memes (5 Russian,
 4 English, 1 text-free), production prompt and payload. Accuracy is
 normalized character similarity to hand-checked text, watermark excluded.
@@ -128,12 +138,12 @@ normalized character similarity to hand-checked text, watermark excluded.
 | gemma-4-31b-it / 26b-a4b-it | 0/10 (429) | - | - | - | - |
 | inkling / inkling-small | 0/10 (403) | - | - | - | - |
 
-dots is first: best accuracy, keeps intentional misspellings, always valid JSON.
-super-vl is the reliable fast fallback, though it "corrects" misspelled
+dots was first until it was removed. super-vl is fast and reliable, though it "corrects" misspelled
 Cyrillic text. nano-omni is accurate but often emits malformed JSON (each bad
 response burns a request). Gemma stays last for off-peak windows.
 
-Excluded: `inclusionai/ling-3.0-flash-vl:free` (HTTP 404 since 2026-09-24;
+Excluded: `dots-studio/dots-3-note-preview:free` (HTTP 404 since 2026-12-18),
+`inclusionai/ling-3.0-flash-vl:free` (HTTP 404 since 2026-09-24;
 it was first in the chain and wasted ~45% of daily attempts),
 `thinkingmachines/inkling*:free` (403, "only available on agentic harnesses"),
 `nvidia/nemotron-3.5-content-safety:free` (guardrail classifier), Gemma 3 and
