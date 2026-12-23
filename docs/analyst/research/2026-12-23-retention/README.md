@@ -1,0 +1,35 @@
+# Retention research, 2026-12-23
+
+Question from the owner: what brings a person back to the bot on a later day, and what drives people away? Production data, read-only. Segment `user` unless a report says otherwise. Intervals are 95%.
+
+| Report | Question | Answer in one line |
+|---|---|---|
+| [sources-and-return.md](sources-and-return.md) | Do some channels bring people back? | Cannot be measured: the effect of a channel does not repeat between two halves of a year. Like rate per channel does repeat, so judge channels by likes. |
+| [source-supply.md](source-supply.md) | How do channels get in, and is the feed fair to good ones? | New channels come almost only from the weekly poll. Switched-off channels leave 26.9k memes in the feed. |
+| [feed-algorithm.md](feed-algorithm.md) | Does the feed get stuck in one channel? | Yes, nothing limited it. A repeat costs about 1 pp of likes and does not end sessions. |
+| [cold-start.md](cold-start.md) | Where do newcomers leave? | 47% of first sessions end at meme 1. Adaptation started at meme 16, not at meme 6. |
+| [power-users.md](power-users.md) | Who are the power users? | About 150 people, moderators included, 130 of them from 2024. |
+| [blocks-and-lifecycle.md](blocks-and-lifecycle.md) | Do pushes cause blocks? | Late ones do. Pushes after 15 minutes and 24 hours do not. 26% of newcomers block within an hour, before any push. |
+
+## What followed from it
+
+| Finding | Outcome |
+|---|---|
+| Repeats and one-channel runs | Shipped: a channel returns after three other channels (decision log, 2026-12-23) |
+| New users adapted ten memes late | Shipped with the same change |
+| No record of what was queued and why | New table `recommendation_batch` |
+| The parser put the channel language and raw caption back on existing memes | Fixed in #445, 2,978 languages and 12,991 captions repaired |
+| No vision model had answered since 2026-12-18 | Fixed in #442, with a daily alert |
+| Channels `c4misc` and `gundomrays` get clearly fewer likes from the same people | Snoozed |
+| Lifecycle states | View `v_user_lifecycle` |
+| Pushes: frequency, hour, streaks | Not worth tuning: no measurable effect on return at 7 or 28 days |
+| A monthly meme for former heavy users: +10.5 pp return, +1.3 pp blocks (group chosen after seeing the data) | Hypothesis, needs a new test and the owner's approval |
+
+## Method notes worth keeping
+
+- Count a return as caused by a push only when the push was opened within 15 minutes.
+- `user_tg.deep_link` is not the origin of a user. It is overwritten when they tap their own share link. Use the first row in `user_deep_link_log`.
+- Segment `user` leaves out moderators, who are almost half of the power users.
+- About 3,300 first-session showings of one meme are needed to judge it by return, so judge meme properties, not single memes.
+
+The reports were written by AI agents and checked by the main agent. The scripts stay outside the repository because their extracts contain user ids.

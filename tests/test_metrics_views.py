@@ -12,6 +12,7 @@ from tests.factories import (
     create_meme_source,
     create_user,
     create_user_language,
+    create_user_stats,
 )
 
 SHARER, FRIEND, BOT = 10501, 10502, 10503
@@ -137,3 +138,44 @@ async def test_new_user_and_experiment_user():
     eu = (await _rows("SELECT * FROM v_experiment_user WHERE experiment_id = 'metrics_test'"))[0]
     assert (eu["memes_sent"], eu["reactions"], eu["likes"], eu["sessions"]) == (7, 6, 5, 3)
     assert eu["memes_per_session"] == 2
+
+
+@pytest.mark.parametrize(
+    ("signup_days", "last_tap_days", "taps", "blocked", "expected"),
+    [
+        (3, None, 0, False, "new"),
+        (3, None, 0, True, "churned"),
+        (10, None, 0, False, "churned"),  # never tapped
+        (400, 27, 5, False, "active"),
+        (400, 29, 5, False, "dormant"),
+        (400, 200, 29, False, "churned"),
+        (400, 200, 30, False, "dormant"),
+        (900, 366, 5000, False, "churned"),
+    ],
+)
+async def test_user_lifecycle(signup_days, last_tap_days, taps, blocked, expected):
+    async with engine.begin() as conn:
+        await create_user_stats(conn, SHARER, nlikes=taps)
+        await conn.execute(
+            text(
+                """
+                UPDATE "user" SET created_at = now() - :signup * interval '1 day',
+                    blocked_bot_at = CASE WHEN :blocked THEN now() END WHERE id = :u
+                """
+            ),
+            {"signup": signup_days, "blocked": blocked, "u": SHARER},
+        )
+        await conn.execute(
+            text(
+                """
+                UPDATE user_stats
+                SET last_reaction_at = now() - CAST(:d AS int) * interval '1 day'
+                WHERE user_id = :u
+                """
+            ),
+            {"d": last_tap_days, "u": SHARER},
+        )
+        state = await conn.scalar(
+            text("SELECT lifecycle FROM v_user_lifecycle WHERE user_id = :u"), {"u": SHARER}
+        )
+    assert state == expected
