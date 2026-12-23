@@ -7,7 +7,7 @@ from sqlalchemy import text
 from src import redis
 from src.config import settings
 from src.database import fetch_all, fetch_one
-from src.recommendations.blender import blend
+from src.recommendations.blender import SOURCE_GAP, blend
 from src.recommendations.candidates import CandidatesRetriever
 from src.recommendations.pipeline import (
     LOW_SENT_LIVE_REJECTED_SQL,
@@ -15,10 +15,13 @@ from src.recommendations.pipeline import (
     RecommendationBatchRequest,
     record_recommendation_batch_diagnostics,
 )
+from src.recommendations.service import log_recommendation_batch
 from src.storage.schemas import MemeData
 from src.tgbot.constants import UserType
 from src.tgbot.user_info import get_user_info
 
+# New users refill at this length: at 8, a meme was picked about 10 sends before it was shown.
+COLD_START_REFILL_AT = 2
 COLD_START_RECOMMENDED_BY = frozenset(
     {
         "cold_start_explore",
@@ -229,12 +232,13 @@ async def check_queue(user_id: int) -> bool:
         queue_length = await redis.get_meme_queue_length_by_key(queue_key)
 
         if queue_length <= 8:
-            # Cold start: small batches so maturity stage re-plans as nmemes_sent
-            # grows (explore → adapt). A single limit=15 fill at nmemes_sent=0
-            # used to leave users stuck on explore_guarded for the whole queue.
+            # Cold start: small batches and a short queue, so the plan follows
+            # nmemes_sent (explore → adapt) and adapt sees the latest reactions.
             user_info = await get_user_info(user_id)
-            nmemes_sent = int(user_info.get("nmemes_sent") or 0)
-            limit = 5 if nmemes_sent < 30 else 15
+            is_new = int(user_info.get("nmemes_sent") or 0) < 30
+            if is_new and queue_length > COLD_START_REFILL_AT:
+                return True
+            limit = 5 if is_new else 15
             await generate_recommendations(user_id, limit=limit)
     except Exception:
         # DB connection errors (pool exhaustion, connection killed mid-query)
@@ -312,6 +316,7 @@ async def generate_recommendations(
             cold_start_account_too_old=cold_start_account_too_old,
             user_type=None if user_type is None else user_type.value,
             meme_ids_in_queue=meme_ids_in_queue,
+            queue_tail_sources=[m.get("meme_source_id") for m in memes_in_queue[-SOURCE_GAP:]],
             random_seed=random_seed,
             cold_start_nsessions_gate_enabled=settings.COLD_START_NSESSIONS_GATE_ENABLED,
             cold_start_candidate_guardrails_enabled=(
@@ -325,6 +330,12 @@ async def generate_recommendations(
         if len(candidates) > 0:
             await redis.add_memes_to_queue_by_key(queue_key, candidates)
             result.diagnostics.enqueued_count = len(candidates)
+            await log_recommendation_batch(
+                user_id,
+                stage=result.diagnostics.maturity_stage or "low_sent",
+                queue_len=len(memes_in_queue),
+                candidates=candidates,
+            )
     except Exception as error:
         result.diagnostics.outcome = "enqueue_failure"
         result.diagnostics.error_type = type(error).__name__

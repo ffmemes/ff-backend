@@ -18,6 +18,7 @@ from src.feed_turn.planner import (
 )
 from src.observability.sentry import sentry_log_extra
 from src.recommendations.blender import blend as default_blend
+from src.recommendations.blender import space_by_source
 from src.recommendations.candidates import CandidatesRetriever
 from src.recommendations.utils import (
     exclude_meme_ids_sql_filter,
@@ -25,6 +26,8 @@ from src.recommendations.utils import (
 
 logger = logging.getLogger(__name__)
 
+# Take this many times more candidates than needed, so spacing has other sources to use.
+SPACING_OVERFETCH = 3
 # A moderator skip means "don't spend another moderator on this meme": the pool
 # holds unseen memes and memes with at least as many likes as dislikes, until
 # they have enough reactions for the regular engines.
@@ -70,6 +73,7 @@ class RecommendationBatchRequest:
     cold_start_account_too_old: bool = False
     user_type: str | None = None
     meme_ids_in_queue: Sequence[int] = field(default_factory=tuple)
+    queue_tail_sources: Sequence[int | None] = field(default_factory=tuple)
     random_seed: int | None = None
     cold_start_nsessions_gate_enabled: bool = False
     cold_start_candidate_guardrails_enabled: bool = False
@@ -223,6 +227,7 @@ class RecommendationBatchPipeline:
             diagnostics.error_type = type(error).__name__
             record_recommendation_batch_diagnostics(diagnostics)
             raise
+        selected = space_by_source(selected, request.queue_tail_sources, request.limit)
         diagnostics.duration_ms = _elapsed_ms(started_at)
         diagnostics.selected_count = len(selected)
         return RecommendationBatchResult(selected=selected, diagnostics=diagnostics)
@@ -244,12 +249,18 @@ class RecommendationBatchPipeline:
                 exclude_ids=list(request.meme_ids_in_queue),
             )
 
-        candidates = await self._get_low_sent_candidates(
-            request.user_id,
+        # The pool is ordered by meme id, so posts of one channel sit next to each other.
+        candidates = space_by_source(
+            await self._get_low_sent_candidates(
+                request.user_id,
+                quota * SPACING_OVERFETCH,
+                list(request.meme_ids_in_queue),
+                diagnostics,
+            ),
+            request.queue_tail_sources,
             quota,
-            list(request.meme_ids_in_queue),
-            diagnostics,
         )
+        diagnostics.low_sent_count = len(candidates)
         exclude_ids = list(request.meme_ids_in_queue)
         exclude_ids.extend(_candidate_ids(candidates))
 
@@ -318,9 +329,10 @@ class RecommendationBatchPipeline:
             candidates_dict,
             weights,
             dict(plan.fixed_pos),
-            limit,
+            limit * SPACING_OVERFETCH,
             request.random_seed,
         )
+        blended = space_by_source(blended, request.queue_tail_sources, limit)
         if blended:
             return blended
 
@@ -353,15 +365,17 @@ class RecommendationBatchPipeline:
             candidates = await self._fetch_engine(
                 engine,
                 request.user_id,
-                segment_limit,
+                segment_limit * SPACING_OVERFETCH,
                 segment_exclude_ids,
                 diagnostics,
                 **kwargs,
             )
             excluded = set(segment_exclude_ids)
-            candidates = [
-                candidate for candidate in candidates if candidate.get("id") not in excluded
-            ]
+            candidates = space_by_source(
+                [candidate for candidate in candidates if candidate.get("id") not in excluded],
+                [*request.queue_tail_sources, *(item.get("meme_source_id") for item in selected)],
+                segment_limit,
+            )
             if candidates:
                 selected.extend(candidates)
                 segment_exclude_ids.extend(_candidate_ids(candidates))
@@ -576,7 +590,6 @@ class RecommendationBatchPipeline:
                     exclude_ids,
                 ),
             )
-            diagnostics.low_sent_count = len(candidates)
             return candidates
 
         candidates = await self._fetch_query_pool(
@@ -585,7 +598,6 @@ class RecommendationBatchPipeline:
             {"user_id": user_id, "limit": limit, **_exclude_params(exclude_ids)},
             diagnostics,
         )
-        diagnostics.low_sent_count = len(candidates)
         return candidates
 
     async def _get_last_resort_candidates(
@@ -639,6 +651,7 @@ def _low_sent_query(exclude_ids: list[int]) -> str:
             M.type,
             M.telegram_file_id,
             M.caption,
+            M.meme_source_id,
             'low_sent_pool' AS recommended_by,
             COALESCE(MS.nlikes, 0) AS nlikes
         FROM meme M
@@ -672,6 +685,7 @@ def _last_resort_query(exclude_ids: list[int]) -> str:
             M.type,
             M.telegram_file_id,
             M.caption,
+            M.meme_source_id,
             'last_resort' AS recommended_by,
             COALESCE(MS.nlikes, 0) AS nlikes
         FROM meme M

@@ -7,6 +7,7 @@ from src.feed_turn.planner import MATURE_BLEND_WEIGHTS
 from src.recommendations.candidates import CandidatesRetriever
 from src.recommendations.meme_queue import (
     _cold_start_allowed_by_realtime_state,
+    check_queue,
     generate_recommendations,
     get_next_meme_for_user,
 )
@@ -882,3 +883,31 @@ async def test_gate_on_missing_nsessions_treated_as_zero():
             TEST_USER_ID, 10, nmemes_sent=4, retriever=retriever
         )
     assert candidates[0]["recommended_by"] == "cold_start_explore"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("nmemes_sent", "queue_length", "expected_limit"),
+    [(4, 3, None), (4, 2, 5), (29, 8, None), (30, 8, 15), (30, 9, None)],
+)
+async def test_new_users_refill_late_so_the_plan_sees_their_reactions(
+    nmemes_sent, queue_length, expected_limit
+):
+    queue = "src.recommendations.meme_queue"
+    with (
+        _patch_user_info(nmemes_sent=nmemes_sent),
+        patch(f"{queue}.redis.redis_client.set", new_callable=AsyncMock, return_value=True),
+        patch(f"{queue}.redis.redis_client.delete", new_callable=AsyncMock),
+        patch(
+            f"{queue}.redis.get_meme_queue_length_by_key",
+            new_callable=AsyncMock,
+            return_value=queue_length,
+        ),
+        patch(f"{queue}.generate_recommendations", new_callable=AsyncMock) as generate,
+    ):
+        assert await check_queue(TEST_USER_ID)
+
+    if expected_limit is None:
+        generate.assert_not_awaited()
+    else:
+        generate.assert_awaited_once_with(TEST_USER_ID, limit=expected_limit)

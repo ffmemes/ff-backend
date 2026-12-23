@@ -9,6 +9,7 @@ from src.database import (
     execute,
     fetch_all,
     meme,
+    recommendation_batch,
     user,
     user_meme_reaction,
     user_meme_reaction_merged,
@@ -147,3 +148,21 @@ async def get_user_reactions_for_meme_ids(
         .where(user_meme_reaction.c.meme_id.in_(meme_ids))
     )
     return await fetch_all(select_statement)
+
+
+async def log_recommendation_batch(
+    user_id: int,
+    stage: str,
+    queue_len: int,
+    candidates: list[dict[str, Any]],
+) -> None:
+    """Record what was queued or pushed. Analytics only: a failure never blocks the feed."""
+    try:
+        items = [[c["id"], c.get("recommended_by"), c.get("nlikes")] for c in candidates]
+        await execute(
+            insert(recommendation_batch).values(
+                user_id=user_id, stage=stage, queue_len=queue_len, items=items
+            )
+        )
+    except Exception:
+        logging.warning("recommendation batch log failed for user %d", user_id, exc_info=True)

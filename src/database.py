@@ -773,6 +773,20 @@ push_content_control = Table(
     Column("pause_reason", String),
 )
 
+# One row per queue refill (stage = maturity stage or low_sent) or push (push_15m, push_24h, ...).
+# items: [[meme_id, engine, nlikes at that moment], ...] in queue order.
+# ponytail: no retention job, about 1 MB a day; delete old rows if the table outgrows its use.
+recommendation_batch = Table(
+    "recommendation_batch",
+    metadata,
+    Column("id", BigInteger, Identity(), primary_key=True),
+    Column("created_at", DateTime, nullable=False, server_default=text("timezone('UTC', now())")),
+    Column("user_id", ForeignKey("user.id", ondelete="CASCADE"), nullable=False),
+    Column("stage", String, nullable=False),
+    Column("queue_len", SmallInteger, nullable=False),
+    Column("items", JSONB, nullable=False),
+)
+
 push_content_opportunity = Table(
     "push_content_opportunity",
     metadata,

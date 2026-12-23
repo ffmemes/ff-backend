@@ -14,6 +14,7 @@ from src.broadcasts.service import (
 from src.config import settings
 from src.flows.hooks import notify_telegram_on_failure
 from src.recommendations.broadcast_pick import pick_reengagement_meme
+from src.recommendations.service import log_recommendation_batch
 from src.tgbot.bot import bot
 from src.tgbot.senders.meme import send_meme_to_user
 
@@ -33,32 +34,25 @@ _BROADCAST_FLOW_OPTS = dict(
 )
 
 
-async def _send_to_user(
-    user_id: int,
-    *,
-    broadcast_label: str | None = None,
-) -> None:
+async def _send_to_user(user_id: int, step: str) -> None:
     # HQ pick (affinity + proven LR) when enabled; else feed-queue fallback.
     # recommended_by is broadcast_reengagement_hq vs broadcast_reengagement
     # so we can measure push effectiveness separately from in-session feed.
     meme, picked_label = await pick_reengagement_meme(user_id)
     if meme:
-        await send_meme_to_user(
-            bot,
-            user_id,
-            meme,
-            recommended_by=broadcast_label or picked_label,
-        )
+        sent = await send_meme_to_user(bot, user_id, meme, recommended_by=picked_label)
+        if sent:
+            await log_recommendation_batch(user_id, f"push_{step}", 0, [meme.model_dump()])
 
 
-async def broadcast_next_meme_to_users(user_ids: list[int]):
+async def broadcast_next_meme_to_users(user_ids: list[int], step: str):
     logger = get_run_logger()
     logger.info(f"Going to sent next meme to {len(user_ids)} users")
 
     for user_id in user_ids:
         try:
             await asyncio.wait_for(
-                _send_to_user(user_id),
+                _send_to_user(user_id, step),
                 timeout=20,
             )
             logger.info(f"Sent meme to #{user_id}")
@@ -89,7 +83,7 @@ async def _broadcast_cadence_step(step: str, from_minutes_ago: int, to_minutes_a
                 get_run_logger().exception("Weekly opportunity failed for user %s", user_id)
             await asyncio.sleep(0.2)
         return
-    await broadcast_next_meme_to_users(user_ids)
+    await broadcast_next_meme_to_users(user_ids, step)
 
 
 @flow(**_BROADCAST_FLOW_OPTS)

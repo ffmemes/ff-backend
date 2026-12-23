@@ -82,7 +82,7 @@ def _unseen_memes_query(
 
         SELECT
             M.id
-            , M.type, M.telegram_file_id, M.caption
+            , M.type, M.telegram_file_id, M.caption, M.meme_source_id
             , :recommended_by AS recommended_by
             , MS.nlikes
 
@@ -338,7 +338,7 @@ async def goat(
 
         SELECT
             M.id
-           , M.type, M.telegram_file_id, M.caption
+           , M.type, M.telegram_file_id, M.caption, M.meme_source_id
            , 'goat' AS recommended_by
            , COALESCE(SCORES.nlikes, 0) AS nlikes
         FROM meme M
@@ -388,7 +388,7 @@ async def get_recently_liked(
 
         SELECT
             M.id
-            , M.type, M.telegram_file_id, M.caption
+            , M.type, M.telegram_file_id, M.caption, M.meme_source_id
             , 'recently_liked' AS recommended_by
             , COALESCE(MS.nlikes, 0) AS nlikes
 
@@ -493,6 +493,7 @@ async def cold_start_adapt(
     Used for memes 6-15 (early personalization).
     """
 
+    score = "-1 * GREATEST(COALESCE(RR.raw_weight, 0) + 0.5, 0.1) * MS.lr_smoothed"
     query = _unseen_memes_query(
         ctes="""recent_reactions AS (
             SELECT
@@ -516,9 +517,13 @@ async def cold_start_adapt(
                 AND MS.nmemes_sent >= 10
                 {TEXT_LIGHT_OCR_FILTER_SQL}
                 {_cold_start_guardrail_source_filter(candidate_guardrails_enabled)}""",
-        order_by="""-1
-            * GREATEST(COALESCE(RR.raw_weight, 0) + 0.5, 0.1)
-            * MS.lr_smoothed""",
+        # Best two memes of every source first, then the next two, and so on: the weight
+        # has no cap, so one liked source used to fill the whole list.
+        order_by=f"""(ROW_NUMBER() OVER (
+                PARTITION BY MS.meme_source_id
+                ORDER BY {score}, MS.meme_id
+            ) - 1) / 2,
+            {score}""",
         exclude_meme_ids=exclude_meme_ids,
     )
     return await fetch_all(

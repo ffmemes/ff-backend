@@ -459,3 +459,45 @@ async def test_moderator_low_sent_candidates_are_prepended():
     )
 
     assert _ids(result.selected) == [901, 902, 101, 102]
+
+
+def _run(engine: str, sources: list[int], start_id: int = 1) -> list[dict[str, Any]]:
+    return [_meme(start_id + i, engine, source) for i, source in enumerate(sources)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("overrides", "engines", "low_sent"),
+    [
+        ({"nmemes_sent": 200}, {"lr_smoothed": [1] * 5, "goat": [2, 3, 4, 9]}, []),
+        (
+            {"nmemes_sent": 8, "nsessions": 1},
+            {"cold_start_adapt": [1, 1, 1, 1, 1, 2, 3, 4, 9]},
+            [],
+        ),
+        (
+            {"nmemes_sent": 200, "user_type": "moderator"},
+            {"lr_smoothed": [1] * 5, "goat": [2, 3, 4, 9]},
+            [5, 5, 5, 5, 6, 7, 8],
+        ),
+    ],
+)
+async def test_batch_never_repeats_a_source_within_three_memes(overrides, engines, low_sent):
+    async def low_sent_fetcher(request, limit, exclude_meme_ids):
+        del request, exclude_meme_ids
+        return _run("low_sent_pool", low_sent, start_id=900)[:limit]
+
+    retriever = FakeRetriever(
+        {
+            engine: _run(engine, sources, start_id=100 * n)
+            for n, (engine, sources) in enumerate(engines.items(), start=1)
+        }
+    )
+
+    result = await _pipeline(retriever, low_sent_fetcher=low_sent_fetcher).run(
+        _request(queue_tail_sources=[2, 3, 1], **overrides)
+    )
+
+    shown = [2, 3, 1] + [item["meme_source_id"] for item in result.selected]
+    assert len(result.selected) == 5
+    assert all(source not in shown[max(0, i - 3) : i] for i, source in enumerate(shown)), shown
