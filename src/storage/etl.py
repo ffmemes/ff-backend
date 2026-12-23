@@ -373,7 +373,7 @@ async def etl_memes_from_raw_telegram_posts(
         },
     )
 
-    await update_or_create_memes(transformed_memes, memes_not_in_memes_table)
+    await create_new_memes(transformed_memes, memes_not_in_memes_table)
 
 
 async def etl_memes_from_raw_vk_posts(
@@ -528,10 +528,15 @@ async def etl_memes_from_raw_vk_posts(
         },
     )
 
-    await update_or_create_memes(transformed_memes, memes_not_in_memes_table)
+    await create_new_memes(transformed_memes, memes_not_in_memes_table)
 
 
-async def update_or_create_memes(transformed_memes, memes_not_in_memes_table):
+async def create_new_memes(transformed_memes, memes_not_in_memes_table):
+    """Insert posts that have no meme yet.
+
+    Existing memes stay as they are: the caption filter and the OCR correct caption and
+    language after the insert, and writing the raw post again would undo both.
+    """
     create_these_memes = [
         m
         for m in transformed_memes
@@ -547,27 +552,6 @@ async def update_or_create_memes(transformed_memes, memes_not_in_memes_table):
             )
         )
         await execute(stmt)
-
-    update_these_memes = [
-        m
-        for m in transformed_memes
-        if {"meme_source_id": m["meme_source_id"], "raw_meme_id": m["raw_meme_id"]}
-        not in memes_not_in_memes_table
-    ]
-
-    # Only update metadata — never overwrite status on existing memes.
-    # This prevents resetting ok/duplicate memes back to 'created'.
-    for m in update_these_memes:
-        await execute(
-            meme.update()
-            .where(meme.c.meme_source_id == m["meme_source_id"])
-            .where(meme.c.raw_meme_id == m["raw_meme_id"])
-            .values(
-                caption=m.get("caption"),
-                language_code=m.get("language_code"),
-                published_at=m.get("published_at"),
-            ),
-        )
 
     # Retry broken uploads: reset broken_content_link → created so the upload
     # pipeline picks them up again. Excludes Instagram — the IG parser was
