@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from time import perf_counter
 
 from telegram import Bot, InlineKeyboardMarkup, Message, Update
 from telegram.error import BadRequest, Forbidden, NetworkError, TimedOut
@@ -22,6 +23,7 @@ from src.tgbot.user_info import get_user_info
 
 logger = logging.getLogger(__name__)
 
+SLOW_TELEGRAM_CALL = 0.8  # seconds; tells a slow Telegram from a slow bot
 QUEUE_REFILL_BACKOFF = 0.3  # seconds to wait when queue refill is in progress
 
 
@@ -90,6 +92,7 @@ async def next_message(
         )
         meme.caption = prepared.caption
 
+        started_at = perf_counter()
         try:
             if should_replace_previous and previous_message is not None:
                 msg = await _replace_previous_message(
@@ -112,6 +115,9 @@ async def next_message(
             )
             raise
 
+        waited = perf_counter() - started_at
+        if waited > SLOW_TELEGRAM_CALL:
+            logger.info("Telegram took %.2f s to show meme %s", waited, meme.id)
         await create_user_meme_reaction(user_id, meme.id, meme.recommended_by)
         asyncio.create_task(meme_queue.check_queue(user_id))
         return msg
@@ -136,25 +142,23 @@ async def _replace_previous_message(
     reply_markup: InlineKeyboardMarkup | None,
 ) -> Message:
     try:
-        edited_message = await edit_last_message_with_meme(previous_message, meme, reply_markup)
+        return await edit_last_message_with_meme(previous_message, meme, reply_markup)
     except BadRequest as error:
-        if _is_missing_message_error(error):
-            logger.info(
-                "Previous message for meme %s is missing (error: %s). Sending new message instead.",
-                meme.id,
-                error,
-            )
-            edited_message = None
-        else:
+        if not _is_missing_message_error(error):
             raise
-
-    if edited_message is not None:
-        return edited_message
+        edit_error = error
 
     try:
         await previous_message.delete()
-    except (BadRequest, Forbidden):
-        pass
+        old_message = "deleted"
+    except (BadRequest, Forbidden) as error:
+        old_message = f"left in the chat ({error})"
+    logger.info(
+        "Telegram refused to edit a message sent at %s: %s. Old message %s, sending a new one.",
+        previous_message.date,
+        edit_error,
+        old_message,
+    )
 
     return await send_new_message_with_meme(
         bot,
