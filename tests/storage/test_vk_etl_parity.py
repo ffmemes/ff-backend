@@ -11,10 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from src.database import engine, fetch_one, meme, meme_raw_vk, meme_source
 from src.storage import etl as vk_etl
 from src.storage.constants import MemeSourceStatus, MemeSourceType
-from src.storage.etl import etl_memes_from_raw_vk_posts, insert_parsed_posts_from_vk
+from src.storage.etl import (
+    create_new_memes,
+    etl_memes_from_raw_vk_posts,
+    insert_parsed_posts_from_vk,
+)
 from src.storage.parsers.schemas import VkGroupPostParsingResult
 from src.storage.service import get_unloaded_vk_memes
-from tests.factories import TEST_ID_START, cleanup_test_data, create_meme_source
+from tests.factories import TEST_ID_START, cleanup_test_data, create_meme, create_meme_source
 
 IN_MODERATION_SOURCE_ID = TEST_ID_START + 3100
 ENABLED_SOURCE_ID = TEST_ID_START + 3101
@@ -69,11 +73,11 @@ async def test_vk_etl_sql_requires_parsing_enabled(monkeypatch):
         captured.append((str(query), params))
         return []
 
-    async def fake_update_or_create(transformed, missing):
+    async def fake_create_new_memes(transformed, missing):
         return None
 
     monkeypatch.setattr(vk_etl, "fetch_all", fake_fetch_all)
-    monkeypatch.setattr(vk_etl, "update_or_create_memes", fake_update_or_create)
+    monkeypatch.setattr(vk_etl, "create_new_memes", fake_create_new_memes)
 
     await etl_memes_from_raw_vk_posts(fresh_only=True)
 
@@ -217,3 +221,38 @@ async def test_parse_vk_source_calls_auto_snooze(monkeypatch):
 
     vk_flow.maybe_auto_snooze_source.assert_awaited_once_with(42, 1)
     vk_flow.insert_parsed_posts_from_vk.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_etl_keeps_corrected_caption_and_language(conn: AsyncConnection):
+    """The parser sees a post for a day; it used to put the raw caption and language back."""
+    await create_meme_source(conn, id=ENABLED_SOURCE_ID, language_code="ru")
+    known = await create_meme(
+        conn, id=TEST_ID_START + 3110, meme_source_id=ENABLED_SOURCE_ID, language_code="en"
+    )
+    await conn.commit()
+    post = {
+        "meme_source_id": ENABLED_SOURCE_ID,
+        "caption": "me_irl @other_channel",
+        "status": "created",
+        "type": "image",
+        "language_code": "ru",
+        "published_at": datetime.utcnow(),
+    }
+    new_raw_id = TEST_ID_START + 3111
+    missing = [{"meme_source_id": ENABLED_SOURCE_ID, "raw_meme_id": new_raw_id}]
+
+    await create_new_memes(
+        [{**post, "raw_meme_id": known["raw_meme_id"]}, {**post, "raw_meme_id": new_raw_id}],
+        missing,
+    )
+
+    rows = await conn.execute(
+        select(meme.c.raw_meme_id, meme.c.language_code, meme.c.caption).where(
+            meme.c.meme_source_id == ENABLED_SOURCE_ID
+        )
+    )
+    assert {row.raw_meme_id: (row.language_code, row.caption) for row in rows} == {
+        known["raw_meme_id"]: ("en", None),
+        new_raw_id: ("ru", "me_irl @other_channel"),
+    }
