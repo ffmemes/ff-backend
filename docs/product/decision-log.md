@@ -33,6 +33,24 @@ No A/B test: at about 200 weekly users the effect on return cannot be detected, 
 | Like rate, regular users | 45.7% | not below 44% |
 | New users who reach 5 memes | see `docs/analyst/onboarding-funnel.sql` | not lower |
 
+## 2026-12-23: a meme keeps its own language, two weak sources are off
+
+**Observed**
+
+- The parser put the source's language and raw caption back on a meme at every pass, over the language read from the picture. 2,978 memes had the wrong language and 12,991 a raw caption.
+- People who read only Russian like English-text memes from Russian channels less: 31% against 41%, -5.8 pp [-10.2, -3.2] in the same person.
+- `c4misc` and `gundomrays` get clearly fewer likes than other sources from the same people.
+- Uzbek-app users: 0 power users of 428, 58% block within a day. There are only four live Uzbek humour channels, all video with ads.
+
+**Decided**
+
+1. The parser only adds new memes, it never rewrites existing ones (#445). Old values were repaired once in production.
+2. `c4misc` and `gundomrays` are snoozed (801 memes). To undo, set `parsing_enabled` with `scripts/admin/advance_source.py`.
+3. No Uzbek section for now.
+4. Lifecycle (`new`, `active`, `dormant`, `churned`) is the view `v_user_lifecycle`. It is separate from the role in `user.type`, so no rule for moderators or blocked users changes.
+
+**First effect.** In a simulation on the same day about a third of the memes picked for nine active users were repaired ones that had been hidden from them.
+
 ## 2026-12-22: the share button sends the meme itself
 
 **Trigger.** Dan pressed the share button and the friend's chat got a link with "Посмотри мем".

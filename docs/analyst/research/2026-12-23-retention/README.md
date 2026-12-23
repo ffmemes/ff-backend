@@ -8,8 +8,11 @@ Question from the owner: what brings a person back to the bot on a later day, an
 | [source-supply.md](source-supply.md) | How do channels get in, and is the feed fair to good ones? | New channels come almost only from the weekly poll. Switched-off channels leave 26.9k memes in the feed. |
 | [feed-algorithm.md](feed-algorithm.md) | Does the feed get stuck in one channel? | Yes, nothing limited it. A repeat costs about 1 pp of likes and does not end sessions. |
 | [cold-start.md](cold-start.md) | Where do newcomers leave? | 47% of first sessions end at meme 1. Adaptation started at meme 16, not at meme 6. |
+| [first-minute.md](first-minute.md) | Why did newcomers get worse, and what should the first minute be? | Popups at meme 5 and meme 10 stop people. The target is a Russian-speaking adult, best of all from a friend's link. |
 | [power-users.md](power-users.md) | Who are the power users? | About 150 people, moderators included, 130 of them from 2024. |
 | [blocks-and-lifecycle.md](blocks-and-lifecycle.md) | Do pushes cause blocks? | Late ones do. Pushes after 15 minutes and 24 hours do not. 26% of newcomers block within an hour, before any push. |
+| [description-tags.md](description-tags.md) | What can the stored meme descriptions do for the feed? | No tag is worth a filter and no new field is needed. Similarity to liked memes could add 1-2 pp of likes for heavy users. |
+| [uzbek-sources.md](uzbek-sources.md) | Can we give Uzbek users Uzbek memes? | Not now: four live channels, all comedy video with ads. |
 
 ## What followed from it
 
@@ -22,8 +25,11 @@ Question from the owner: what brings a person back to the bot on a later day, an
 | No vision model had answered since 2026-12-18 | Fixed in #442, with a daily alert |
 | Channels `c4misc` and `gundomrays` get clearly fewer likes from the same people | Snoozed |
 | Lifecycle states | View `v_user_lifecycle` |
+| Popup at meme 10, welcome text, first meme | #447, waits for the owner because it changes bot messages |
+| Similarity to liked memes | Proposed: `experiments/2026-12-23-text-similarity-rerank.md` |
+| Video in personal pushes gets 9 pp fewer likes | After `dormant_push_exploration_v1` closes: it uses the same meme pool |
 | Pushes: frequency, hour, streaks | Not worth tuning: no measurable effect on return at 7 or 28 days |
-| A monthly meme for former heavy users: +10.5 pp return, +1.3 pp blocks (group chosen after seeing the data) | Hypothesis, needs a new test and the owner's approval |
+| A monthly meme for former heavy users: +10.5 pp return, +1.3 pp blocks (group chosen after seeing the data) | Proposed: `experiments/2026-12-23-monthly-meme-heavy-users.md` |
 
 ## Method notes worth keeping
 
