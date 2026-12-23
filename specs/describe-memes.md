@@ -66,7 +66,7 @@ separate account without promising that platform capacity or rate limits double.
   never reset; its per-request ceiling is the aggregate distinct-account budget.
   Per-account counters use
   `openrouter:free_requests:{account_hash}:YYYY-MM-DD`.
-- Free-model RPM: stay below 20 rpm; code spaces meme attempts by at least 10 seconds.
+- Free-model RPM: stay below 20 rpm; code spaces meme attempts by at least 3.5 seconds.
 - Circuit breaker: Prefect pauses the deployment after repeated failures.
 
 ## Free-Only Contract
@@ -121,8 +121,13 @@ unavailable", an Nvidia-side fault) and Gemma stayed at 429. Runs still ended as
 Since then:
 
 - `particle-1` joined the chain. It reads Russian and English text well, but most calls get
-  429 with `Retry-After: 1` (3 of 20 answered on 2026-12-23). A wait of up to 60 s is retried
-  within the batch instead of ending it, up to the run's attempt cap.
+  429 with `Retry-After: 1` (about 1 in 5 answered on 2026-12-23). A wait of up to 60 s is
+  retried within the batch, every 3.5 s, until the run's share of the daily budget is used.
+- **Refused calls (429, 503) do not use the daily quota.** `GET /key` returns the real number in
+  `free_model_daily_requests`: 20 refusals added 0, 5 answers in 24 tries added 4. Our Redis
+  counter used to count refusals too, so runs stopped after a few memes with the quota
+  almost untouched (322 by our count, 12 by OpenRouter's). It now gives refused calls back.
+- The balance does not matter beyond the $10 lifetime threshold: topping up adds no free requests.
 - The admin chat gets one message a day while nothing has been described for 24 hours.
 
 Benchmark of 2026-10-30: every free image-input model from `GET /api/v1/models`

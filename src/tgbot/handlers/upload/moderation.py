@@ -162,7 +162,7 @@ async def _deduplicate_upload_via_ocr(
 
     describe_log = logging.getLogger(__name__)
     try:
-        status = await describe_single_meme(meme, describe_log)
+        status = await describe_single_meme(dict(meme), describe_log)
     except Exception as e:
         logging.warning(f"Inline describe failed for meme {meme['id']}: {e}")
         return meme, None

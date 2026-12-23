@@ -19,8 +19,9 @@ IMPORTANT — OpenRouter free tier rules:
 - Free model rate limit: 20 rpm across all free models.
 - Daily safety budgets are per verified OpenRouter account (900 at $10+ lifetime
   credits, otherwise 45), plus a shared aggregate guard that includes uploads.
-- Each run spends at most remaining_budget / runs_left_today attempts, so the
+- Each run spends at most remaining_budget / runs_left_today served calls, so the
   daily budget lasts until midnight UTC instead of burning out by noon.
+- Refused calls (429/503) are free: the batch keeps retrying until the run's share is used.
 - Free-model 429s/timeouts are normal. Cool down the model and retry in later runs.
 - See specs/describe-memes.md for full constraints.
 
@@ -79,15 +80,16 @@ async def describe_single_meme(
     file_id = meme_row["telegram_file_id"]
     existing_ocr = meme_row["ocr_result"] or {}
 
-    # Download image from Telegram
-    try:
-        image_bytes = await download_meme_content_from_tg(file_id)
-    except Exception as e:
-        log.warning("Meme %s: download failed: %s", meme_id, e)
-        await increment_describe_failures(meme_id, existing_ocr, str(e))
-        return "failed"
-
-    image_b64 = base64.b64encode(image_bytes).decode("utf-8")
+    # Download image from Telegram, once per meme: a busy model is retried every few seconds.
+    if "image_b64" not in meme_row:
+        try:
+            image_bytes = await download_meme_content_from_tg(file_id)
+        except Exception as e:
+            log.warning("Meme %s: download failed: %s", meme_id, e)
+            await increment_describe_failures(meme_id, existing_ocr, str(e))
+            return "failed"
+        meme_row["image_b64"] = base64.b64encode(image_bytes).decode("utf-8")
+    image_b64 = meme_row["image_b64"]
 
     # Call vision model
     try:
@@ -196,9 +198,8 @@ async def describe_memes_flow(batch_size: int = 20) -> None:
     batch_deadline = flow_start + 780
     # Per-meme timeout: no single meme should block the batch
     per_meme_timeout = 120
-    # Minimum interval between request starts to stay under 20 rpm rate limit.
-    # 10s = 6 rpm effective: slower, but friendlier to free model capacity.
-    min_request_interval = 10.0
+    # Minimum interval between request starts: 17 rpm, under the 20 rpm free limit.
+    min_request_interval = 3.5
     used_at_start = await get_free_requests_used_today()
     attempt_cap = run_attempt_cap(usable_keys, used_at_start, datetime.now(timezone.utc))
     log.info("Run attempt cap: %d (used today: %d).", attempt_cap, used_at_start)

@@ -423,3 +423,47 @@ def test_parse_vision_response_regex_fallback_keeps_v2_tags():
     assert out["addressable"] is True and out["it_work"] is False
     assert out["vulgarity"] == 2 and out["valence"] == "positive"
     assert out["fits_ru_audience"] is True and "fits_en_audience" not in out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "charged"), [(429, 0), (503, 0), (200, 1)])
+async def test_refused_calls_do_not_use_the_daily_budget(monkeypatch, status, charged):
+    counters = {}
+
+    class _Redis:
+        async def eval(self, _script, _n, *args):
+            for name in args[:2]:
+                counters[name] = counters.get(name, 0) + 1
+            return 1, 1, 1, "reserved"
+
+        async def decr(self, name):
+            counters[name] -= 1
+
+    async def zero(*_args, **_kwargs):
+        return 0
+
+    response = httpx.Response(
+        status,
+        json={"choices": [{"message": {"content": '{"ocr_text":"x","description":"y"}'}}]},
+        request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
+    )
+    monkeypatch.setattr(
+        openrouter_vision.httpx,
+        "AsyncClient",
+        lambda **kwargs: _VisionClient(response, {}, **kwargs),
+    )
+    monkeypatch.setattr(openrouter_vision, "redis_client", _Redis())
+    for name in (
+        "_get_openrouter_model_cooldown",
+        "_get_openrouter_key_cooldown",
+        "_record_openrouter_metric",
+        "_cool_down_openrouter_model",
+        "_cool_down_transient_openrouter_model",
+    ):
+        monkeypatch.setattr(openrouter_vision, name, zero)
+
+    key = openrouter_vision.OpenRouterKey("primary", "key", "account", daily_budget=900)
+    await openrouter_vision.call_openrouter_vision("image", _Log(), keys=(key,))
+
+    assert len(counters) == 2
+    assert set(counters.values()) == {charged}
