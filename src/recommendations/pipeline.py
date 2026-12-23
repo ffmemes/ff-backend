@@ -32,6 +32,9 @@ SPACING_OVERFETCH = 3
 # holds unseen memes and memes with at least as many likes as dislikes, until
 # they have enough reactions for the regular engines.
 LOW_SENT_POOL_MAX_REACTIONS = 10
+# One channel can post dozens of new memes at once and fill the whole pool. A batch of 15
+# has room for 4 memes of one source with SOURCE_GAP others between them.
+LOW_SENT_MAX_PER_SOURCE = 4
 # meme_stats lags by up to ~15 min, so recent pool votes are read live. A meme
 # that was just sent and is still waiting for its vote also sits out.
 LOW_SENT_POOL_LIVE_VOTES_HOURS = 2
@@ -647,10 +650,13 @@ class RecommendationBatchPipeline:
 
 def _low_sent_query(exclude_ids: list[int]) -> str:
     reactions = "(COALESCE(MS.nlikes, 0) + COALESCE(MS.ndislikes, 0))"
+    least_seen_first = f"{reactions}, COALESCE(MS.nmemes_sent, 0), M.id"
     return f"""
         WITH live_rejected AS MATERIALIZED (
             {LOW_SENT_LIVE_REJECTED_SQL}
         )
+        SELECT id, type, telegram_file_id, caption, meme_source_id, recommended_by, nlikes
+        FROM (
         SELECT
             M.id,
             M.type,
@@ -658,7 +664,11 @@ def _low_sent_query(exclude_ids: list[int]) -> str:
             M.caption,
             M.meme_source_id,
             'low_sent_pool' AS recommended_by,
-            COALESCE(MS.nlikes, 0) AS nlikes
+            COALESCE(MS.nlikes, 0) AS nlikes,
+            ROW_NUMBER() OVER (ORDER BY {least_seen_first}) AS pool_rank,
+            ROW_NUMBER() OVER (
+                PARTITION BY M.meme_source_id ORDER BY {least_seen_first}
+            ) AS source_rank
         FROM meme M
         LEFT JOIN meme_stats MS
             ON MS.meme_id = M.id
@@ -675,10 +685,9 @@ def _low_sent_query(exclude_ids: list[int]) -> str:
             AND COALESCE(MS.nlikes, 0) >= COALESCE(MS.ndislikes, 0)
             AND NOT EXISTS (SELECT 1 FROM live_rejected LR WHERE LR.meme_id = M.id)
             {exclude_meme_ids_sql_filter(exclude_ids)}
-        ORDER BY
-            {reactions},
-            COALESCE(MS.nmemes_sent, 0),
-            M.id
+        ) pool
+        WHERE source_rank <= {LOW_SENT_MAX_PER_SOURCE}
+        ORDER BY pool_rank
         LIMIT :limit
     """
 
