@@ -110,7 +110,7 @@ def _patch_handlers(shared_meme_sent: bool = False):
             new_callable=AsyncMock,
             return_value=shared_meme_sent,
         ),
-        patch(f"{HANDLER_MODULE}.onboarding_flow", new_callable=AsyncMock),
+        patch(f"{HANDLER_MODULE}.send_first_meme", new_callable=AsyncMock),
         patch(f"{HANDLER_MODULE}.next_message", new_callable=AsyncMock),
         patch(f"{HANDLER_MODULE}.log_start_event", new_callable=AsyncMock),
     ]
@@ -197,7 +197,7 @@ async def test_new_user_en_gets_first_meme_then_picker():
             f"{HANDLER_MODULE}.send_onboarding_language_picker",
             new_callable=AsyncMock,
         ) as picker,
-        patch(f"{HANDLER_MODULE}.onboarding_flow", new_callable=AsyncMock) as onboarding,
+        patch(f"{HANDLER_MODULE}.send_first_meme", new_callable=AsyncMock) as onboarding,
         patch(
             f"{HANDLER_MODULE}.resolve_onboarding_auto_language",
             return_value=None,
@@ -242,7 +242,7 @@ async def test_new_user_ru_auto_language_skips_picker():
             f"{HANDLER_MODULE}.send_onboarding_language_picker",
             new_callable=AsyncMock,
         ) as picker,
-        patch(f"{HANDLER_MODULE}.onboarding_flow", new_callable=AsyncMock) as onboarding,
+        patch(f"{HANDLER_MODULE}.send_first_meme", new_callable=AsyncMock) as onboarding,
         patch(
             f"{HANDLER_MODULE}.resolve_onboarding_auto_language",
             return_value="ru",
@@ -284,11 +284,11 @@ async def test_language_settings_done_does_not_replay_onboarding_after_meme_sent
             new_callable=AsyncMock,
             return_value=[{"meme_id": 10001}],
         ),
-        patch("src.tgbot.handlers.language.onboarding_flow", new_callable=AsyncMock) as onboarding,
+        patch("src.tgbot.handlers.language.next_message", new_callable=AsyncMock) as next_message,
     ):
         await handle_language_settings_end(update, context)
 
-    onboarding.assert_not_called()
+    next_message.assert_not_called()
 
 
 @pytest.mark.asyncio

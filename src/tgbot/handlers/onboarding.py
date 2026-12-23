@@ -1,27 +1,39 @@
+import asyncio
+import random
+
 from telegram import Bot, Update
-from telegram.constants import ParseMode
 
-from src import localizer
+from src.recommendations.meme_queue import check_queue
+from src.storage.schemas import MemeData
+from src.tgbot.senders.meme import send_meme_to_user
 from src.tgbot.senders.next_message import next_message
-from src.tgbot.user_info import update_user_info_cache
+from src.tgbot.service import get_shareable_meme_by_id, get_user_languages
+
+# Memes that subscribers of our channels forwarded more than usual, checked by eye: clear at a
+# glance, no swearing, no politics. The feed never shows them, because a crossposted meme gets
+# the status `published`.
+FIRST_MEMES = {
+    "ru": (
+        *(9674425, 9789788, 9963554, 9665990, 9885769, 10014521),
+        *(9948722, 9670541, 1195026, 7227390, 9791314, 10137385),
+    ),
+    "en": (
+        *(693384, 9740049, 5755898, 7800890, 9292940, 7828949),
+        *(7993954, 9694932, 10091534, 10211752, 10260210, 10046284),
+    ),
+}
 
 
-async def onboarding_flow(update: Update, bot: Bot):
-    """Welcome (if still new) then the first feed meme. No 3-2-1 wait."""
+async def send_first_meme(update: Update, bot: Bot) -> None:
+    """The first thing a newcomer sees is a meme, with no text before it."""
     user_id = update.effective_user.id
+    for language in await get_user_languages(user_id):
+        if language not in FIRST_MEMES:
+            continue
+        meme = await get_shareable_meme_by_id(random.choice(FIRST_MEMES[language]))
+        if meme:
+            await send_meme_to_user(bot, user_id, MemeData(**meme), recommended_by="first_meme")
+            asyncio.create_task(check_queue(user_id))
+            return
 
-    user_info = await update_user_info_cache(user_id)
-
-    recently_joined = user_info["nmemes_sent"] <= 3
-    if recently_joined:
-        await update.effective_user.send_message(
-            localizer.t("onboarding.welcome_message", user_info["interface_lang"]),
-            parse_mode=ParseMode.HTML,
-        )
-
-    return await next_message(
-        bot,
-        user_id,
-        prev_update=update,
-        prev_reaction_id=None,
-    )
+    await next_message(bot, user_id, prev_update=update)

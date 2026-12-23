@@ -11,7 +11,7 @@ from src.tgbot.handlers.language import (
     resolve_onboarding_auto_language,
     send_onboarding_language_picker,
 )
-from src.tgbot.handlers.onboarding import onboarding_flow
+from src.tgbot.handlers.onboarding import send_first_meme
 from src.tgbot.handlers.treasury.commands import (
     handle_show_kitchen,
 )
@@ -207,7 +207,7 @@ async def handle_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                     await update_user_info_cache(user_id)
             return
 
-        await onboarding_flow(update, context.bot)
+        await send_first_meme(update, context.bot)
         if offer_language_picker:
             await send_onboarding_language_picker(update, context)
         return

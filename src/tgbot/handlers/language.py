@@ -17,7 +17,6 @@ from src.tgbot.constants import (
     ONBOARDING_LANG_CALLBACK_DATA_PATTERN,
 )
 from src.tgbot.exceptions import UserNotFound
-from src.tgbot.handlers.onboarding import onboarding_flow
 from src.tgbot.senders.next_message import next_message
 from src.tgbot.service import (
     add_user_language,
@@ -35,13 +34,11 @@ SUPPORTED_MEME_LANGUAGES = {
     "en": "🇺🇸 English",
     "uk": "🇺🇦 Українська",
     "es": "🇪🇸 Español",
-    "fa": "🇮🇷 فارسی",
-    "hi": "🇮🇳 हिन्दी",
 }
 
 # Telegram app language that is a reliable meme-content signal.
 # `en` is intentionally NOT auto-trusted (often default / VPN / US app store).
-_AUTO_CONTENT_LANG_FROM_TG = frozenset({"ru", "uk", "es", "fa", "hi"})
+_AUTO_CONTENT_LANG_FROM_TG = frozenset({"ru", "uk", "es"})
 
 
 async def init_user_languages_from_tg_user(tg_user: User):
@@ -166,7 +163,7 @@ async def handle_onboarding_language_selected(
     except BadRequest:
         pass
 
-    # Welcome + first meme were already sent on /start; just serve the next meme.
+    # The first meme was already sent on /start; just serve the next one.
     return await next_message(context.bot, user_id, prev_update=update, prev_reaction_id=None)
 
 
@@ -272,4 +269,4 @@ async def handle_language_settings_end(
     if await get_user_reactions(user_id):
         return None
 
-    return await onboarding_flow(update, context.bot)
+    return await next_message(context.bot, user_id, prev_update=update)

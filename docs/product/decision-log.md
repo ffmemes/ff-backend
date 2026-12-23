@@ -4,6 +4,34 @@ What we saw, what we decided, how we will know it worked. Newest first.
 A/B tests live in [`experiments/`](../../experiments/README.md); this file is for
 product changes shipped without a split. Add the result under the entry on its check date.
 
+## 2026-12-23: the first minute is only memes
+
+**Trigger.** Dan: onboarding is half of the bot's success, and 130 of 152 power users came in 2024. Show a meme at once, make the language choice a single tap.
+
+**For whom.** A Russian-speaking adult, best of all one who came from a friend's link. Since July 2025 48 of 1,382 organic Russian-app newcomers became power users, 10 of 171 from a friend's link, 0 of 428 with the Uzbek app. Uzbek-app users get no special treatment.
+
+**Observed** (signups since July 2025, details in [the research](../analyst/research/2026-12-23-retention/README.md))
+
+- The popup at meme 10 stops people: 15% of newcomers leave at that meme, 5-6% at the memes before it (n=635). The channel popup at meme 5 did the same (22% against 7-8%) and was removed on 2026-10-30.
+- Short texts around the first meme did not change the first tap in earlier tests.
+- For English-app newcomers, a meme before the language menu works better than the menu first: 6% against 19% block the bot within an hour (n=50 and 81, before and after).
+- The language menu offered Persian and Hindi with 3 memes each.
+- No property of the first meme predicts taps or return. Forwards in our channels predict share clicks (0.24 against 0.09 clickers per 1,000 sends, top and bottom quarter), like rate does not.
+
+**Decided**
+
+1. `/start` sends a meme with no welcome text.
+2. For `ru` and `en` the first meme is a random one of 12 that channel subscribers forwarded more than usual, chosen by eye (`FIRST_MEMES`). Label: `first_meme`.
+3. The popup at meme 10 is removed. 100 and 1000 stay.
+4. Persian and Hindi are gone from the language menus and are never set automatically.
+5. A friend's link works as before: the shared meme and nothing else.
+
+**What we expect.** 3 to 4 more of every 100 Russian-app newcomers pass meme 10. No visible change in first tap: with 18 `ru` and `en` signups a week only a change of 13 points shows after 8 weeks. The check below protects from harm, it cannot prove a gain.
+
+**Check on 2027-01-06:** newcomers who stop at meme 10, expected near 6%.
+
+**Check on 2027-02-17** (`ru` and `en` apps, `uz` excluded): undo if the first tap is more than 13 points below 59%, or blocks within an hour more than 10 points above 19%.
+
 ## 2026-12-23: no source twice within four memes, faster start for new users
 
 **Trigger.** Dan asked that two memes in a row never come from the same source and that the feed never gets stuck in one source.
