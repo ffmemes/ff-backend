@@ -787,6 +787,19 @@ recommendation_batch = Table(
     Column("items", JSONB, nullable=False),
 )
 
+# Every button press, command and message. No foreign key: the first /start is logged
+# before the user row exists.
+user_action = Table(
+    "user_action",
+    metadata,
+    Column("id", BigInteger, Identity(), primary_key=True),
+    Column("created_at", DateTime, nullable=False, server_default=text("timezone('UTC', now())")),
+    Column("user_id", BigInteger, nullable=False),
+    Column("chat_id", BigInteger),
+    Column("kind", String, nullable=False),
+    Column("data", String),
+)
+
 push_content_opportunity = Table(
     "push_content_opportunity",
     metadata,
