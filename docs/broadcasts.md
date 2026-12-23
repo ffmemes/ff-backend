@@ -44,14 +44,16 @@ Never reuse a `broadcast_id` for a different audience.
 
 ### Scheduled retention pushes
 
-Cadence flows (15m/24h/48h/1w; 2w/4w removed 2026-12-11) and the monthly reminder live in
+Cadence flows (15m/24h/48h/1w, and 2w for people with 100+ taps) and the monthly meme live in
 `src/flows/broadcasts/meme.py`, scheduled by `scripts/serve_flows.py`.
 Cadence steps require a real reaction near the step window (not just
-`last_active_at`). The monthly reminder (`MONTHLY_REMINDER_ENABLED`, 1st of the
-month 13:00 MSK) uses `send_meme_broadcast()` with
+`last_active_at`). The monthly meme (`MONTHLY_REMINDER_ENABLED`, 1st of the
+month 13:00 MSK, people with 100+ taps) uses `send_meme_broadcast()` with
 `broadcast_id = monthly-reminder-YYYY-MM`, so a retry or manual re-run in the
 same month is deduped. Both carry holdouts logged in `experiment_assignment`;
-see `experiments/2026-10-30-broadcast-cadence-holdout.md`.
+see `experiments/2026-10-30-broadcast-cadence-holdout.md`,
+`experiments/2026-12-24-push-2w-heavy-users.md` and
+`experiments/2026-12-23-monthly-meme-heavy-users.md`.
 
 ### One-week push content experiment
 

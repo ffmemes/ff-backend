@@ -68,3 +68,21 @@ async def test_push_cap_skips_capped_users_except_holdout(monkeypatch):
 
     holdout.assert_awaited_once_with("push_cap_v1", [2, 3], 15)
     send.assert_awaited_once_with([1, 3], "15m")
+
+
+@pytest.mark.asyncio
+async def test_2w_push_goes_only_to_heavy_users_outside_the_holdout(monkeypatch):
+    monkeypatch.setattr(broadcast_meme.settings, "BROADCAST_CADENCE_HOLDOUT_ENABLED", True)
+    select = AsyncMock(return_value=[1, 2])
+    holdout = AsyncMock(return_value=[2])
+    send = AsyncMock()
+    monkeypatch.setattr(broadcast_meme, "get_user_ids_active_minutes_ago", select)
+    monkeypatch.setattr(broadcast_meme, "get_push_capped_user_ids", AsyncMock(return_value=set()))
+    monkeypatch.setattr(broadcast_meme, "drop_holdout", holdout)
+    monkeypatch.setattr(broadcast_meme, "broadcast_next_meme_to_users", send)
+
+    await broadcast_meme.broadcast_next_meme_to_active_2w_ago.fn()
+
+    select.assert_awaited_once_with(20160, 20220, 100)
+    holdout.assert_awaited_once_with("broadcast_cadence_holdout_v1_2w_100taps", [1, 2], 20)
+    send.assert_awaited_once_with([2], "2w_100taps")

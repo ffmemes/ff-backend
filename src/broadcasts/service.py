@@ -13,12 +13,18 @@ from src.tgbot.service import assign_experiment, mark_user_blocked
 logger = logging.getLogger(__name__)
 
 
+# Lifetime taps (likes + skips). Below this line a push to someone who left costs
+# more blocks than it brings active days: docs/analyst/research/2026-12-23-touchpoints.
+HEAVY_USER_MIN_TAPS = 100
+
+
 # ── User queries ────────────────────────────────────────
 
 
 async def get_user_ids_active_minutes_ago(
     from_minutes_ago: int,
     to_minutes_ago: int,
+    min_taps: int = 0,
 ) -> list[int]:
     assert from_minutes_ago < to_minutes_ago
     insert_query = f"""
@@ -39,8 +45,11 @@ async def get_user_ids_active_minutes_ago(
                 WHERE R.user_id = "user".id
                   AND R.reacted_at >= NOW() - INTERVAL '{to_minutes_ago + 60} MINUTES'
             )
+            AND COALESCE(
+                (SELECT nlikes + ndislikes FROM user_stats WHERE user_id = "user".id), 0
+            ) >= :min_taps
     """
-    res = await fetch_all(text(insert_query))
+    res = await fetch_all(text(insert_query), {"min_taps": min_taps})
     return [r["id"] for r in res]
 
 
@@ -73,7 +82,7 @@ async def get_push_capped_user_ids(
 
 
 async def get_monthly_reminder_user_ids() -> list[int]:
-    """Non-blocked users whose last reaction was 29-365 days ago.
+    """Non-blocked users with 100+ lifetime taps whose last one was 29-365 days ago.
 
     Never-reacted users have no user_stats.last_reaction_at, so they are out.
     """
@@ -87,9 +96,11 @@ async def get_monthly_reminder_user_ids() -> list[int]:
               AND u.type NOT IN ('waitlist', 'blocked_bot')
               AND us.last_reaction_at BETWEEN NOW() - INTERVAL '365 days'
                                           AND NOW() - INTERVAL '29 days'
+              AND us.nlikes + us.ndislikes >= :min_taps
             ORDER BY us.last_reaction_at DESC
             """
-        )
+        ),
+        {"min_taps": HEAVY_USER_MIN_TAPS},
     )
     return [r["id"] for r in rows]
 

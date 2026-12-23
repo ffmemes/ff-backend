@@ -8,7 +8,7 @@ guardrails: blocks <1%, weekly-reactor % not lower in holdout, >=150 users/arm
 unit: user
 variants: push:85,holdout:15 (15m, 24h); push:80,holdout:20 (1w, 2w, 4w)
 started: 2026-10-30
-check_on: 2026-12-25
+check_on: 2027-01-18
 decided: 
 result: unknown
 learning: 
@@ -130,3 +130,15 @@ vs 30.6% holdout, with blocks of 2.26% vs 0. For 2w it is 15.7% vs 15.6% (blocks
   active d7-14 but 2.3% blocks, and it hosts dormant_push_exploration_v1. On
   2026-12-25, drop it unless blocks fall below 1%, or decide it explicitly on
   the trade-off.
+
+## December 23 decision
+
+- **1w: kept, by the owner, on the trade-off.** The push adds +0.27 active days in 7 days [0.03, 0.51]
+  and +3.6 pp blocks in 28 days [1.6, 6.0] (350 / 109 people). The block bar of 1% is missed; the
+  owner accepts the price. Evidence:
+  [touchpoints research](../docs/analyst/research/2026-12-23-touchpoints/README.md).
+- **2w: back for people with 100+ taps only**, as [a new test](2026-12-24-push-2w-heavy-users.md).
+- **The holdouts stay in the code for now.** Removing the 15m and 24h ones would add people to
+  push_cap_v1 (readout 2027-01-07), removing the 1w one would change who enters
+  dormant_push_exploration_v1 (enrollment ends 2027-01-17). On 2027-01-18 remove all three and close
+  this record. Every step has a decision, nothing else is left to learn here.

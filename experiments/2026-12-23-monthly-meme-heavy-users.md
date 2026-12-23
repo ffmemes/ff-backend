@@ -1,19 +1,19 @@
 ---
 id: monthly_meme_heavy_users_v1
-status: proposed
+status: running
 track: T8
 hypothesis: One meme a month to former users (100+ taps, last tap 29 to 365 days ago) adds at least 5 active days per extra block
 primary_metric: active days per person within 30 days, treated minus holdout
 guardrails: blocks within 30 days; at least 5 extra active days per extra block
 unit: user
 variants: treatment:50,holdout:50
-started:
-check_on:
+started: 2027-01-01
+check_on: 2027-01-31
 decided:
 result: unknown
 learning:
-code: broadcast_monthly_reminder flow (off), needs a filter by lifetime taps
-readout: docs/analyst/broadcast-holdout-v1.sql
+code: MONTHLY_REMINDER_ENABLED, broadcast_monthly_reminder in src/flows/broadcasts/meme.py
+readout: docs/analyst/heavy-user-pushes-v1.sql
 ---
 
 # Experiment: monthly_meme_heavy_users_v1
@@ -24,10 +24,12 @@ blocks. The group was chosen after seeing the data, so it needs a new test. Evid
 [blocks-and-lifecycle.md](../docs/analyst/research/2026-12-23-retention/blocks-and-lifecycle.md).
 
 **Design.** The same flow, only users with 100+ lifetime taps, half held out, first send 2027-01-01
-(about 870 to 920 people, half of them get the meme).
+(about 1,000 people, half of them get the meme). The holdout is stable: the same people stay without
+the meme on every send.
 
 **Decision rule.** Read days 0-30, before the second send. Keep if the tap-within-30-days gain is at
-least +5 pp and there are at least 5 extra active days per extra block. Keep the holdout for three
+least +5 pp and there are at least 5 extra active days per extra block (no extra blocks also passes).
+Otherwise set `MONTHLY_REMINDER_ENABLED=false` before 2027-02-01 13:00 MSK. Keep the holdout for three
 sends to see how fast the effect wears out.
 
 **Why not the first draft (300+ taps, blocks under +2 pp).** In the November data the 100+ group gains
@@ -36,12 +38,14 @@ sends to see how fast the effect wears out.
 "under 2 pp" rule is a coin flip. Evidence:
 [touchpoints research](../docs/analyst/research/2026-12-23-touchpoints/README.md).
 
-**Same idea, one step earlier.** The 2w push (removed 2026-12-11) gave people with 100+ taps +0.49
-active days in 14 days [0.07, 0.85] and +1.8 pp blocks (222 / 44 people). If the owner agrees, bring it
-back for 100+ taps with a 20% holdout.
+**The line is not an artefact of returning.** The numbers above count taps as of today, so a person
+who came back and tapped could cross 100 because of the meme. Counted before the send, the effect is
++0.24 active days [0.11, 0.37], +8.9 pp return and +2.0 pp blocks (442 / 427), 12 extra active days per
+extra block. Under 100 taps: +0.07 days and +3.3 pp blocks, 2 days per block.
 
-**Needs.** The owner's approval: it sends messages to people who stopped using the bot.
+**Same idea, one step earlier.** [The 2w push for the same people](2026-12-24-push-2w-heavy-users.md).
 
 ## Log
 - 2026-12-23: proposed.
 - 2026-12-23: line moved from 300+ to 100+ taps and the block rule changed to days per block, before any send.
+- 2026-12-23: approved by the owner. Code and env flag go live before the first send on 2027-01-01 13:00 MSK.

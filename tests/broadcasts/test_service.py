@@ -249,21 +249,59 @@ async def test_cadence_targeting_requires_recent_reaction(cleanup_broadcast_user
 
 
 @pytest.mark.asyncio
-async def test_monthly_reminder_selects_29_to_365_day_reactors(cleanup_broadcast_users) -> None:
+async def test_cadence_targeting_min_taps(cleanup_broadcast_users) -> None:
     now = datetime.utcnow()
-    cases = {
-        ACTIVE_USER_ID: now - timedelta(days=60),  # in
-        ACTIVE_ADMIN_ID: now - timedelta(days=10),  # too recent
-        WAITLIST_USER_ID: now - timedelta(days=400),  # too old
-        BLOCKED_ADMIN_ID: now - timedelta(days=60),  # blocked
-    }
+    # user -> (likes, skips); None: no user_stats row yet
+    taps = {ACTIVE_USER_ID: (60, 40), ACTIVE_ADMIN_ID: (60, 39), WAITLIST_USER_ID: None}
     async with engine.connect() as conn:
-        for user_id, last_reaction_at in cases.items():
+        await create_meme_source(conn, id=TEST_MEME_ID)
+        await create_meme(conn, id=TEST_MEME_ID, meme_source_id=TEST_MEME_ID)
+        for user_id, counts in taps.items():
             await create_user(conn, id=user_id)
             await conn.execute(
-                user_stats.insert().values(user_id=user_id, last_reaction_at=last_reaction_at)
+                user.update()
+                .where(user.c.id == user_id)
+                .values(last_active_at=now - timedelta(minutes=20))
             )
-        await create_user(conn, id=LEGACY_BLOCKED_USER_ID)  # never reacted: no user_stats
+            await create_reaction(
+                conn, user_id=user_id, meme_id=TEST_MEME_ID, reaction_id=1, reacted_at=now
+            )
+            if counts:
+                await conn.execute(
+                    user_stats.insert().values(
+                        user_id=user_id, nlikes=counts[0], ndislikes=counts[1]
+                    )
+                )
+        await conn.commit()
+
+    async def selected(**kwargs) -> set[int]:
+        return set(await get_user_ids_active_minutes_ago(15, 30, **kwargs)) & set(TEST_USER_IDS)
+
+    assert await selected() == set(taps)
+    assert await selected(min_taps=100) == {ACTIVE_USER_ID}
+
+
+@pytest.mark.asyncio
+async def test_monthly_reminder_selects_heavy_29_365d_reactors(cleanup_broadcast_users) -> None:
+    now = datetime.utcnow()
+    cases = {
+        ACTIVE_USER_ID: (now - timedelta(days=60), 60),  # in
+        ACTIVE_ADMIN_ID: (now - timedelta(days=10), 60),  # too recent
+        WAITLIST_USER_ID: (now - timedelta(days=400), 60),  # too old
+        BLOCKED_ADMIN_ID: (now - timedelta(days=60), 60),  # blocked
+        LEGACY_BLOCKED_USER_ID: (now - timedelta(days=60), 59),  # 99 taps
+    }
+    async with engine.connect() as conn:
+        for user_id, (last_reaction_at, nlikes) in cases.items():
+            await create_user(conn, id=user_id)
+            await conn.execute(
+                user_stats.insert().values(
+                    user_id=user_id,
+                    last_reaction_at=last_reaction_at,
+                    nlikes=nlikes,
+                    ndislikes=40,
+                )
+            )
         await conn.execute(
             user.update().where(user.c.id == BLOCKED_ADMIN_ID).values(blocked_bot_at=now)
         )

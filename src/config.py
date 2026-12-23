@@ -69,14 +69,14 @@ class Config(BaseSettings):
     # blind Redis queue pop. Kill switch rolls back to queue path.
     BROADCAST_HIGH_QUALITY_PICK_ENABLED: bool = True
     # broadcast_cadence_holdout_v1: no-push holdout per cadence step (15m/24h
-    # 15%, 1w 20%). See experiments/2026-10-30-broadcast-cadence-holdout.md.
+    # 15%, 1w and 2w 20%). See experiments/2026-10-30-broadcast-cadence-holdout.md.
     BROADCAST_CADENCE_HOLDOUT_ENABLED: bool = True
     DORMANT_PUSH_EXPLORATION_ENABLED: bool = True
     # push_cap_v1: max 3 broadcast pushes per 24h, min 2h apart (15% uncapped
     # holdout). See experiments/2026-12-10-push-cap.md.
     BROADCAST_PUSH_CAP_ENABLED: bool = True
-    # Monthly reminder (users whose last reaction was 29-365 days ago).
-    # Owner flips on after deploy. Set HOLDOUT_PCT=0 after the v1 readout.
+    # Monthly meme for users with 100+ taps whose last one was 29-365 days ago.
+    # See experiments/2026-12-23-monthly-meme-heavy-users.md.
     MONTHLY_REMINDER_ENABLED: bool = False
     MONTHLY_REMINDER_HOLDOUT_PCT: int = 50
     # Crosspost picks uniformly among the policy's top-N (propensity 1/N in the decision log).
