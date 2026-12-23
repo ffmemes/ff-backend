@@ -56,8 +56,14 @@ from src.flows.storage.openrouter_vision import (
     get_usable_openrouter_keys,
     run_attempt_cap,
 )
+from src.redis import redis_client
 from src.storage.deduplication import deduplicate_described_meme
 from src.storage.upload import download_meme_content_from_tg
+from src.tgbot.logs import log as admin_log
+
+# A model that asks to wait at most this long is retried within the same batch.
+SHORT_RETRY_SECONDS = 60
+SILENCE_ALERT_SECONDS = 24 * 60 * 60
 
 __all__ = ["VISION_MODELS", "describe_memes_flow", "describe_single_meme"]
 
@@ -129,6 +135,23 @@ async def describe_single_meme(
     return "ok"
 
 
+async def _alert_if_silent(described: int) -> None:
+    """Tell the admin chat once a day while no meme gets described.
+
+    Runs end as Completed when every free model is down, so the failure hook stays quiet.
+    """
+    if described:
+        await redis_client.set("describe_memes:alive", "1", ex=SILENCE_ALERT_SECONDS)
+        return
+    if await redis_client.exists("describe_memes:alive"):
+        return
+    if await redis_client.set("describe_memes:alerted", "1", nx=True, ex=SILENCE_ALERT_SECONDS):
+        await admin_log(
+            "👁 Describe Memes: no meme described for 24 hours. "
+            "Every free vision model fails; see the flow logs and VISION_MODELS."
+        )
+
+
 @flow(
     name="Describe Memes (OpenRouter Vision)",
     description="Analyze meme images with free vision models.",
@@ -152,6 +175,7 @@ async def describe_memes_flow(batch_size: int = 20) -> None:
     usable_keys = await get_usable_openrouter_keys(log)
     if not usable_keys:
         log.warning("No usable OpenRouter OCR key. No work performed; inspect key-health logs.")
+        await _alert_if_silent(described=0)
         return Completed(name="OCR unavailable", message="no usable OpenRouter OCR key")
 
     # Crosspost candidates first, capped at a third so the feed tiers keep most of the batch.
@@ -238,6 +262,11 @@ async def describe_memes_flow(batch_size: int = 20) -> None:
             ok += 1
             consecutive_fails = 0
             log.info("Described meme %d (%d/%d)", meme_row["id"], i + 1, len(memes))
+        elif status == "rate_limited" and (retry_after or float("inf")) <= SHORT_RETRY_SECONDS:
+            # Busy for seconds, not minutes: try the same meme again. The attempt cap and
+            # the batch deadline at the top of the loop bound the retries.
+            await asyncio.sleep(max(retry_after, min_request_interval))
+            continue
         elif status == "rate_limited":
             log.info(
                 "All currently usable free models are rate-limited/cooling down "
@@ -290,3 +319,4 @@ async def describe_memes_flow(batch_size: int = 20) -> None:
                 await asyncio.sleep(sleep_needed)
 
     log.info("Batch: %d described, %d failed out of %d.", ok, failed, len(memes))
+    await _alert_if_silent(described=ok)
