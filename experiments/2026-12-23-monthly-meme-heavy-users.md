@@ -8,7 +8,7 @@ guardrails: blocks within 30 days not up more than 2 pp
 unit: user
 variants: treatment:50,holdout:50
 started:
-check_on: unknown
+check_on:
 decided:
 result: unknown
 learning:

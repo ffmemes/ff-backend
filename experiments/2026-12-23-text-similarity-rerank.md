@@ -8,7 +8,7 @@ guardrails: next meme tapped within 30 min not down >0.5 pp, tap-to-meme p95 not
 unit: send
 variants: control:50,rerank:50
 started:
-check_on: unknown
+check_on:
 decided:
 result: unknown
 learning:
