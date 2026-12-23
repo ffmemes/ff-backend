@@ -22,11 +22,14 @@ async def test_send_to_user_uses_picker_label(monkeypatch):
     monkeypatch.setattr(broadcast_meme, "pick_reengagement_meme", pick)
     monkeypatch.setattr(broadcast_meme, "send_meme_to_user", send)
     monkeypatch.setattr(broadcast_meme, "bot", object())
+    log = AsyncMock()
+    monkeypatch.setattr(broadcast_meme, "log_recommendation_batch", log)
 
-    await broadcast_meme._send_to_user(99)
+    await broadcast_meme._send_to_user(99, "24h")
 
     pick.assert_awaited_once_with(99)
     assert send.await_args.kwargs["recommended_by"] == "broadcast_reengagement_hq"
+    log.assert_awaited_once_with(99, "push_24h", 0, [meme.model_dump()])
 
 
 @pytest.mark.asyncio
@@ -64,4 +67,4 @@ async def test_push_cap_skips_capped_users_except_holdout(monkeypatch):
     await broadcast_meme._broadcast_cadence_step("15m", 15, 30)
 
     holdout.assert_awaited_once_with("push_cap_v1", [2, 3], 15)
-    send.assert_awaited_once_with([1, 3])
+    send.assert_awaited_once_with([1, 3], "15m")

@@ -1,8 +1,11 @@
 import random
 from collections import deque
+from collections.abc import Sequence
 from typing import Any
 
 EPS = 1e-6
+# A source may come back after this many memes from other sources.
+SOURCE_GAP = 3
 
 
 def _validate_blend_inputs(
@@ -89,4 +92,30 @@ def blend(
         result.append(next_item)
         seen_candidate_ids.add(next_item["id"])
 
+    return result
+
+
+def space_by_source(
+    candidates: list[dict[str, Any]],
+    tail_sources: Sequence[int | None],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Take the first `limit` candidates, skipping sources of the previous SOURCE_GAP memes.
+
+    `tail_sources` are the sources at the end of the user's queue. Skipped candidates
+    keep their order and go next. When only recent sources are left, the one shown
+    longest ago wins, so the batch is never shorter than without spacing.
+    """
+    pool = list(candidates)
+    recent = list(tail_sources)
+    result: list[dict[str, Any]] = []
+    while pool and len(result) < limit:
+        blocked = {source: i for i, source in enumerate(recent[-SOURCE_GAP:]) if source is not None}
+        index = min(
+            range(len(pool)),
+            key=lambda i: blocked.get(pool[i].get("meme_source_id"), -1),
+        )
+        item = pool.pop(index)
+        result.append(item)
+        recent.append(item.get("meme_source_id"))
     return result

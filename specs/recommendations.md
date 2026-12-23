@@ -6,8 +6,10 @@
 User reacts -> handle_reaction() -> update_user_meme_reaction()
     -> next_message() -> pop from Redis queue
     -> if queue low (<= 8) -> generate_recommendations(limit=15)
+       new users (< 30 sent): queue <= 3, limit=5
     -> select engines by user maturity -> asyncio.gather()
-    -> blend() -> push to Redis LIST (TTL 1h)
+    -> blend() -> space_by_source() -> push to Redis LIST (TTL 1h)
+    -> one row in recommendation_batch
 ```
 
 Key files:
@@ -42,13 +44,23 @@ Removed engines: `fast_dopamine`, `classic`, `multiply_all_scores`, `selected_so
 | Mature | 100+ | `MATURE_BLEND_WEIGHTS` blend (`src/feed_turn/planner.py`) | [`pipeline.py`](../src/recommendations/pipeline.py) |
 | Moderator/Admin | user_type check | Up to 75% `low_sent_pool`: unseen memes, then memes with likes >= dislikes, under 10 reactions. One skip on an unseen meme removes it. The rest is the regular feed (by maturity) | [`pipeline.py`](../src/recommendations/pipeline.py) |
 
-`fixed_pos={0: "lr_smoothed"}` forces first position to `lr_smoothed` in blended mode.
+`fixed_pos={0: "lr_smoothed"}` asks for `lr_smoothed` in the first position in blended mode.
+
+## Source spacing
+
+A source comes back only after `SOURCE_GAP = 3` memes from other sources. `space_by_source()` in [`blender.py`](../src/recommendations/blender.py) applies this to every batch, moderators included, and counts the memes already waiting in the queue. The pipeline fetches three times more candidates than it needs, so a repeat is replaced by the next best meme. If only recent sources are left, the one shown longest ago goes first and the batch keeps its length. Every engine query must return `meme_source_id`; a row without it is never held back.
+
+`cold_start_adapt` also ranks the best two memes of every source before the third of any source. Its source weight has no upper limit, so one liked source used to fill the whole list.
+
+## Batch log
+
+`recommendation_batch` has one row per refill or retention push: `stage` (maturity stage, `low_sent`, or `push_15m` / `push_24h` / `push_48h`), `queue_len` before the refill, and `items` = `[[meme_id, engine, nlikes], ...]` in queue order. Join to `user_meme_reaction` on user and meme: a missing row there means the meme was queued and never sent. Weekly pushes are in `push_content_opportunity`. A failed write is logged and never blocks the feed.
 
 ## Diagnostics Refactor
 
 `RecommendationBatchDiagnostics` is the measurement seam for recommendation generation. Every batch emits compact diagnostics through structured logs and Sentry spans. Successful batches may include sampled full diagnostics; failures and engine errors always include full diagnostics for debugging.
 
-Realtime performance data is not stored in Postgres. Queue payloads stay backwards-compatible, with diagnostics carried out-of-band from Redis queue entries. Source diversity and shadow scoring remain behind flags and do not change ranking by default. A future Grafana/Prometheus adapter can attach at the diagnostics seam without changing recommendation behavior.
+Realtime performance data is not stored in Postgres. Queue payloads stay backwards-compatible, with diagnostics carried out-of-band from Redis queue entries. A future Grafana/Prometheus adapter can attach at the diagnostics seam without changing recommendation behavior.
 
 ## Known Bugs
 
