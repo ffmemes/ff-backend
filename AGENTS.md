@@ -27,7 +27,7 @@
 
 ## Recommendation queue generation
 - Recommendation queues are stored in Redis; see [`src/recommendations/meme_queue.py`](src/recommendations/meme_queue.py).
-  - `check_queue` refills when queue length drops to **≤ 8** (**≤ 2** for users with fewer than 30 memes); `generate_recommendations` runs `RecommendationBatchPipeline` (maturity plan from [`src/feed_turn/planner.py`](src/feed_turn/planner.py) + engines + blend + source spacing; every engine must return `meme_source_id`).
+  - `check_queue` refills when queue length drops to **≤ 8** (**≤ 3** for users with fewer than 30 memes); `generate_recommendations` runs `RecommendationBatchPipeline` (maturity plan from [`src/feed_turn/planner.py`](src/feed_turn/planner.py) + engines + blend + source spacing; every engine must return `meme_source_id`).
   - Cold start is **3-phase** (`cold_start_explore` → `cold_start_adapt` → blend). Mature default weights live in `feed_turn.planner` (`MATURE_BLEND_WEIGHTS`); blender experiments must import that map for control.
   - Accepted recommendations are pushed to Redis with `add_memes_to_queue_by_key`; consumption pops entries one-by-one.
 - User reactions are persisted through `create_user_meme_reaction` / `update_user_meme_reaction` (see [`src/recommendations/service.py`](src/recommendations/service.py)). These records drive stats aggregation and recommendation eligibility.

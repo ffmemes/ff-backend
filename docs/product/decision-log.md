@@ -19,7 +19,7 @@ product changes shipped without a split. Add the result under the entry on its c
 
 1. A source returns only after three memes from other sources, for everyone, moderators too.
 2. `cold_start_adapt` takes the best two memes of every source, then the next two.
-3. Users with fewer than 30 memes refill at 2 queued memes.
+3. Users with fewer than 30 memes refill at 3 queued memes.
 4. Every refill and push writes a `recommendation_batch` row, so the next feed change can be compared.
 
 No A/B test: at about 200 weekly users the effect on return cannot be detected, and the simulation shows no loss of quality.
@@ -29,7 +29,7 @@ No A/B test: at about 200 weekly users the effect on return cannot be detected, 
 | Metric | Before | Expected |
 |---|---|---|
 | Same source as the previous meme, regular / moderator pool / adapt | 6.0% / 13.2% / 54% | near 0 |
-| First adapted meme for a new user | 16th | 6th-8th |
+| First adapted meme for a new user | 16th | 11th |
 | Like rate, regular users | 45.7% | not below 44% |
 | New users who reach 5 memes | see `docs/analyst/onboarding-funnel.sql` | not lower |
 

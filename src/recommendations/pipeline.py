@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import perf_counter
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
@@ -266,8 +266,9 @@ class RecommendationBatchPipeline:
 
         remaining_limit = max(0, request.limit - len(candidates))
         if remaining_limit > 0:
+            sources = [candidate.get("meme_source_id") for candidate in candidates]
             planned = await self._select_by_plan(
-                request,
+                replace(request, queue_tail_sources=[*request.queue_tail_sources, *sources]),
                 diagnostics,
                 limit=remaining_limit,
                 exclude_ids=exclude_ids,
@@ -275,11 +276,15 @@ class RecommendationBatchPipeline:
             candidates.extend(planned)
 
         if not candidates:
-            candidates = await self._get_last_resort_candidates(
-                request.user_id,
+            candidates = space_by_source(
+                await self._get_last_resort_candidates(
+                    request.user_id,
+                    request.limit * SPACING_OVERFETCH,
+                    list(request.meme_ids_in_queue),
+                    diagnostics,
+                ),
+                request.queue_tail_sources,
                 request.limit,
-                list(request.meme_ids_in_queue),
-                diagnostics,
             )
 
         return candidates
@@ -321,7 +326,7 @@ class RecommendationBatchPipeline:
         candidates_dict = await self._fetch_candidates_dict(
             list(weights.keys()),
             request.user_id,
-            limit,
+            limit * SPACING_OVERFETCH,
             exclude_ids,
             diagnostics,
         )
@@ -451,14 +456,14 @@ class RecommendationBatchPipeline:
             candidates = await self._fetch_engine(
                 fallback.engine,
                 request.user_id,
-                limit,
+                limit * SPACING_OVERFETCH,
                 exclude_ids,
                 diagnostics,
                 **dict(fallback.kwargs),
             )
             if candidates:
                 diagnostics.fallback_used = fallback.engine
-                return candidates
+                return space_by_source(candidates, request.queue_tail_sources, limit)
         return []
 
     def _retriever_supports_engine(self, engine: str) -> bool:

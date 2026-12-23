@@ -6,7 +6,7 @@
 User reacts -> handle_reaction() -> update_user_meme_reaction()
     -> next_message() -> pop from Redis queue
     -> if queue low (<= 8) -> generate_recommendations(limit=15)
-       new users (< 30 sent): queue <= 2, limit=5
+       new users (< 30 sent): queue <= 3, limit=5
     -> select engines by user maturity -> asyncio.gather()
     -> blend() -> space_by_source() -> push to Redis LIST (TTL 1h)
     -> one row in recommendation_batch

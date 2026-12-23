@@ -101,7 +101,7 @@ unique `broadcast_id`. Language detection uses `user_language`, not
 
 ## Known issues (current)
 
-- Queue refill threshold is **≤ 8**, and **≤ 2** for users with fewer than 30 memes
+- Queue refill threshold is **≤ 8**, and **≤ 3** for users with fewer than 30 memes
 - No strong exploration mechanism (engines mostly exploit)
 - VK ETL lacks some TG quality guards (`parsing_enabled`, auto-snooze) — intentional debt
 

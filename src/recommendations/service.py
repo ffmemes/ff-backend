@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import datetime
 from typing import Any
@@ -156,13 +157,14 @@ async def log_recommendation_batch(
     queue_len: int,
     candidates: list[dict[str, Any]],
 ) -> None:
-    """Record what was queued or pushed. Analytics only: a failure never blocks the feed."""
+    """Record what was queued or pushed. Analytics only: it must not break or stall the feed."""
     try:
         items = [[c["id"], c.get("recommended_by"), c.get("nlikes")] for c in candidates]
-        await execute(
-            insert(recommendation_batch).values(
-                user_id=user_id, stage=stage, queue_len=queue_len, items=items
+        async with asyncio.timeout(1):  # the caller holds the refill lock, a user may be waiting
+            await execute(
+                insert(recommendation_batch).values(
+                    user_id=user_id, stage=stage, queue_len=queue_len, items=items
+                )
             )
-        )
     except Exception:
         logging.warning("recommendation batch log failed for user %d", user_id, exc_info=True)

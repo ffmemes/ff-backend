@@ -21,7 +21,8 @@ from src.tgbot.constants import UserType
 from src.tgbot.user_info import get_user_info
 
 # New users refill at this length: at 8, a meme was picked about 10 sends before it was shown.
-COLD_START_REFILL_AT = 2
+# Not lower than SOURCE_GAP: spacing across batches sees only the memes still in the queue.
+COLD_START_REFILL_AT = SOURCE_GAP
 COLD_START_RECOMMENDED_BY = frozenset(
     {
         "cold_start_explore",
