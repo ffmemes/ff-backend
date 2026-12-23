@@ -17,7 +17,6 @@ from src.tgbot.constants import (
     ONBOARDING_LANG_CALLBACK_DATA_PATTERN,
 )
 from src.tgbot.exceptions import UserNotFound
-from src.tgbot.handlers.onboarding import onboarding_flow
 from src.tgbot.senders.next_message import next_message
 from src.tgbot.service import (
     add_user_language,
@@ -35,13 +34,15 @@ SUPPORTED_MEME_LANGUAGES = {
     "en": "🇺🇸 English",
     "uk": "🇺🇦 Українська",
     "es": "🇪🇸 Español",
-    "fa": "🇮🇷 فارسی",
-    "hi": "🇮🇳 हिन्दी",
 }
+
+# "My language is not here": the answer stays in user_action, the memes go on in English.
+OTHER_LANGUAGE = "other"
+ONBOARDING_LANGUAGES = SUPPORTED_MEME_LANGUAGES | {OTHER_LANGUAGE: "🌍 Другой · Other"}
 
 # Telegram app language that is a reliable meme-content signal.
 # `en` is intentionally NOT auto-trusted (often default / VPN / US app store).
-_AUTO_CONTENT_LANG_FROM_TG = frozenset({"ru", "uk", "es", "fa", "hi"})
+_AUTO_CONTENT_LANG_FROM_TG = frozenset({"ru", "uk", "es"})
 
 
 async def init_user_languages_from_tg_user(tg_user: User):
@@ -93,11 +94,11 @@ def resolve_onboarding_auto_language(tg_user: User) -> str | None:
     return None
 
 
-def _picker_interface_lang(tg_user: User) -> str:
-    base = _normalize_tg_lang(tg_user.language_code) or "en"
-    if base in localizer.ALMOST_CIS_LANGUAGES or base == "ru":
-        return "ru"
-    return base if base in ("en", "uk", "es") else "en"
+def app_language_has_no_memes(tg_user: User) -> bool:
+    """Uzbek and other apps in a language we have no memes in: ask instead of guessing."""
+    if set(tg_user.full_name or "") & set(RUSSIAN_ALPHABET):
+        return False
+    return _normalize_tg_lang(tg_user.language_code) not in SUPPORTED_MEME_LANGUAGES
 
 
 def create_onboarding_language_keyboard() -> InlineKeyboardMarkup:
@@ -109,7 +110,7 @@ def create_onboarding_language_keyboard() -> InlineKeyboardMarkup:
                 callback_data=ONBOARDING_LANG_CALLBACK_DATA_PATTERN.format(lang=code),
             )
         ]
-        for code, label in SUPPORTED_MEME_LANGUAGES.items()
+        for code, label in ONBOARDING_LANGUAGES.items()
     ]
     return InlineKeyboardMarkup(rows)
 
@@ -119,8 +120,9 @@ async def send_onboarding_language_picker(
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
     """Show single-choice language picker; onboarding continues after a tap."""
-    interface_lang = _picker_interface_lang(update.effective_user)
-    text = localizer.t("onboarding.pick_language", interface_lang)
+    text = localizer.t(
+        "onboarding.pick_language", _normalize_tg_lang(update.effective_user.language_code)
+    )
     kwargs = {
         "text": text,
         "parse_mode": ParseMode.HTML,
@@ -149,7 +151,7 @@ async def handle_onboarding_language_selected(
         await query.answer()
         return
 
-    lang = match.group(1)
+    lang = "en" if match.group(1) == OTHER_LANGUAGE else match.group(1)
     if lang not in SUPPORTED_MEME_LANGUAGES:
         await query.answer()
         return
@@ -166,7 +168,7 @@ async def handle_onboarding_language_selected(
     except BadRequest:
         pass
 
-    # Welcome + first meme were already sent on /start; just serve the next meme.
+    # The first meme was already sent on /start; just serve the next one.
     return await next_message(context.bot, user_id, prev_update=update, prev_reaction_id=None)
 
 
@@ -272,4 +274,4 @@ async def handle_language_settings_end(
     if await get_user_reactions(user_id):
         return None
 
-    return await onboarding_flow(update, context.bot)
+    return await next_message(context.bot, user_id, prev_update=update)

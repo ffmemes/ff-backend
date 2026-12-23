@@ -57,7 +57,7 @@ The `describe_memes` flow (`src/flows/storage/describe_memes.py`) uses **FREE Op
 - **Storage**: writes to `meme.ocr_result` JSONB with `calculated_at` timestamp
 - **Monitoring**: use `ocr_result->>'calculated_at'` to check recency, NOT `meme.created_at`
 - **Circuit breaker**: auto-pauses after 3 failures in 1 hour
-- **Quota guard**: Redis stops OpenRouter calls after 900 free-model attempts/day per account (UTC); each run is paced to `remaining budget / runs left today`
+- **Quota guard**: Redis stops OpenRouter calls after 900 served free-model calls/day per account (UTC), refused 429/503 calls are not counted; each run is paced to `remaining budget / runs left today`
 - **Backpressure strategy**: treat free-tier 429s/timeouts/invalid model output as normal; cool down that model in Redis and retry in later scheduled runs
 
 ### OpenRouter constraints (CRITICAL)

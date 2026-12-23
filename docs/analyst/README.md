@@ -51,6 +51,7 @@ Key tables for analytics:
 | `meme` | All memes (535K total, 205K with status='ok') | status, type, telegram_file_id, language_code, meme_source_id |
 | `meme_source` | Content sources (TG/VK/IG channels) | url, status, language_code, type |
 | `user_deep_link_log` | Share click tracking (growth proxy) | user_id, deep_link, created_at |
+| `user_action` | **Every user action in order** since 2026-12-23: `kind` = `button` (data = callback data: `r:` meme tap, `ol:` first language choice, `l:` language menu, `p:` popup, `ms*:` moderation), `command`, `message`, `inline_sent`, `bot_status` (`kicked` = blocked the bot). Buttons that open a link or the share window send no update: use `user_deep_link_log` for shares | user_id, chat_id, kind, data, created_at |
 | `chat_agent_usage` | AI agent calls in group chats | chat_id, user_id, prompt_tokens, completion_tokens, tool_calls, response_time_ms, trigger_type |
 | `chat_meme_reaction` | Like/dislike votes on memes in group chats | chat_id, meme_id, user_id, reaction (1=like, 2=dislike) |
 | `message_tg` | Group messages (AI context) **and private inbound DMs** (commands/text/media) | chat_id (>0 private), message_id, user_id, text, date |
