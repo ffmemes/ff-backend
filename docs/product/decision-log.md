@@ -220,6 +220,8 @@ We trade these for moderator time, because we have far more memes than sends to 
 
 If hits fall below 45 a week, ask for two skips instead of one before dropping a meme.
 
+**Note, 2026-12-23.** On 64,150 memes a first skip lowers the later like rate by 1.2 points (40.3% against 41.4%), whoever casts it. So two skips lose little quality. We wait for the readout before changing it ([research](../analyst/research/2026-12-23-retention/moderators.md)).
+
 **Next**
 
 - Use source history and forward rate to choose which new memes moderators see at all. Forwards

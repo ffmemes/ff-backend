@@ -10,6 +10,7 @@ Question from the owner: what brings a person back to the bot on a later day, an
 | [cold-start.md](cold-start.md) | Where do newcomers leave? | 47% of first sessions end at meme 1. Adaptation started at meme 16, not at meme 6. |
 | [first-minute.md](first-minute.md) | Why did newcomers get worse, and what should the first minute be? | Popups at meme 5 and meme 10 stop people. The target is a Russian-speaking adult, best of all from a friend's link. |
 | [power-users.md](power-users.md) | Who are the power users? | About 150 people, moderators included, 130 of them from 2024. |
+| [moderators.md](moderators.md) | What does the moderator community give us? | They look at 99% of new memes first. Promotion does not make people more active and brings no growth. One skip says almost nothing about a meme. |
 | [blocks-and-lifecycle.md](blocks-and-lifecycle.md) | Do pushes cause blocks? | Late ones do. Pushes after 15 minutes and 24 hours do not. 26% of newcomers block within an hour, before any push. |
 | [description-tags.md](description-tags.md) | What can the stored meme descriptions do for the feed? | No tag is worth a filter and no new field is needed. Similarity to liked memes could add 1-2 pp of likes for heavy users. |
 | [uzbek-sources.md](uzbek-sources.md) | Can we give Uzbek users Uzbek memes? | Not now: four live channels, all comedy video with ads. |
@@ -25,7 +26,11 @@ Question from the owner: what brings a person back to the bot on a later day, an
 | No vision model had answered since 2026-12-18 | Fixed in #442, with a daily alert |
 | Channels `c4misc` and `gundomrays` get clearly fewer likes from the same people | Snoozed |
 | Lifecycle states | View `v_user_lifecycle` |
-| Popup at meme 10, welcome text, first meme | #447, waits for the owner because it changes bot messages |
+| Popup at meme 10, welcome text, first meme, "Other" in the language question | Shipped in #447 (decision log, 2026-12-23) |
+| Only taps, links and popups were logged | New table `user_action`: every button, command, message and block (#449) |
+| OCR stopped after a few memes because refused calls were counted as spent quota | Fixed in #448 |
+| A channel with many new memes filled the moderator pool | Fixed in #450: at most 4 candidates per channel |
+| One skip hides a new meme from the other moderators and carries about 1 point of information | Decide at the readout on 2027-01-08: two skips instead of one if hits fall below 45 a week |
 | Similarity to liked memes | Proposed: `experiments/2026-12-23-text-similarity-rerank.md` |
 | Video in personal pushes gets 9 pp fewer likes | After `dormant_push_exploration_v1` closes: it uses the same meme pool |
 | Pushes: frequency, hour, streaks | Not worth tuning: no measurable effect on return at 7 or 28 days |
