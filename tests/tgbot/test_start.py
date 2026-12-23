@@ -264,7 +264,8 @@ async def test_new_user_ru_auto_language_skips_picker():
 
 
 @pytest.mark.asyncio
-async def test_language_settings_done_does_not_replay_onboarding_after_meme_sent():
+@pytest.mark.parametrize(("reactions", "memes_sent"), [([{"meme_id": 10001}], 0), ([], 1)])
+async def test_language_settings_done_sends_a_meme_only_before_the_first_one(reactions, memes_sent):
     from src.tgbot.handlers.language import handle_language_settings_end
 
     update = SimpleNamespace(
@@ -282,13 +283,13 @@ async def test_language_settings_done_does_not_replay_onboarding_after_meme_sent
         patch(
             "src.tgbot.handlers.language.get_user_reactions",
             new_callable=AsyncMock,
-            return_value=[{"meme_id": 10001}],
+            return_value=reactions,
         ),
         patch("src.tgbot.handlers.language.next_message", new_callable=AsyncMock) as next_message,
     ):
         await handle_language_settings_end(update, context)
 
-    next_message.assert_not_called()
+    assert next_message.await_count == memes_sent
 
 
 @pytest.mark.asyncio
@@ -388,6 +389,24 @@ async def test_existing_user_no_deep_link_serves_meme(cleanup):
     mocks = await _run_handle_start(deep_link=None, user_id=EXISTING_USER_ID)
     mocks["next_message"].assert_called_once()
     mocks["lang_picker"].assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_existing_user_whose_language_has_no_memes_gets_another(cleanup):
+    await _run_handle_start(deep_link=None, user_id=EXISTING_USER_ID)
+    async with engine.begin() as conn:
+        from tests.factories import create_user_language
+
+        await conn.execute(delete(user_language).where(user_language.c.user_id == EXISTING_USER_ID))
+        await create_user_language(conn, user_id=EXISTING_USER_ID, language_code="fa")
+
+    await _run_handle_start(deep_link=None, user_id=EXISTING_USER_ID)
+
+    async with engine.connect() as conn:
+        rows = await conn.execute(
+            select(user_language.c.language_code).where(user_language.c.user_id == EXISTING_USER_ID)
+        )
+    assert set(rows.scalars()) == {"fa", "en"}
 
 
 @pytest.mark.asyncio

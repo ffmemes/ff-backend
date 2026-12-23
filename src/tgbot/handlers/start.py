@@ -7,6 +7,7 @@ from src.recommendations.meme_queue import clear_meme_queue_for_user
 from src.storage.schemas import MemeData
 from src.tgbot.handlers.deep_link import handle_invited_user, handle_shared_meme_reward
 from src.tgbot.handlers.language import (
+    SUPPORTED_MEME_LANGUAGES,
     init_user_languages_from_tg_user,
     resolve_onboarding_auto_language,
     send_onboarding_language_picker,
@@ -163,7 +164,8 @@ async def handle_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     # Language seeding. New users get a single primary language (auto or picker).
     # Existing orphans without user_language still use multi-seed init.
-    has_languages = bool(await get_user_languages(user_id))
+    # A user whose only language has no memes left (fa, hi) counts as having none.
+    has_languages = bool(SUPPORTED_MEME_LANGUAGES.keys() & await get_user_languages(user_id))
     if not has_languages and not created:
         await init_user_languages_from_tg_user(update.effective_user)
         has_languages = bool(await get_user_languages(user_id))
@@ -200,7 +202,7 @@ async def handle_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             # The shared meme's language is the only real signal; drop the "en" placeholder.
             if offer_language_picker:
                 languages = await get_user_languages(user_id)
-                if len(languages) > 1 and "en" in languages:
+                if SUPPORTED_MEME_LANGUAGES.keys() & (set(languages) - {"en"}):
                     await set_user_languages_exclusive(
                         user_id, [lang for lang in languages if lang != "en"]
                     )

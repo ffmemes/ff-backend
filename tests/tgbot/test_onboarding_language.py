@@ -1,6 +1,8 @@
+import pytest
 from telegram import User
 
 from src.tgbot.handlers.language import (
+    create_onboarding_language_keyboard,
     resolve_onboarding_auto_language,
 )
 
@@ -32,6 +34,12 @@ def test_tg_uk_auto_uk():
 
 def test_tg_en_asks():
     assert resolve_onboarding_auto_language(_user(language_code="en")) is None
+
+
+@pytest.mark.parametrize("code", ["fa", "hi"])
+def test_language_without_memes_is_never_offered(code):
+    assert resolve_onboarding_auto_language(_user(language_code=code)) is None
+    assert code not in str(create_onboarding_language_keyboard().to_dict())
 
 
 def test_tg_es_auto():

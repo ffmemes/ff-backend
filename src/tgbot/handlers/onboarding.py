@@ -1,13 +1,17 @@
 import asyncio
+import logging
 import random
 
 from telegram import Bot, Update
+from telegram.error import BadRequest
 
 from src.recommendations.meme_queue import check_queue
 from src.storage.schemas import MemeData
 from src.tgbot.senders.meme import send_meme_to_user
 from src.tgbot.senders.next_message import next_message
 from src.tgbot.service import get_shareable_meme_by_id, get_user_languages
+
+logger = logging.getLogger(__name__)
 
 # Memes that subscribers of our channels forwarded more than usual, checked by eye: clear at a
 # glance, no swearing, no politics. The feed never shows them, because a crossposted meme gets
@@ -31,9 +35,14 @@ async def send_first_meme(update: Update, bot: Bot) -> None:
         if language not in FIRST_MEMES:
             continue
         meme = await get_shareable_meme_by_id(random.choice(FIRST_MEMES[language]))
-        if meme:
+        if not meme:
+            break
+        try:
             await send_meme_to_user(bot, user_id, MemeData(**meme), recommended_by="first_meme")
-            asyncio.create_task(check_queue(user_id))
-            return
+        except BadRequest:
+            logger.exception("First meme %s was refused, sending one from the feed", meme["id"])
+            break
+        asyncio.create_task(check_queue(user_id))
+        return
 
     await next_message(bot, user_id, prev_update=update)
