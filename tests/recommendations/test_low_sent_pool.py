@@ -69,7 +69,12 @@ async def test_pool_serves_unseen_then_liked_and_never_rejected_memes(
     await _create_low_sent_meme(conn, 10026, nlikes=9, ndislikes=1, nmemes_sent=10)  # graded
     await create_meme(conn, id=10027, meme_source_id=LOW_SENT_SOURCE_ID)  # no stats row yet
 
-    assert await _pool_ids(conn) == [10023, 10027, 10022, 10021]
+    served = [10023, 10027, 10022, 10021]
+    assert await _pool_ids(conn) == served
+    # The queue lives for days: votes that came meanwhile stop a waiting meme too.
+    for meme_id in range(10021, 10028):
+        sendable = await _queued_meme_is_sendable(LOW_SENT_USER_ID, meme_id, "low_sent_pool")
+        assert sendable is (meme_id in served), meme_id
 
 
 @pytest.mark.asyncio

@@ -15,7 +15,7 @@ product changes shipped without a split. Add the result under the entry on its c
 
 **Decided.** The queue lives 48 hours. A queued meme is still checked when it is taken: status, already seen, moderator votes, cold start rules.
 
-**The price.** Up to 23 memes after a return were picked up to two days ago.
+**The price.** Up to 23 memes after a return were picked before the pause. New users (under 30 memes) gain nothing: their queued memes are dropped after a pause of 30 minutes by the cold start rules.
 
 **Check on 2027-01-06.** The share of taps over 800 ms after a pause of 1 to 48 hours, expected under 20%. Undo if the like rate of the first 8 memes after a pause of an hour or more falls by more than 2 points from 41.3% (45,624 answers, 2026-12-02 to 12-23).
 

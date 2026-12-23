@@ -35,6 +35,10 @@ LOW_SENT_POOL_MAX_REACTIONS = 10
 # One channel can post dozens of new memes at once and fill the whole pool. A batch of 15
 # has room for 4 memes of one source with SOURCE_GAP others between them.
 LOW_SENT_MAX_PER_SOURCE = 4
+LOW_SENT_POOL_STATS_SQL = f"""
+            COALESCE(MS.nlikes, 0) + COALESCE(MS.ndislikes, 0) < {LOW_SENT_POOL_MAX_REACTIONS}
+            AND COALESCE(MS.nlikes, 0) >= COALESCE(MS.ndislikes, 0)
+"""
 # meme_stats lags by up to ~15 min, so recent pool votes are read live. A meme
 # that was just sent and is still waiting for its vote also sits out.
 LOW_SENT_POOL_LIVE_VOTES_HOURS = 2
@@ -681,8 +685,7 @@ def _low_sent_query(exclude_ids: list[int]) -> str:
         WHERE 1=1
             AND M.status = 'ok'
             AND R.meme_id IS NULL
-            AND {reactions} < {LOW_SENT_POOL_MAX_REACTIONS}
-            AND COALESCE(MS.nlikes, 0) >= COALESCE(MS.ndislikes, 0)
+            AND {LOW_SENT_POOL_STATS_SQL}
             AND NOT EXISTS (SELECT 1 FROM live_rejected LR WHERE LR.meme_id = M.id)
             {exclude_meme_ids_sql_filter(exclude_ids)}
         ) pool

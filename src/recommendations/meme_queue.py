@@ -11,6 +11,7 @@ from src.recommendations.blender import SOURCE_GAP, blend
 from src.recommendations.candidates import CandidatesRetriever
 from src.recommendations.pipeline import (
     LOW_SENT_LIVE_REJECTED_SQL,
+    LOW_SENT_POOL_STATS_SQL,
     RecommendationBatchPipeline,
     RecommendationBatchRequest,
     record_recommendation_batch_diagnostics,
@@ -92,9 +93,9 @@ async def _queued_meme_is_sendable(
         )
         return False
 
-    # Another moderator may have skipped this meme while it waited in the queue.
-    live_votes_filter = (
-        f"AND M.id NOT IN ({LOW_SENT_LIVE_REJECTED_SQL})"
+    # Other moderators may have voted on this meme while it waited in the queue.
+    pool_filter = (
+        f"AND M.id NOT IN ({LOW_SENT_LIVE_REJECTED_SQL}) AND {LOW_SENT_POOL_STATS_SQL}"
         if recommended_by == "low_sent_pool"
         else ""
     )
@@ -106,10 +107,12 @@ async def _queued_meme_is_sendable(
             LEFT JOIN user_meme_reaction R
                 ON R.meme_id = M.id
                 AND R.user_id = :user_id
+            LEFT JOIN meme_stats MS
+                ON MS.meme_id = M.id
             WHERE M.id = :meme_id
                 AND M.status = 'ok'
                 AND R.meme_id IS NULL
-                {live_votes_filter}
+                {pool_filter}
         """
         ),
         {"user_id": user_id, "meme_id": meme_id},
