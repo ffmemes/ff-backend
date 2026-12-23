@@ -619,7 +619,8 @@ async def call_openrouter_vision(
     Returns:
         dict with result on success, or {RATE_LIMITED: True} / {ALL_FAILED: True}
     """
-    keys = tuple(keys) if keys is not None else get_configured_openrouter_keys()
+    # An unchecked key counts as free tier (45 a day), which the OCR job uses up by itself.
+    keys = tuple(keys) if keys is not None else await get_usable_openrouter_keys(log)
     if not keys:
         return {ALL_FAILED: True}
     keys = await _rotate_openrouter_keys(keys)
