@@ -57,17 +57,18 @@ Design, assignment, frozen decision rules, confounds.
 - YYYY-MM-DD: started (deploy sha / PR).
 ```
 
-## Open (8)
+## Open (9)
 
 | check_on | track | experiment | status | primary metric | hypothesis |
 | --- | --- | --- | --- | --- | --- |
 | 2026-11-23 | T8 | [dormant_push_exploration_v1](2026-11-21-dormant-push-exploration.md) | running | first assigned person's callback on the accepted selected meme within 24h of assignment (ITT) | Uniform exploration among up to three HQ candidates increases the chance of a button press within 24 hours of the existing one-week push |
 | 2026-11-28 | T5 | [phash_shadow_v1](2026-10-31-phash-shadow-dedup.md) | running | precision on sampled exact-hash pairs, agreement with duplicate_of | An exact 64-bit dHash match finds duplicates OCR cannot (videos, animations, text-free images) with high precision |
-| 2026-12-25 | T8 | [broadcast_cadence_holdout_v1](2026-10-30-broadcast-cadence-holdout.md) | running | reactions/user/week (15m, 24h); active d7-14 (1w, 2w, 4w) | The 15m push mostly re-times sessions heavy users would start anyway; later steps (24h, 1w, 2w, 4w) bring back lapsing users |
 | 2027-01-07 | T8 | [push_cap_v1](2026-12-10-push-cap.md) | running | organic (non-broadcast) reactions/user/week, capped vs uncapped holdout | Capping retention pushes at 3 per rolling 24h and 2h apart removes push-chain spam without cutting organic reactions of capped users by more than 10% |
 | 2027-01-08 | T7 | [crosspost_source_proven_duel_v1](2026-12-11-crosspost-source-proven-duel.md) | running | mean ln(1+f24) per RU post, arm B minus arm A; arms alternate by slot within each day (first arm by date parity) | Memes whose source post out-forwarded its own source's norm get >= +0.15 more ln(1+f24) in our RU channel than the formula's pick |
+| 2027-01-18 | T8 | [broadcast_cadence_holdout_v1](2026-10-30-broadcast-cadence-holdout.md) | running | reactions/user/week (15m, 24h); active d7-14 (1w, 2w, 4w) | The 15m push mostly re-times sessions heavy users would start anyway; later steps (24h, 1w, 2w, 4w) bring back lapsing users |
+| 2027-01-31 | T8 | [broadcast_cadence_holdout_v1_2w_100taps](2026-12-24-push-2w-heavy-users.md) | running | active days per person within 14 days, treated minus holdout | One meme after 14 silent days to people with 100+ taps adds at least 0.15 active days in the next 14 days at 5 or more extra active days per extra block |
+| 2027-01-31 | T8 | [monthly_meme_heavy_users_v1](2026-12-23-monthly-meme-heavy-users.md) | running | active days per person within 30 days, treated minus holdout | One meme a month to former users (100+ taps, last tap 29 to 365 days ago) adds at least 5 active days per extra block |
 | 2027-02-02 | T4 | [source_voting_weekly_v1](2026-12-16-source-voting-weekly.md) | running | like rate outside low_sent_pool of sources voted in after 2026-12-21, against other sources over the same 30 days | One source poll a week instead of one a day raises votes per poll and brings voted-in sources back to the feed's like rate |
-| - | T8 | [monthly_meme_heavy_users_v1](2026-12-23-monthly-meme-heavy-users.md) | proposed | active days per person within 30 days, treated minus holdout | One meme a month to former users (100+ taps, last tap 29 to 365 days ago) adds at least 5 active days per extra block |
 | - | T3 | [text_similarity_rerank_v1](2026-12-23-text-similarity-rerank.md) | proposed | like rate of re-ranked sends minus the other half of the same batch, within user | Putting memes whose description is close to what the user liked first raises the like rate of re-ranked sends by at least 1 pp for users with 200+ taps |
 
 ## Decided (38, newest first)

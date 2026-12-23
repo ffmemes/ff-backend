@@ -48,7 +48,7 @@ The 100+ line was chosen after seeing the data. The 2w holdout is only 44 people
 | 4 | Every tap gets a meme, also a repeated one | 2 to 12 a week | about 0 | about 0 | none |
 | 5 | End the 15m and 24h holdout. The experiment says it ended on 12-11, the code still withholds | 83 people since 12-12 | 0 to +1 | +0.9 pp | the control group is gone |
 
-2 and 3 are in [`monthly_meme_heavy_users_v1`](../../../../experiments/2026-12-23-monthly-meme-heavy-users.md). Messages to people who stopped using the bot need the owner's approval.
+2 and 3 are in [`monthly_meme_heavy_users_v1`](../../../../experiments/2026-12-23-monthly-meme-heavy-users.md). The owner approved keeping the 1w push, the monthly meme and [the 2w push](../../../../experiments/2026-12-24-push-2w-heavy-users.md) on 2026-12-23.
 
 ## Method notes worth keeping
 

@@ -5,6 +5,7 @@ from prefect import flow, get_run_logger
 
 from src.broadcasts.exploration import MAX_ENROLLMENTS_PER_RUN, dispatch_opportunity
 from src.broadcasts.service import (
+    HEAVY_USER_MIN_TAPS,
     drop_holdout,
     get_monthly_reminder_user_ids,
     get_push_capped_user_ids,
@@ -20,8 +21,8 @@ from src.tgbot.senders.meme import send_meme_to_user
 
 CADENCE_HOLDOUT_EXPERIMENT = "broadcast_cadence_holdout_v1"
 # Per-step no-push share; 48h has no holdout.
-CADENCE_HOLDOUT_PCT = {"15m": 15, "24h": 15, "1w": 20}
-MONTHLY_REMINDER_EXPERIMENT = "monthly_reminder_v1"
+CADENCE_HOLDOUT_PCT = {"15m": 15, "24h": 15, "1w": 20, "2w_100taps": 20}
+MONTHLY_REMINDER_EXPERIMENT = "monthly_meme_heavy_users_v1"
 # Capped users in the 15% holdout still get the push, to measure what the cap costs.
 PUSH_CAP_EXPERIMENT = "push_cap_v1"
 PUSH_CAP_HOLDOUT_PCT = 15
@@ -63,8 +64,10 @@ async def broadcast_next_meme_to_users(user_ids: list[int], step: str):
         await asyncio.sleep(0.2)  # flood control
 
 
-async def _broadcast_cadence_step(step: str, from_minutes_ago: int, to_minutes_ago: int):
-    user_ids = await get_user_ids_active_minutes_ago(from_minutes_ago, to_minutes_ago)
+async def _broadcast_cadence_step(
+    step: str, from_minutes_ago: int, to_minutes_ago: int, min_taps: int = 0
+):
+    user_ids = await get_user_ids_active_minutes_ago(from_minutes_ago, to_minutes_ago, min_taps)
     holdout_pct = CADENCE_HOLDOUT_PCT.get(step)
     if holdout_pct and settings.BROADCAST_CADENCE_HOLDOUT_ENABLED:
         user_ids = await drop_holdout(f"{CADENCE_HOLDOUT_EXPERIMENT}_{step}", user_ids, holdout_pct)
@@ -106,9 +109,16 @@ async def broadcast_next_meme_to_active_1w_ago():
     await _broadcast_cadence_step("1w", 7 * 24 * 60, 7 * 24 * 60 + 60)
 
 
+@flow(**_BROADCAST_FLOW_OPTS)
+async def broadcast_next_meme_to_active_2w_ago():
+    await _broadcast_cadence_step(
+        "2w_100taps", 14 * 24 * 60, 14 * 24 * 60 + 60, HEAVY_USER_MIN_TAPS
+    )
+
+
 @flow(**{**_BROADCAST_FLOW_OPTS, "timeout_seconds": 3 * 60 * 60})
 async def broadcast_monthly_reminder():
-    """One HQ meme to users who reacted before and went quiet 29-365 days ago."""
+    """One HQ meme to users with 100+ taps who went quiet 29-365 days ago."""
     logger = get_run_logger()
     if not settings.MONTHLY_REMINDER_ENABLED:
         logger.info("MONTHLY_REMINDER_ENABLED is off; skipping")

@@ -15,6 +15,7 @@ from prefect.client.schemas.schedules import CronSchedule
 from src.flows.broadcasts.meme import (
     broadcast_monthly_reminder,
     broadcast_next_meme_to_active_1w_ago,
+    broadcast_next_meme_to_active_2w_ago,
     broadcast_next_meme_to_active_15m_ago,
     broadcast_next_meme_to_active_24h_ago,
     broadcast_next_meme_to_active_48h_ago,
@@ -136,6 +137,10 @@ if __name__ == "__main__":
         broadcast_next_meme_to_active_1w_ago.to_deployment(
             name="Broadcast 1w",
             schedules=[CronSchedule(cron="7 * * * *", timezone=LON)],
+        ),
+        broadcast_next_meme_to_active_2w_ago.to_deployment(
+            name="Broadcast 2w",
+            schedules=[CronSchedule(cron="8 * * * *", timezone=LON)],
         ),
         # No-op until MONTHLY_REMINDER_ENABLED=true.
         broadcast_monthly_reminder.to_deployment(
