@@ -20,7 +20,7 @@ OPENROUTER_FREE_TIER_DAILY_REQUEST_BUDGET = 45
 OPENROUTER_FREE_REQUEST_COUNTER_TTL_SECONDS = 60 * 60 * 48
 OPENROUTER_FREE_STATS_TTL_SECONDS = 60 * 60 * 24 * 14
 OPENROUTER_DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 60 * 15
-OPENROUTER_MIN_RATE_LIMIT_COOLDOWN_SECONDS = 10
+OPENROUTER_MIN_RATE_LIMIT_COOLDOWN_SECONDS = 3
 OPENROUTER_MAX_RATE_LIMIT_COOLDOWN_SECONDS = 60 * 60
 OPENROUTER_TRANSIENT_MODEL_COOLDOWN_SECONDS = 60 * 15
 OPENROUTER_FORBIDDEN_MODEL_COOLDOWN_SECONDS = 60 * 60 * 6
@@ -36,7 +36,7 @@ OPENROUTER_FORBIDDEN_MODEL_COOLDOWN_SECONDS = 60 * 60 * 6
 VISION_MODELS = [
     "nvidia/nemotron-3.5-super-vl:free",  # fast, reliable; may "fix" misspelled text
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",  # accurate, often malformed JSON
-    # Accurate, but ~85% of calls get 429 with Retry-After: 1 (2026-12-23), so it goes
+    # Accurate, but ~80% of calls get 429 with Retry-After: 1 (2026-12-23), so it goes
     # after the Nvidia models and the batch retries it (see describe_memes_flow).
     "particle-ai/particle-1:free",
     "google/gemma-4-31b-it:free",  # 429 on every test call; kept for off-peak windows
@@ -246,9 +246,9 @@ async def _reserve_openrouter_free_request(
 ) -> tuple[bool, int, int, str]:
     """Reserve one daily free-model request attempt.
 
-    OpenRouter counts failed attempts toward the daily free quota, so we reserve
-    before every model attempt, including fallbacks. If Redis is unavailable, fail
-    closed and do not call OpenRouter.
+    Reserved before every model attempt, including fallbacks, and given back when the
+    provider refuses it (see _refund_openrouter_free_request). If Redis is unavailable,
+    fail closed and do not call OpenRouter.
     """
     global_counter_key = _openrouter_free_request_counter_key()
     account_counter_key = _openrouter_account_request_counter_key(key.account_id)
@@ -268,8 +268,20 @@ async def _reserve_openrouter_free_request(
         return False, -1, -1, "unavailable"
 
 
+async def _refund_openrouter_free_request(key: OpenRouterKey) -> None:
+    """Give back a refused attempt: OpenRouter charges the daily quota only for served calls.
+
+    Checked 2026-12-23 against `free_model_daily_requests` in GET /key: 20 refusals added 0.
+    """
+    try:
+        await redis_client.decr(_openrouter_free_request_counter_key())
+        await redis_client.decr(_openrouter_account_request_counter_key(key.account_id))
+    except Exception:
+        pass
+
+
 async def get_free_requests_used_today() -> int:
-    """Shared free-model attempts reserved today (UTC) across all keys and callers."""
+    """Shared free-model calls charged today (UTC) across all keys and callers."""
     try:
         return int(await redis_client.get(_openrouter_free_request_counter_key()) or 0)
     except Exception:
@@ -699,6 +711,8 @@ async def call_openrouter_vision(
                         headers=headers,
                         json=payload,
                     )
+                    if response.status_code in {429, 503}:
+                        await _refund_openrouter_free_request(key)
 
                     status_result = await _handle_status_response(response, key, model_id, log)
                     if status_result is not None:
