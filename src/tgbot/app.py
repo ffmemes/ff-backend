@@ -11,6 +11,7 @@ from telegram.ext import (
     CommandHandler,
     InlineQueryHandler,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 from telegram.request import HTTPXRequest
@@ -72,6 +73,7 @@ from src.tgbot.handlers.treasury.commands import (
     handle_show_leaderbaord,
 )
 from src.tgbot.handlers.upload import moderation, stats, upload_meme
+from src.tgbot.handlers.user_action_log import log_user_action
 from src.tgbot.update_lock import acquire_update_user_lock, release_update_user_lock
 
 application: Application = None  # type: ignore
@@ -84,6 +86,9 @@ def _get_update_user_id(update: Update) -> int | None:
 
 
 def add_handlers(application: Application) -> None:
+    # Analytics: every user action goes to user_action, without delaying the real handler.
+    application.add_handler(TypeHandler(Update, log_user_action, block=False), group=-2)
+
     # Analytics: persist all private DMs (incl. slash commands) into message_tg.
     # PTB runs each handler group independently; group -1 does not block group 0.
     application.add_handler(

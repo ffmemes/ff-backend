@@ -6,6 +6,7 @@ from src.database import (
     execute,
     fetch_one,
     user,
+    user_action,
     user_deep_link_log,
     user_language,
     user_meme_reaction,
@@ -37,6 +38,7 @@ async def delete_user(user_id: int) -> None:
     )
     await execute(user_deep_link_log.delete().where(user_deep_link_log.c.user_id == user_id))
     await execute(user_popup_logs.delete().where(user_popup_logs.c.user_id == user_id))
+    await execute(user_action.delete().where(user_action.c.user_id == user_id))
     # Clear Redis caches so next /start is fully clean
     await redis_client.delete(get_user_info_key(user_id))
     await clear_meme_queue_by_key(get_meme_queue_key(user_id))
