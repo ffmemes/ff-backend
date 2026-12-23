@@ -92,3 +92,7 @@ See [dedup.md](dedup.md).
 | `src/storage/ads.py` | Ad keyword detection |
 | `src/flows/storage/memes.py` | `tg_meme_pipeline` / `vk_meme_pipeline` / `final_meme_pipeline` |
 | `scripts/serve_flows.py` | Cron schedule definitions |
+
+## Caption and language after the insert
+
+The ETL only inserts new memes. It never updates a meme that already exists: `analyse_meme_caption` removes links to other channels from the caption, and the OCR replaces the channel's language with the language of the text in the picture. Until 2026-12-23 the ETL wrote the raw caption and the channel language again on every run for a day, which undid both.
