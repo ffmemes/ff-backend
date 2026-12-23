@@ -31,7 +31,7 @@ NEW_USER_ID = 90201
 EXISTING_USER_ID = 90202
 
 
-def _make_tg_user(user_id: int = NEW_USER_ID) -> User:
+def _make_tg_user(user_id: int = NEW_USER_ID, language_code: str = "en") -> User:
     # Real telegram.User so init_user_languages_from_tg_user can read
     # full_name/language_code/id without us mocking the Cyrillic detection.
     return User(
@@ -40,7 +40,7 @@ def _make_tg_user(user_id: int = NEW_USER_ID) -> User:
         last_name="User",
         is_bot=False,
         username=f"u{user_id}",
-        language_code="en",
+        language_code=language_code,
         is_premium=False,
     )
 
@@ -110,7 +110,7 @@ def _patch_handlers(shared_meme_sent: bool = False):
             new_callable=AsyncMock,
             return_value=shared_meme_sent,
         ),
-        patch(f"{HANDLER_MODULE}.onboarding_flow", new_callable=AsyncMock),
+        patch(f"{HANDLER_MODULE}.send_first_meme", new_callable=AsyncMock),
         patch(f"{HANDLER_MODULE}.next_message", new_callable=AsyncMock),
         patch(f"{HANDLER_MODULE}.log_start_event", new_callable=AsyncMock),
     ]
@@ -197,7 +197,7 @@ async def test_new_user_en_gets_first_meme_then_picker():
             f"{HANDLER_MODULE}.send_onboarding_language_picker",
             new_callable=AsyncMock,
         ) as picker,
-        patch(f"{HANDLER_MODULE}.onboarding_flow", new_callable=AsyncMock) as onboarding,
+        patch(f"{HANDLER_MODULE}.send_first_meme", new_callable=AsyncMock) as onboarding,
         patch(
             f"{HANDLER_MODULE}.resolve_onboarding_auto_language",
             return_value=None,
@@ -242,7 +242,7 @@ async def test_new_user_ru_auto_language_skips_picker():
             f"{HANDLER_MODULE}.send_onboarding_language_picker",
             new_callable=AsyncMock,
         ) as picker,
-        patch(f"{HANDLER_MODULE}.onboarding_flow", new_callable=AsyncMock) as onboarding,
+        patch(f"{HANDLER_MODULE}.send_first_meme", new_callable=AsyncMock) as onboarding,
         patch(
             f"{HANDLER_MODULE}.resolve_onboarding_auto_language",
             return_value="ru",
@@ -264,7 +264,8 @@ async def test_new_user_ru_auto_language_skips_picker():
 
 
 @pytest.mark.asyncio
-async def test_language_settings_done_does_not_replay_onboarding_after_meme_sent():
+@pytest.mark.parametrize(("reactions", "memes_sent"), [([{"meme_id": 10001}], 0), ([], 1)])
+async def test_language_settings_done_sends_a_meme_only_before_the_first_one(reactions, memes_sent):
     from src.tgbot.handlers.language import handle_language_settings_end
 
     update = SimpleNamespace(
@@ -282,13 +283,13 @@ async def test_language_settings_done_does_not_replay_onboarding_after_meme_sent
         patch(
             "src.tgbot.handlers.language.get_user_reactions",
             new_callable=AsyncMock,
-            return_value=[{"meme_id": 10001}],
+            return_value=reactions,
         ),
-        patch("src.tgbot.handlers.language.onboarding_flow", new_callable=AsyncMock) as onboarding,
+        patch("src.tgbot.handlers.language.next_message", new_callable=AsyncMock) as next_message,
     ):
         await handle_language_settings_end(update, context)
 
-    onboarding.assert_not_called()
+    assert next_message.await_count == memes_sent
 
 
 @pytest.mark.asyncio
@@ -312,6 +313,18 @@ async def test_new_user_no_deep_link_runs_universal_side_effects(cleanup):
     mocks["onboarding"].assert_called_once()
     mocks["next_message"].assert_not_called()
     mocks["kitchen"].assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_new_user_with_uzbek_app_starts_in_russian_and_is_asked(cleanup, monkeypatch):
+    from src.tgbot.repo.languages import get_user_languages
+
+    uzbek = _make_tg_user(language_code="uz")
+    monkeypatch.setitem(globals(), "_make_tg_user", lambda user_id: uzbek)
+    mocks = await _run_handle_start(deep_link=None)
+    assert await get_user_languages(NEW_USER_ID) == {"ru"}
+    mocks["onboarding"].assert_called_once()
+    mocks["lang_picker"].assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -388,6 +401,24 @@ async def test_existing_user_no_deep_link_serves_meme(cleanup):
     mocks = await _run_handle_start(deep_link=None, user_id=EXISTING_USER_ID)
     mocks["next_message"].assert_called_once()
     mocks["lang_picker"].assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_existing_user_whose_language_has_no_memes_gets_another(cleanup):
+    await _run_handle_start(deep_link=None, user_id=EXISTING_USER_ID)
+    async with engine.begin() as conn:
+        from tests.factories import create_user_language
+
+        await conn.execute(delete(user_language).where(user_language.c.user_id == EXISTING_USER_ID))
+        await create_user_language(conn, user_id=EXISTING_USER_ID, language_code="fa")
+
+    await _run_handle_start(deep_link=None, user_id=EXISTING_USER_ID)
+
+    async with engine.connect() as conn:
+        rows = await conn.execute(
+            select(user_language.c.language_code).where(user_language.c.user_id == EXISTING_USER_ID)
+        )
+    assert set(rows.scalars()) == {"fa", "en"}
 
 
 @pytest.mark.asyncio

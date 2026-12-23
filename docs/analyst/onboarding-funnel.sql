@@ -156,7 +156,7 @@ SELECT
   ) AS first_like_pct
 FROM first_meme fm
 JOIN meme m ON m.id = fm.meme_id
-WHERE fm.recommended_by = 'cold_start_explore'
+WHERE fm.recommended_by IN ('cold_start_explore', 'first_meme')
 GROUP BY 1
 ORDER BY MIN(EXTRACT(EPOCH FROM (fm.sent_at - m.created_at)));
 

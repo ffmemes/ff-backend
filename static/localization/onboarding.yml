@@ -1,71 +1,3 @@
-onboarding.welcome_message:
-  en: |-
-    <code>Like memes you like</code>
-    and <b>AI</b> will learn your taste. 🧠
-
-    You'll earn our tokens for that! 🤫
-  ru: |-
-    <code>Лайкай то, что нравится</code>
-    и <b>AI</b> подберет тебе следующий мем. 🧠
-
-    Ты еще токены наши получишь за это 🤫
-  uk: |-
-    <code>Лайкай те, що подобається</code>
-    і <b>AI</b> підбере тобі наступний мем. 🧠
-
-    Ти ще токени наші отримаєш за це 🤫
-  es: |-
-    <code>Dale like a lo que te gusta</code>
-    y <b>AI</b> te encontrará el siguiente meme. 🧠
-
-    ¡También ganarás nuestros tokens por eso! 🤫
-  pt-br: |-
-    <code>Curtir o que você gosta</code>
-    e <b>AI</b> encontrará o próximo meme para você. 🧠
-
-    Você também ganhará nossos tokens por isso! 🤫
-  fr: |-
-    <code>Aimez ce que vous aimez</code>
-    et <b>AI</b> trouvera le prochain meme pour vous. 🧠
-
-    Vous gagnerez également nos jetons pour cela ! 🤫
-  it: |-
-    <code>Metti mi piace a ciò che ti piace</code>
-    e <b>AI</b> troverà il prossimo meme per te. 🧠
-
-    Guadagnerai anche i nostri token per questo! 🤫
-  de: |-
-    <code>Like, was dir gefällt</code>
-    und <b>AI</b> findet das nächste Meme für dich. 🧠
-
-    Du wirst auch unsere Token dafür verdienen! 🤫
-  uz: |-
-    <code>Sizga yoqgan narsalarga like bering</code>
-    va <b>AI</b> siz uchun keyingi mizgini topadi. 🧠
-
-    Siz ham bu uchun bizning tokenlarimizni olishasiz! 🤫
-  fa: |-
-    <code>به چیزهایی که دوست دارید لایک کنید</code>
-    و <b>هوش مصنوعی</b> برای شما میم بعدی را پیدا می‌کند. 🧠
-
-    شما هم برای این کار توکن‌های ما را کسب خواهید کرد! 🤫
-  ar: |-
-    <code>أعجب بما تحب</code>
-    و <b>AI</b> سيجد لك الميم القادم. 🧠
-
-    ستكسب أيضًا رموزنا لذلك! 🤫
-  tr: |-
-    <code>Beğendiğiniz şeyleri beğenin</code>
-    ve <b>AI</b> sizin için bir sonraki meme'yi bulacak. 🧠
-
-    Bunun için de tokenlerimizi kazanacaksınız! 🤫
-  hi: |-
-    <code>जो आपको पसंद है उसे लाइक करें</code>
-    और <b>AI</b> आपके लिए अगला मीम ढूंढेगा। 🧠
-
-    आपको इसके लिए हमारे टोकन भी मिलेंगे! 🤫
-
-
 onboarding.invitation_successful_alert:
   en: |-
     👏 {invited_user_name} joined the bot. +{reward_amount} 🍔
@@ -161,6 +93,8 @@ onboarding.pick_language:
     मीम्स की भाषा चुनें 👇
   tr: |-
     Meme dilini seç 👇
+  uz: |-
+    Memlar tilini tanlang 👇
 
 onboarding.language_settings:
   ru: |-

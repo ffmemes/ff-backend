@@ -41,7 +41,6 @@ def _get_popup(popup_id: str, user_info: dict) -> Popup:
 
 
 STATIC_POPUP_RULES: tuple[StaticPopupRule, ...] = (
-    (_sent_count_is(10), "achievement.nmemes_sent_10", _get_popup),
     (_sent_count_is(100), "achievement.nmemes_sent_100", _get_popup),
     (_sent_count_is(1000), "achievement.nmemes_sent_1000", _get_popup),
 )
