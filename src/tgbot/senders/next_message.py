@@ -72,10 +72,8 @@ async def next_message(
         prev_reaction_id is not None
         and not Reaction(prev_reaction_id).is_positive
         and previous_message is not None
-        # A press on a message several hours old comes without its content, only with its id.
-        and (
-            not previous_message.is_accessible or previous_message.effective_attachment is not None
-        )
+        # None also after about 6 hours: Telegram then refuses to edit or delete the message.
+        and previous_message.effective_attachment is not None
     )
 
     attempt = 0
@@ -147,7 +145,7 @@ async def _replace_previous_message(
     try:
         return await edit_last_message_with_meme(previous_message, meme, reply_markup)
     except BadRequest as error:
-        if previous_message.is_accessible and not _is_missing_message_error(error):
+        if not _is_missing_message_error(error):
             raise
         edit_error = error
 
@@ -157,7 +155,7 @@ async def _replace_previous_message(
     except (BadRequest, Forbidden) as error:
         old_message = f"left in the chat ({error})"
     logger.info(
-        "Telegram refused to edit a message (date %s): %s. Old message %s, sending a new one.",
+        "Telegram refused to edit a message sent at %s: %s. Old message %s, sending a new one.",
         previous_message.date,
         edit_error,
         old_message,
