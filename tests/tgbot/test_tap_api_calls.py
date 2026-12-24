@@ -166,34 +166,12 @@ async def test_rejected_edit_still_delivers_the_meme(monkeypatch):
     assert [method for method, _ in calls][:3] == ["editMessageMedia", "deleteMessage", "sendPhoto"]
 
 
-OLD_MESSAGE = {"message_id": 5, "date": 0, "chat": MESSAGE["chat"]}  # Telegram sends only the id
-
-
 @pytest.mark.asyncio
-async def test_skip_replaces_an_old_message_by_its_id(monkeypatch):
-    _, calls = await _tap(monkeypatch, 2, message=OLD_MESSAGE)
+async def test_skip_on_an_inaccessible_message_delivers_the_meme(monkeypatch):
+    message = {"message_id": 5, "date": 0, "chat": MESSAGE["chat"]}
+    _, calls = await _tap(monkeypatch, 2, message=message)
 
-    [(method, sent)] = calls
-    assert (method, sent["message_id"]) == ("editMessageMedia", 5)
-
-
-@pytest.mark.asyncio
-async def test_skip_on_an_old_message_that_cannot_be_edited_delivers_the_meme(monkeypatch):
-    rejected = ("editMessageMedia", "deleteMessage", "editMessageReplyMarkup")
-    _, calls = await _tap(monkeypatch, 2, message=OLD_MESSAGE, rejected=rejected)
-
-    assert "sendPhoto" in _methods(calls)
-
-
-@pytest.mark.asyncio
-async def test_like_removes_the_buttons_of_an_old_message(monkeypatch):
-    reply, calls = await _tap(monkeypatch, 1, message=OLD_MESSAGE)
-
-    assert "method" not in reply
-    assert _methods(calls) == ["answerCallbackQuery", "editMessageReplyMarkup", "sendPhoto"]
-    sent = dict(calls)["editMessageReplyMarkup"]
-    [[share]] = sent["reply_markup"]["inline_keyboard"]
-    assert sent["message_id"] == 5 and "callback_data" not in share
+    assert _methods(calls) == ["sendPhoto"]
 
 
 @pytest.mark.asyncio

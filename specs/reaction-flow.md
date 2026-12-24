@@ -41,10 +41,10 @@ The webhook reply carries one Bot API method for free, so the handler makes the 
   of one chat in order, so the next meme waits for the first edit. Do not split the caption into a
   second edit either: users see raw tags in between.
 - When a popup or an empty queue leaves the skipped meme in the chat, the handler removes its buttons.
-- A press on a message several hours old comes with `date = 0` and only the chat and message id: no
-  media, no buttons (`Message.is_accessible` is false). The handler works by id: a skip edits the
-  message, a like gets the share button built again. A refused edit is logged as "Telegram refused
-  to edit".
+- After about 6 hours the bot can no longer touch its message. The press comes with `date = 0` and only
+  the chat and message id, and Telegram answers "Message to edit not found" and "Message to delete
+  not found" (all 44 such skips in the night to 2026-12-24; up to 5.5 hours edits work). So the old meme stays
+  in the chat with its buttons and the next one comes as a new message. Do not retry by id.
 - The result of a method in the webhook reply is unknown, so never deliver a meme this way.
 - Polling (local) has no webhook reply: there the handler answers the skip itself.
 
