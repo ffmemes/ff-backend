@@ -22,7 +22,8 @@ through `bot.do_api_request("methodName", api_kwargs={...})`.
 ### 1. Bot settings from code: done
 
 [`setMySettings`](https://core.telegram.org/bots/api#setmysettings) with
-`inline_feedback_share_denominator` = 1 makes Telegram report every meme sent through inline mode.
+`inline_feedback_share_denominator` = 1 asks Telegram to report every meme sent through inline mode.
+Some reports still get lost: 9 of 12 known sends arrived by 2026-12-27.
 Set on the production bot on 2026-12-22, when the share button started sending the meme itself. The
 bot logs each one as `sent_`. Items 2 and 3 build on this button.
 

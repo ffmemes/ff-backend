@@ -36,7 +36,6 @@ from src.flows.moderator.source_voting import daily_moderator_source_voting
 
 # Monitors
 from src.flows.monitors.ghost_users import monitor_ghost_users
-from src.flows.monitors.inline_feedback import keep_inline_feedback_on
 
 # Parsers
 from src.flows.parsers.tg import parse_telegram_sources
@@ -197,10 +196,6 @@ if __name__ == "__main__":
         monitor_ghost_users.to_deployment(
             name="Monitor ghost users",
             schedules=[CronSchedule(cron="*/10 * * * *", timezone=LON)],
-        ),
-        keep_inline_feedback_on.to_deployment(
-            name="Keep inline feedback on",
-            schedules=[CronSchedule(cron="50 5 * * *", timezone=LON)],
         ),
         # ── Storage ──
         describe_memes_flow.to_deployment(
