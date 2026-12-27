@@ -4,6 +4,23 @@ What we saw, what we decided, how we will know it worked. Newest first.
 A/B tests live in [`experiments/`](../../experiments/README.md); this file is for
 product changes shipped without a split. Add the result under the entry on its check date.
 
+## 2026-12-27: Telegram loses some reports of sent memes
+
+**Trigger.** Since 2026-12-24 the share button shows 9 chats picked by 7 people (4 regular users, 3 moderators) and no `sent_` row. It was read as "nobody sends".
+
+**Observed** (production, live sends from an owner account to its own Saved Messages, 2026-12-27)
+
+- 22:52 UTC: the meme arrived with its button and `pick_` was logged, but not `sent_`. `user_action`, a separate log of the same update, has nothing either. The webhook showed no delivery error at that time and the app log no share error.
+- 23:07 UTC: `inline_feedback_share_denominator` set to 1 again (report every send), then five sends 29 seconds apart. All arrived, 5 `pick_` rows, 4 `sent_` rows. The first one is missing.
+- Of 12 sends known for certain since 2026-12-22, 9 were recorded. Nothing in our code changes the setting.
+- All three losses were the first send after a pause: 3 of 6 such sends, against 0 of 6 that followed within a minute. Noticed afterwards on a small sample. People send one meme at a time, so for them the loss may be closer to a half than to a quarter.
+
+**What it means for the 9 picks.** Some sends may be missing, but hardly most: at a loss of one half, five real sends would leave no row in 3% of cases. Most of these people probably did not send. Why is not known.
+
+**Not excluded.** The lost send came half a minute after the setting call, so the setting may have needed time to apply.
+
+**Decided.** `sent_` is a lower bound, never proof that nothing was sent. The button is judged by clicks from friends and new users, as in the check of 2027-01-22 below. No job to repeat the setting: it would not bring lost reports back.
+
 ## 2026-12-23: the queue waits two days for a returning user
 
 **Trigger.** Dan asked to test the speed of the bot to the end and fix what is slow.
@@ -119,7 +136,7 @@ No A/B test: at about 200 weekly users the effect on return cannot be detected, 
 |---|---|---|
 | Pairs with a click from someone else (`s_` and `m_` links) | 11 and 33 | above 33 |
 | New users from shares | 5 and 14 | above 14 |
-| Memes sent (`sent_` rows) | not measured | first number |
+| Memes sent (`sent_` rows) | not measured | a lower bound, see 2026-12-27 |
 
 Fewer than 11 pairs would mean friends laugh in the chat and never open the bot.
 
