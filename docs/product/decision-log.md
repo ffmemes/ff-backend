@@ -4,6 +4,23 @@ What we saw, what we decided, how we will know it worked. Newest first.
 A/B tests live in [`experiments/`](../../experiments/README.md); this file is for
 product changes shipped without a split. Add the result under the entry on its check date.
 
+## 2026-12-27: zero recorded sends does not mean zero sent memes
+
+**Trigger.** Since 2026-12-24 the share button shows 9 chats picked by 7 people (4 regular users, 3 moderators) and no `sent_` row. It was read as "nobody sends".
+
+**Observed** (production, one live send from an owner account to its own Saved Messages, 2026-12-27 22:52 UTC)
+
+- The meme arrived with its button. `pick_` was logged, `sent_` was not. `user_action`, a separate log of the same update, has nothing either.
+- The webhook is subscribed to `chosen_inline_result`, its queue is empty, no delivery error at that minute, no share handler error in the app log since 2026-12-24 10:07 UTC. The handler has not changed since 2026-12-22. So Telegram did not report the send.
+- Of 7 sends known for certain since 2026-12-22, 5 were recorded. The last one is from 2026-12-23 21:39 UTC.
+- The bot setting behind these reports (`inline_feedback_share_denominator`) was set by hand on 2026-12-22. Telegram has no method to read it back.
+
+**Not known.** Whether the setting was switched off after 2026-12-23 or Telegram loses some reports. How many of the 9 people sent the meme.
+
+**Decided.** A daily job sets the setting to "report every send" again. No hint is added to the send window: there is no evidence yet that people stop at the last tap.
+
+**Check the day after the deploy.** Five sends to Saved Messages with `scripts/e2e/inline_share_smoke.py`, expected five `sent_` rows. Fewer: Telegram loses reports, so remove the job and judge the button by friends' clicks (`s_`) only. Until then do not count sends from 2026-12-24 on.
+
 ## 2026-12-23: the queue waits two days for a returning user
 
 **Trigger.** Dan asked to test the speed of the bot to the end and fix what is slow.
