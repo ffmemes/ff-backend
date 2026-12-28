@@ -65,7 +65,8 @@ ROLLBACK_MIN_POSTS = 10
 ROLLBACK_SE = 2.0
 # Digest: mean forwards per post by the algorithm that picked it, over ALGO_DAYS.
 ALGO_DAYS = timedelta(days=30)
-# Off since 2026-12-28: the digest goes out only when something is broken. True sends it daily.
+# Off since 2026-12-28: the digest goes out only when something is broken or the duel has a verdict.
+# True sends it daily.
 SEND_DAILY_NUMBERS = False
 
 # Latest decision per picked meme (a retried flow can log twice) with its picked candidate.
@@ -438,6 +439,8 @@ def pipeline_problems(d: dict[str, Any]) -> list[str]:
     snap = h["last_snapshot"]
     if snap is None or d["now"] - snap >= timedelta(hours=2):
         problems.append("снапшоты не обновляются")
+    if h["posts_24h"] == 0:
+        problems.append("за 24 ч ни одного поста")
     if h["decisions_24h"] < h["posts_24h"]:
         problems.append(f"решений {h['decisions_24h']} на {h['posts_24h']} постов")
     if len(_new_posts(d)) < h["posts_to_label"]:
@@ -493,8 +496,9 @@ def format_digest(digests: list[dict[str, Any]]) -> str:
 async def send_channel_digest():
     digests = [await _channel_digest(ch) for ch in CHANNELS]
     text_ = format_digest(digests)
-    broken = "СТОП" in text_ or any(pipeline_problems(d) for d in digests)
-    if not (broken or SEND_DAILY_NUMBERS):
+    verdict = any(f"→ {word}:" in text_ for word in ("СТОП", "ФИНИШ", "ГРАНИЦА"))
+    broken = any(pipeline_problems(d) for d in digests)
+    if not (verdict or broken or SEND_DAILY_NUMBERS):
         return
     await bot.send_message(
         chat_id=settings.CHANNEL_DIGEST_CHAT_ID or settings.ADMIN_LOGS_CHAT_ID,

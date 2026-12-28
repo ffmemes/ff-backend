@@ -6,9 +6,9 @@ product changes shipped without a split. Add the result under the entry on its c
 
 ## 2026-12-28: the channel digest is sent only when something is broken
 
-**Trigger.** The daily forwards-per-post message went unread.
+**Trigger.** The daily forwards-per-post message carried no action on a normal day.
 
-**Decided.** It is sent only when snapshots, decisions or labels are behind, or the duel line says to stop. The numbers stay in the database and the twice-weekly channel research run reads them there. `SEND_DAILY_NUMBERS = True` in `model_loop.py` brings the daily message back.
+**Decided.** It is sent only when nothing was posted for 24 hours, snapshots, decisions or labels are behind, or the duel line has a verdict (stop, finish, boundary). The numbers stay in the database and the twice-weekly channel research run reads them there. `SEND_DAILY_NUMBERS = True` in `model_loop.py` brings the daily message back.
 
 **Check.** 2027-01-11: the duel readout was still done on time without the message.
 
