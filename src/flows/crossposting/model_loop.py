@@ -65,6 +65,9 @@ ROLLBACK_MIN_POSTS = 10
 ROLLBACK_SE = 2.0
 # Digest: mean forwards per post by the algorithm that picked it, over ALGO_DAYS.
 ALGO_DAYS = timedelta(days=30)
+# Off since 2026-12-28: the digest goes out only when something is broken or the duel has a verdict.
+# True sends it daily.
+SEND_DAILY_NUMBERS = False
 
 # Latest decision per picked meme (a retried flow can log twice) with its picked candidate.
 _PICKED_QUERY = """
@@ -425,10 +428,30 @@ def duel_line(channel: str, posts: list[dict[str, Any]], now: datetime | None = 
     return line
 
 
+def _new_posts(d: dict[str, Any]) -> list[dict[str, Any]]:
+    lo, hi = d["now"] - timedelta(hours=48), d["now"] - timedelta(hours=24)
+    return [p for p in d["posts"] if lo <= p["posted_at"] < hi]
+
+
+def pipeline_problems(d: dict[str, Any]) -> list[str]:
+    """What is broken in one channel's posting or labeling, as digest lines."""
+    h, problems = d["health"], []
+    snap = h["last_snapshot"]
+    if snap is None or d["now"] - snap >= timedelta(hours=2):
+        problems.append("снапшоты не обновляются")
+    if h["posts_24h"] == 0:
+        problems.append("за 24 ч ни одного поста")
+    if h["decisions_24h"] < h["posts_24h"]:
+        problems.append(f"решений {h['decisions_24h']} на {h['posts_24h']} постов")
+    if len(_new_posts(d)) < h["posts_to_label"]:
+        problems.append(f"метки {len(_new_posts(d))}/{h['posts_to_label']}")
+    return problems
+
+
 def format_digest(digests: list[dict[str, Any]]) -> str:
     lines = ["📈 <b>Репосты на пост</b> за первые 24 ч"]
     for d in digests:
-        ch, h, now = d["channel"], d["health"], d["now"]
+        ch, now = d["channel"], d["now"]
         active = next((m for m in d["models"] if m["is_active"]), None)
         algo = (
             f"модель v{active['version']}"
@@ -436,8 +459,7 @@ def format_digest(digests: list[dict[str, Any]]) -> str:
             else ("дуэль формула / источник" if ch in AB_ARMS else "формула")
         )
         lines += ["", f"<b>{'RU' if ch == 'tgchannelru' else 'EN'}</b> · сейчас выбирает {algo}"]
-        lo, hi = now - timedelta(hours=48), now - timedelta(hours=24)
-        new = [p for p in d["posts"] if lo <= p["posted_at"] < hi]
+        new = _new_posts(d)
         if new:
             links = " · ".join(
                 f'<a href="{escape(CHANNELS[ch])}/{p["telegram_message_id"]}">{p["f24"]}</a>'
@@ -463,15 +485,7 @@ def format_digest(digests: list[dict[str, Any]]) -> str:
             days=1
         ):
             lines.append(f"Ночью: {_DECISIONS[decision]}")
-        snap = h["last_snapshot"]
-        problems = []
-        if snap is None or now - snap >= timedelta(hours=2):
-            problems.append("снапшоты не обновляются")
-        if h["decisions_24h"] < h["posts_24h"]:
-            problems.append(f"решений {h['decisions_24h']} на {h['posts_24h']} постов")
-        if len(new) < h["posts_to_label"]:
-            problems.append(f"метки {len(new)}/{h['posts_to_label']}")
-        if problems:
+        if problems := pipeline_problems(d):
             lines.append("⚠️ " + "; ".join(problems))
     return "\n".join(lines)
 
@@ -480,7 +494,12 @@ def format_digest(digests: list[dict[str, Any]]) -> str:
     retries=1, retry_delay_seconds=60, timeout_seconds=300, on_failure=[notify_telegram_on_failure]
 )
 async def send_channel_digest():
-    text_ = format_digest([await _channel_digest(ch) for ch in CHANNELS])
+    digests = [await _channel_digest(ch) for ch in CHANNELS]
+    text_ = format_digest(digests)
+    verdict = any(f"→ {word}:" in text_ for word in ("СТОП", "ФИНИШ", "ГРАНИЦА"))
+    broken = any(pipeline_problems(d) for d in digests)
+    if not (verdict or broken or SEND_DAILY_NUMBERS):
+        return
     await bot.send_message(
         chat_id=settings.CHANNEL_DIGEST_CHAT_ID or settings.ADMIN_LOGS_CHAT_ID,
         text=text_,
