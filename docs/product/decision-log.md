@@ -4,6 +4,14 @@ What we saw, what we decided, how we will know it worked. Newest first.
 A/B tests live in [`experiments/`](../../experiments/README.md); this file is for
 product changes shipped without a split. Add the result under the entry on its check date.
 
+## 2026-12-28: the channel digest is sent only when something is broken
+
+**Trigger.** The daily forwards-per-post message went unread.
+
+**Decided.** It is sent only when snapshots, decisions or labels are behind, or the duel line says to stop. The numbers stay in the database and the twice-weekly channel research run reads them there. `SEND_DAILY_NUMBERS = True` in `model_loop.py` brings the daily message back.
+
+**Check.** 2027-01-11: the duel readout was still done on time without the message.
+
 ## 2026-12-27: Telegram loses some reports of sent memes
 
 **Trigger.** Since 2026-12-24 the share button shows 9 chats picked by 7 people (4 regular users, 3 moderators) and no `sent_` row. It was read as "nobody sends".
