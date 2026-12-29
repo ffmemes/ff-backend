@@ -15,7 +15,7 @@ from src.observability.sentry import (
 )
 from src.storage.constants import MemeStatus, MemeType
 from src.storage.deduplication import find_duplicate_by_file_id
-from src.storage.deduplication.image_hash import dhash, log_phash_shadow_match
+from src.storage.deduplication.image_hash import dhash
 from src.storage.parsers.constants import USER_AGENT
 from src.storage.service import (
     update_meme,
@@ -151,11 +151,6 @@ async def _upload_meme_content_to_tg(
             status=MemeStatus.CREATED,
             image_hash=image_hash,
         )
-        if meme and image_hash is not None:
-            try:
-                await log_phash_shadow_match(meme)
-            except Exception:
-                logger.warning("phash shadow lookup failed for meme %s", meme_id, exc_info=True)
 
     return meme
 

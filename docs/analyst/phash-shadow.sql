@@ -1,8 +1,8 @@
--- Perceptual-hash (dHash) duplicate detection — shadow readout (read-only)
+-- Perceptual-hash (dHash) duplicate detection — readout (read-only)
 -- Run: psql "$ANALYST_DATABASE_URL" -f docs/analyst/phash-shadow.sql
 --
 -- meme.image_hash = 64-bit dHash (images: uploaded bytes; video/animation:
--- Telegram thumbnail). v1 matches EXACT hash only; nothing is merged yet.
+-- Telegram thumbnail). EXACT hash only; merged on arrival since 2026-12-29.
 -- Live = status IN ('ok', 'published'). Usable hashes exclude NULL, 0 and -1.
 -- All sections share one current, read-only snapshot. Current status/hash/file ID
 -- can differ from their value at ingestion; this diagnostic cannot replay the

@@ -37,6 +37,39 @@ async def find_duplicate_by_file_id(meme_id: int, telegram_file_id: str) -> int 
     return res["id"] if res else None
 
 
+async def find_duplicate_by_image_hash(meme_row: dict[str, Any]) -> int | None:
+    """Find the same picture (or video thumbnail) among memes people can or must not see."""
+    # Solid/blank frames (e.g. black first video frame) all hash to 0 or -1.
+    if meme_row.get("image_hash") in (None, 0, -1):
+        return None
+    # Same language only: a translated meme, or a copy for another audience, is not a repeat.
+    # `rejected` comes last: a copy of a meme that a person removed must not return.
+    # ponytail: exact hash only; Hamming distance <= N (bit_count(a # b)) is the upgrade path.
+    res = await fetch_one(
+        text(
+            """
+            SELECT id FROM meme
+            WHERE image_hash = :image_hash
+              AND id != :meme_id
+              AND type = :type
+              AND language_code IS NOT DISTINCT FROM :language_code
+              AND status IN ('ok', 'published', 'rejected')
+            ORDER BY
+                CASE status WHEN 'published' THEN 0 WHEN 'ok' THEN 1 ELSE 2 END,
+                id
+            LIMIT 1
+            """
+        ),
+        {
+            "image_hash": meme_row["image_hash"],
+            "meme_id": meme_row["id"],
+            "type": meme_row["type"],
+            "language_code": meme_row.get("language_code"),
+        },
+    )
+    return res["id"] if res else None
+
+
 async def find_duplicate_by_ocr_text(meme_id: int, image_text: Any) -> int | None:
     """Find an approved OCR match, regardless of which copy was described first."""
     if not isinstance(image_text, str):

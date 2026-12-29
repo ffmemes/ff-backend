@@ -3,6 +3,7 @@ from typing import Any
 from src.storage.constants import MemeStatus
 from src.storage.deduplication.finder import (
     find_duplicate_by_file_id,
+    find_duplicate_by_image_hash,
     find_duplicate_by_ocr_text,
     ocr_text_from_meme,
 )
@@ -26,6 +27,11 @@ async def deduplicate_pending_meme(meme_row: dict[str, Any]) -> DeduplicationRes
                 reason="telegram_file_id",
             )
             return DeduplicationResult(meme_id, duplicate_of, "telegram_file_id", resolution)
+
+    duplicate_of = await find_duplicate_by_image_hash(meme_row)
+    if duplicate_of:
+        resolution = await resolve_duplicate(meme_id, duplicate_of, reason="image_hash")
+        return DeduplicationResult(meme_id, duplicate_of, "image_hash", resolution)
 
     duplicate_of = await find_duplicate_by_ocr_text(meme_id, ocr_text_from_meme(meme_row))
     if duplicate_of:
