@@ -17,8 +17,8 @@ product changes shipped without a split. Add the result under the entry on its c
 **Decided**
 
 1. Any text or refused upload in a private chat continues the feed with the next meme (#464). No new words on the screen.
-2. A new picture with the same hash, type and language as a live or rejected meme becomes its duplicate (#465, [experiment](../../experiments/2026-10-31-phash-shadow-dedup.md)). A copy of a rejected meme does not come back.
-3. 20 memes viewed by hand were switched off (17 `rejected`, 3 `ad`). An agent may switch off single memes it has looked at, up to 15 a week. A source is switched off only by Dan or a moderator vote.
+2. A new picture with the same hash, type and language as a live or rejected meme becomes its duplicate (#465, [experiment](../../experiments/2026-10-31-phash-shadow-dedup.md)). A copy of a rejected meme does not come back. The same picture with a different caption is a different joke and stays.
+3. 20 memes viewed by hand were switched off (17 `rejected`, 3 `ad`). An agent may switch off single memes it has looked at, up to 15 a week, and bring back only what it switched off itself (#468). A source is switched off only by Dan or a moderator vote.
 4. The weekly feed task reads new complaints with [`mod-chat-inbox.sql`](../analyst/mod-chat-inbox.sql).
 
 **Check on 2027-01-26**
