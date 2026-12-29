@@ -1,5 +1,7 @@
 -- Moderator first-look rule readout (docs/product/decision-log.md, 2026-12-18).
 -- Read-only: psql "$ANALYST_DATABASE_URL" -f docs/analyst/moderator-first-look.sql
+-- Do not judge by the pooled like rates below: they move with who was active. Use
+-- `python scripts/ff.py ab <date>` (same people before and after, with a placebo).
 
 -- 1. Feed by segment and day: share of low_sent_pool and like rates.
 SELECT r.sent_at::date AS day, u.segment, count(*) AS sends,

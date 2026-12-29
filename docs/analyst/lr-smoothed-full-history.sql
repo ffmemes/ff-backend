@@ -3,6 +3,8 @@
 -- Before: the 14 days to the deploy. After: 2026-12-22 to 2027-01-04 (first full hour of the
 -- new scores is 2026-12-21 evening; the cutover day is left out).
 -- Like rates are likes / explicit reactions (unanswered sends are not counted).
+-- Do not judge by the pooled like rates below: they move with who was active. Use
+-- `python scripts/ff.py ab <date>` (same people before and after, with a placebo).
 
 WITH period(name, starts, ends) AS (
     VALUES ('before', TIMESTAMP '2026-12-07 16:00', TIMESTAMP '2026-12-21 16:00'),

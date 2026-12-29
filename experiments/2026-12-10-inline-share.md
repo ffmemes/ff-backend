@@ -8,7 +8,7 @@ guardrails: memes disabled as BROKEN_CONTENT_LINK per day not above baseline, ne
 unit: user x meme send (within-user)
 variants: url_button:50,inline_button:50
 started:
-check_on: 2027-01-08
+check_on:
 decided: 2026-12-22
 result: no A/B data, shipped to everyone by the owner before the split started
 learning: a product call, not evidence that inline shares bring more clicks; before/after check in docs/product/decision-log.md
