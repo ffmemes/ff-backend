@@ -57,7 +57,7 @@ Design, assignment, frozen decision rules, confounds.
 - YYYY-MM-DD: started (deploy sha / PR).
 ```
 
-## Open (10)
+## Open (9)
 
 | check_on | track | experiment | status | primary metric | hypothesis |
 | --- | --- | --- | --- | --- | --- |

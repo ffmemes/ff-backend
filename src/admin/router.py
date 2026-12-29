@@ -1,12 +1,14 @@
-"""Admin HTTP routes for meme inspection (agent/operator tooling)."""
+"""Admin HTTP routes to inspect a meme and switch it off (agent/operator tooling)."""
 
 from __future__ import annotations
 
 import base64
 import logging
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 from telegram.error import BadRequest
 
 from src.admin.auth import require_admin_token
@@ -15,6 +17,7 @@ from src.admin.service import (
     build_meme_inspect_payload,
     media_content_type,
     media_filename,
+    switch_meme,
 )
 from src.storage.upload import download_meme_content_from_tg
 from src.tgbot.service import get_meme_by_id
@@ -71,6 +74,23 @@ async def inspect_meme(
                     payload["media"]["base64"] = base64.b64encode(content).decode("ascii")
 
     return payload
+
+
+class MemeStatusChange(BaseModel):
+    status: Literal["ok", "rejected"]
+    reason: str = Field(min_length=3, max_length=200)
+
+
+@router.post("/memes/{meme_id}/status")
+async def change_meme_status(meme_id: int, change: MemeStatusChange) -> dict:
+    """Take one live meme out of the feed, or bring back one taken out here."""
+    if not await switch_meme(meme_id, on=change.status == "ok", reason=change.reason):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only a live meme can go off, and only one switched off here can come back",
+        )
+    logger.info("admin meme status id=%s -> %s: %r", meme_id, change.status, change.reason)
+    return {"id": meme_id, "status": change.status}
 
 
 @router.get("/memes/{meme_id}/media")
