@@ -17,6 +17,7 @@ from telegram.ext import ContextTypes
 from src import localizer
 from src.recommendations.meme_queue import check_queue
 from src.tgbot.constants import UserType
+from src.tgbot.exceptions import UserNotFound
 from src.tgbot.handlers.upload.constants import SUPPORTED_LANGUAGES
 from src.tgbot.handlers.upload.forwarded_meme import (
     extract_meme_id_from_message,
@@ -203,7 +204,13 @@ async def handle_message_with_meme(update: Update, context: ContextTypes.DEFAULT
     if update.effective_chat and update.effective_chat.type != ChatType.PRIVATE:
         return
 
-    user = await get_user_info(update.effective_user.id)
+    from src.tgbot.handlers.start import handle_start  # avoid import cycle
+
+    try:
+        user = await get_user_info(update.effective_user.id)
+    except UserNotFound:
+        return await handle_start(update, context)
+
     upload_ban_status = await get_user_upload_ban_status(update.effective_user.id)
     if upload_ban_status and upload_ban_status["type"] == UserType.UPLOAD_BANNED.value:
         invited_users = upload_ban_status["invited_users"]
@@ -212,9 +219,10 @@ async def handle_message_with_meme(update: Update, context: ContextTypes.DEFAULT
 
     if not UserType(user["type"]).is_moderator:
         if user["nmemes_sent"] < 10:
-            return await message.reply_text(
+            await message.reply_text(
                 localizer.t("upload.watch_memes_to_unblock_upload", user["interface_lang"]),
             )
+            return await handle_start(update, context)
 
         uploaded_today = await count_24h_uploaded_not_approved_memes(update.effective_user.id)
         if uploaded_today >= 5:

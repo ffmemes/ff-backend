@@ -6,12 +6,12 @@ import pytest
 from telegram import Chat, Message, MessageEntity, Update, User
 from telegram.ext import ApplicationBuilder, ExtBot
 
-from src.tgbot.app import add_handlers
+from src.tgbot.app import add_handlers, handle_show_user_info
 from src.tgbot.handlers import broken, start
 from src.tgbot.handlers.help import handle_last
 
 
-def _private_command(text: str) -> Update:
+def _private_message(text: str) -> Update:
     user = User(id=62517080, first_name="u", is_bot=False)
     message = Message(
         message_id=1,
@@ -19,7 +19,9 @@ def _private_command(text: str) -> Update:
         chat=Chat(id=user.id, type=Chat.PRIVATE),
         from_user=user,
         text=text,
-        entities=[MessageEntity(MessageEntity.BOT_COMMAND, 0, len(text.split()[0]))],
+        entities=[MessageEntity(MessageEntity.BOT_COMMAND, 0, len(text.split()[0]))]
+        if text.startswith("/")
+        else [],
     )
     return Update(update_id=1, message=message)
 
@@ -36,11 +38,19 @@ def _routed_callback(update: Update):
 
 
 def test_unknown_command_sends_next_meme_via_start() -> None:
-    assert _routed_callback(_private_command("/get_meme")) is start.handle_start
+    assert _routed_callback(_private_message("/get_meme")) is start.handle_start
+
+
+def test_plain_text_sends_next_meme_via_start() -> None:
+    assert _routed_callback(_private_message("привет")) is start.handle_start
+
+
+def test_username_text_keeps_its_handler() -> None:
+    assert _routed_callback(_private_message("@someone")) is handle_show_user_info
 
 
 def test_known_command_keeps_its_handler() -> None:
-    assert _routed_callback(_private_command("/last")) is handle_last
+    assert _routed_callback(_private_message("/last")) is handle_last
 
 
 @pytest.mark.asyncio
