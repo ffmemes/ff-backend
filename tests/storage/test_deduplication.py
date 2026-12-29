@@ -1022,13 +1022,16 @@ async def _hashed_meme(conn, meme_id: int, **values) -> None:
         ([{"language_code": "en"}], None),  # translation or another audience
         ([{"type": "video"}], None),
         ([{"image_hash": 78}], None),
+        ([{"caption": "Когда починил прод!"}], 10001),  # same words, other punctuation
+        ([{"caption": "Другая шутка"}], None),
+        ([{"caption": "Другая шутка"}, {}], 10002),
     ],
 )
 async def test_new_copy_of_a_picture_is_merged_on_arrival(dedup_setup, existing, original_id):
     async with engine.connect() as conn:
         for n, values in enumerate(existing):
             await _hashed_meme(conn, 10001 + n, **values)
-        await _hashed_meme(conn, 10009, status="created")
+        await _hashed_meme(conn, 10009, status="created", caption="когда починил прод")
         await conn.commit()
 
     result = await deduplicate_pending_meme(await _row(meme, id=10009))
@@ -1037,6 +1040,20 @@ async def test_new_copy_of_a_picture_is_merged_on_arrival(dedup_setup, existing,
     stored = await _row(meme, id=10009)
     assert stored["duplicate_of"] == original_id
     assert stored["status"] == ("duplicate" if original_id else "created")
+
+
+@pytest.mark.asyncio
+async def test_a_meme_marked_as_ad_meanwhile_stays_an_ad(dedup_setup):
+    async with engine.connect() as conn:
+        await _hashed_meme(conn, 10001)
+        await _hashed_meme(conn, 10009, status="created")
+        await conn.commit()
+        pending = await _row(meme, id=10009)
+        await conn.execute(meme.update().where(meme.c.id == 10009).values(status="ad"))
+        await conn.commit()
+
+    assert (await deduplicate_pending_meme(pending)).duplicate_of is None
+    assert (await _row(meme, id=10009))["status"] == "ad"
 
 
 @pytest.mark.asyncio
@@ -1056,6 +1073,8 @@ async def test_live_copies_are_merged_and_history_is_kept(dedup_setup):
             await _hashed_meme(conn, meme_id)
         await _hashed_meme(conn, 10004, status="published")
         await _hashed_meme(conn, 10005, language_code="en")
+        await _hashed_meme(conn, 10006, caption="first joke", image_hash=79)
+        await _hashed_meme(conn, 10007, caption="second joke", image_hash=79)
         await create_reaction(conn, 10001, 10002, reaction_id=1)
         await conn.commit()
 

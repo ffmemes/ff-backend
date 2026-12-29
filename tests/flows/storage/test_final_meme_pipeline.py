@@ -43,6 +43,6 @@ async def test_final_meme_pipeline_deduplicates_batch_before_ok_promotion(monkey
 
     await memes.final_meme_pipeline.fn()
 
-    assert calls.index(("dedup", 10001)) < calls.index(("promote", [10001, 10002]))
-    assert calls.index(("dedup", 10002)) < calls.index(("promote", [10001, 10002]))
-    assert calls.index(("promote", [10001, 10002])) < calls.index(("sweep",))
+    # The first copy is live before the second is compared with it.
+    order = [("dedup", 10001), ("promote", [10001]), ("dedup", 10002), ("promote", [10002])]
+    assert [c for c in calls if c[0] in ("dedup", "promote", "sweep")] == [*order, ("sweep",)]

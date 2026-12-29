@@ -15,20 +15,24 @@ import logging
 from sqlalchemy import text
 
 from src.database import fetch_all
+from src.storage.deduplication.finder import same_caption_sql
 from src.storage.deduplication.resolver import resolve_duplicate_if_current_status
 
-COPIES_SQL = """
+COPIES_SQL = f"""
     SELECT id, original_id FROM (
-        SELECT id, status,
-            FIRST_VALUE(id) OVER (
-                PARTITION BY image_hash, type, language_code
-                ORDER BY CASE WHEN status = 'published' THEN 0 ELSE 1 END, id
-            ) AS original_id
+        SELECT id, status, caption,
+            FIRST_VALUE(id) OVER same_picture AS original_id,
+            FIRST_VALUE(caption) OVER same_picture AS original_caption
         FROM meme
         WHERE status IN ('ok', 'published')
           AND image_hash NOT IN (0, -1)
+        WINDOW same_picture AS (
+            PARTITION BY image_hash, type, language_code
+            ORDER BY CASE WHEN status = 'published' THEN 0 ELSE 1 END, id
+        )
     ) copies
     WHERE id != original_id AND status = 'ok'
+      AND {same_caption_sql("caption", "original_caption")}
     ORDER BY id DESC
     LIMIT :limit
 """
@@ -39,7 +43,11 @@ async def merge(limit: int) -> dict[str, int]:
     counts = {"found": len(rows), "merged": 0, "reactions_moved": 0}
     for row in rows:
         resolution = await resolve_duplicate_if_current_status(
-            row["id"], row["original_id"], reason="image_hash_sweep", allowed_dupe_statuses={"ok"}
+            row["id"],
+            row["original_id"],
+            reason="image_hash_sweep",
+            allowed_dupe_statuses={"ok"},
+            prefer_canonical=True,  # skip when the original was hidden after the list was read
         )
         if resolution:
             logging.info("meme %s merged into %s", resolution.dupe_id, resolution.original_id)

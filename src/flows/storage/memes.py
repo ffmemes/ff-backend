@@ -176,9 +176,7 @@ async def final_meme_pipeline() -> None:
     memes = await get_pending_memes()
     logger.info(f"Final meme pipeline has {len(memes)} pending memes.")
 
-    processed_meme_ids = []
     for meme in memes:
-        processed_meme_ids.append(meme["id"])
         await analyse_meme_caption(meme)
 
         result = await deduplicate_pending_meme(meme)
@@ -189,8 +187,9 @@ async def final_meme_pipeline() -> None:
                 result.reason,
                 result.duplicate_of,
             )
+        # One by one, so the second copy in the same batch finds the first.
+        await update_meme_status_of_ready_memes([meme["id"]])
 
-    await update_meme_status_of_ready_memes(processed_meme_ids)
     file_id_duplicates = await sweep_file_id_duplicates()
     if file_id_duplicates["resolved"]:
         logger.info("Resolved file_id duplicates: %s", file_id_duplicates)
