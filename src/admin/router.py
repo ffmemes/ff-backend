@@ -17,7 +17,7 @@ from src.admin.service import (
     build_meme_inspect_payload,
     media_content_type,
     media_filename,
-    set_meme_status,
+    switch_meme,
 )
 from src.storage.upload import download_meme_content_from_tg
 from src.tgbot.service import get_meme_by_id
@@ -77,21 +77,20 @@ async def inspect_meme(
 
 
 class MemeStatusChange(BaseModel):
-    status: Literal["ok", "rejected", "ad"]
+    status: Literal["ok", "rejected"]
     reason: str = Field(min_length=3, max_length=200)
 
 
 @router.post("/memes/{meme_id}/status")
 async def change_meme_status(meme_id: int, change: MemeStatusChange) -> dict:
-    """Take one meme out of the feed (ok -> rejected / ad) or bring it back."""
-    old = await set_meme_status(meme_id, change.status)
-    if old is None:
+    """Take one live meme out of the feed, or bring back one taken out here."""
+    if not await switch_meme(meme_id, on=change.status == "ok", reason=change.reason):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Only ok -> rejected / ad and rejected / ad -> ok are allowed",
+            detail="Only a live meme can go off, and only one switched off here can come back",
         )
-    logger.info("admin meme status id=%s %s -> %s: %r", meme_id, old, change.status, change.reason)
-    return {"id": meme_id, "old_status": old, "status": change.status}
+    logger.info("admin meme status id=%s -> %s: %r", meme_id, change.status, change.reason)
+    return {"id": meme_id, "status": change.status}
 
 
 @router.get("/memes/{meme_id}/media")

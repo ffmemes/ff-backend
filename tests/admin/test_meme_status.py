@@ -37,18 +37,20 @@ async def test_change_meme_status(monkeypatch):
 
                 assert await post("rejected", headers={}) == 401
                 assert await post("published") == 422
+                assert await post("ad") == 422  # would count against the source
                 assert await post("ok") == 409  # already on
                 assert await post("rejected") == 200
-                assert await post("ad") == 409  # already off
+                assert await post("rejected") == 409  # already off
                 assert await conn.scalar(select(meme.c.status).where(meme.c.id == MEME_ID)) == (
                     "rejected"
                 )
                 assert await post("ok") == 200
-                await conn.execute(
-                    meme.update().where(meme.c.id == MEME_ID).values(status="duplicate")
-                )
-                await conn.commit()
-                assert await post("ok") == 409  # reactions were moved, cannot be brought back
-                assert await post("ad", meme_id=TEST_ID_START + 7999) == 409  # no such meme
+                for other in ("rejected", "duplicate"):  # by a moderator, by dedup
+                    await conn.execute(
+                        meme.update().where(meme.c.id == MEME_ID).values(status=other)
+                    )
+                    await conn.commit()
+                    assert await post("ok") == 409
+                assert await post("rejected", meme_id=TEST_ID_START + 7999) == 409  # no such meme
         finally:
             await cleanup_test_data(conn)

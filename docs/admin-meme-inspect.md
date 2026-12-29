@@ -46,9 +46,10 @@ Files over 20 MB return **413**: the Bot API cannot download them, so do not ret
 
 ### `POST /admin/memes/{meme_id}/status`
 
-Body: `{"status": "rejected", "reason": "logo, not a meme"}`. Takes one meme out of the feed
-(`ok` to `rejected` or `ad`) or brings it back (`rejected` or `ad` to `ok`). Anything else
-returns **409**. The change and the reason go to the app log. Look at the media first.
+Body: `{"status": "rejected", "reason": "logo, not a meme"}`. Takes one live meme
+out of the feed. `{"status": "ok", ...}` brings back a meme that was switched off here within 90
+days. A meme rejected by a moderator never comes back this way. Anything else returns **409**.
+The reason is kept in Redis (`admin_switched_off:<id>`) and in the app log. Look at the media first.
 Copies of the same picture: switch off each one. Merging duplicates is not here: it moves
 reactions and cannot be undone.
 
