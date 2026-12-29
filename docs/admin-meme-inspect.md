@@ -42,6 +42,7 @@ Larger files return `media.inline_error` and you should use the media route.
 
 Raw image/video bytes (`Content-Type: image/jpeg` / `video/mp4` / `image/gif`).
 Downloaded through `download_meme_content_from_tg` using `TELEGRAM_BOT_TOKEN`.
+Files over 20 MB return **413**: the Bot API cannot download them, so do not retry.
 
 ## Agent usage
 

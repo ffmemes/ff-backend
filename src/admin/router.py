@@ -7,6 +7,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
+from telegram.error import BadRequest
 
 from src.admin.auth import require_admin_token
 from src.admin.service import (
@@ -93,6 +94,12 @@ async def download_meme_media(meme_id: int) -> Response:
     try:
         content = await download_meme_content_from_tg(file_id)
     except Exception as exc:
+        if isinstance(exc, BadRequest) and "too big" in str(exc).lower():
+            # Permanent Bot API limit, not an outage: 4xx keeps it out of Sentry and client retries.
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="File is over the 20 MB Telegram Bot API download limit",
+            ) from exc
         logger.exception("admin media download failed meme_id=%s", meme_id)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
