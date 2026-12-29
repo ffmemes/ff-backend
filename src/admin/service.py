@@ -5,7 +5,10 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from src.storage.constants import MemeType
+from sqlalchemy import select
+
+from src.database import engine, meme
+from src.storage.constants import MemeStatus, MemeType
 from src.tgbot.service import get_meme_by_id, get_meme_source_by_id, get_meme_stats
 
 # Cap for optional base64 embedding so agents don't pull multi‑MB videos into JSON.
@@ -99,6 +102,18 @@ def media_filename(meme_id: int, meme_type: str | None) -> str:
     else:
         ext = "jpg"
     return f"meme_{meme_id}.{ext}"
+
+
+async def set_meme_status(meme_id: int, new_status: str) -> str | None:
+    """Return the old status, or None when the change is not allowed."""
+    switched_off = (MemeStatus.REJECTED, MemeStatus.AD)
+    allowed_from = switched_off if new_status == MemeStatus.OK else (MemeStatus.OK,)
+    async with engine.begin() as conn:
+        old = await conn.scalar(select(meme.c.status).where(meme.c.id == meme_id).with_for_update())
+        if old not in allowed_from:
+            return None
+        await conn.execute(meme.update().where(meme.c.id == meme_id).values(status=new_status))
+    return old
 
 
 async def build_meme_inspect_payload(meme_id: int) -> dict[str, Any] | None:
