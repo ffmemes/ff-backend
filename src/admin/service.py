@@ -5,11 +5,14 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from src.storage.constants import MemeType
+from src.database import engine, meme
+from src.redis import redis_client
+from src.storage.constants import MemeStatus, MemeType
 from src.tgbot.service import get_meme_by_id, get_meme_source_by_id, get_meme_stats
 
 # Cap for optional base64 embedding so agents don't pull multi‑MB videos into JSON.
 MAX_INLINE_MEDIA_BYTES = 4 * 1024 * 1024
+SWITCHED_OFF_TTL_SECONDS = 90 * 24 * 3600
 
 
 def _iso(value: Any) -> str | None:
@@ -99,6 +102,31 @@ def media_filename(meme_id: int, meme_type: str | None) -> str:
     else:
         ext = "jpg"
     return f"meme_{meme_id}.{ext}"
+
+
+async def switch_meme(meme_id: int, on: bool, reason: str) -> bool:
+    """Take a live meme out of the feed, or bring back one that was taken out here.
+
+    The marker is what tells our own `rejected` from a moderator's: those never come back.
+    """
+    marker = f"admin_switched_off:{meme_id}"
+    old, new = (MemeStatus.REJECTED, MemeStatus.OK) if on else (MemeStatus.OK, MemeStatus.REJECTED)
+    if on and not await redis_client.exists(marker):
+        return False
+    async with engine.begin() as conn:
+        changed = await conn.scalar(
+            meme.update()
+            .where(meme.c.id == meme_id, meme.c.status == old)
+            .values(status=new)
+            .returning(meme.c.id)
+        )
+        if changed is None:
+            return False
+        if not on:  # before the commit: no marker, no change
+            await redis_client.set(marker, reason, ex=SWITCHED_OFF_TTL_SECONDS)
+    if on:
+        await redis_client.delete(marker)
+    return True
 
 
 async def build_meme_inspect_payload(meme_id: int) -> dict[str, Any] | None:

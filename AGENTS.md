@@ -90,7 +90,7 @@ Before resuming, verify the root cause is fixed (check recent flow run logs).
 ## Key settings & environment toggles
 - Redis, Postgres, and Telegram configuration live in [`src/config.py`](src/config.py).
 - `OPENROUTER_API_KEY` — required for describe_memes. Balance must stay >= $0.
-- `ADMIN_API_TOKEN` — shared secret for `/admin/*` inspect endpoints (optional; 503 if unset).
+- `ADMIN_API_TOKEN` — shared secret for `/admin/*`: inspect a meme, switch one meme off and back on (optional; 503 if unset).
 
 ## Public repo hygiene
 - This repository is public. Follow [`docs/public-repo-rule.md`](docs/public-repo-rule.md).
