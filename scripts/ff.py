@@ -696,14 +696,12 @@ def decision_checks(text: str) -> list[dict]:
     out = []
     for section in re.split(r"(?m)^## ", text)[1:]:
         title = section.splitlines()[0]
-        found = re.search(r"\*\*Check(?: on|\.)\W*(\d{4}-\d\d-\d\d)", section)
-        out.append(
-            {
-                "title": title,
-                "check_on": found[1] if found else None,
-                "has_result": "**Result" in section,
-            }
-        )
+        dates = re.findall(r"\*\*Check(?: on|\.)\W*(\d{4}-\d\d-\d\d)", section)
+        done = re.findall(r"\*\*Result (\d{4}-\d\d-\d\d)", section)
+        out += [
+            {"title": title, "check_on": date, "has_result": date in done}
+            for date in dates or [None]
+        ]
     return out
 
 

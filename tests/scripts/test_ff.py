@@ -73,10 +73,15 @@ def test_like_rate_is_the_mean_of_users_not_pooled():
 
 
 def test_decision_log_checks():
-    text = "# log\n## A\n**Check on 2027-01-06:** x\n## B\n**Check.** 2027-01-11: y\n**Result** z\n"
+    text = (
+        "# log\n## A\n**Check on 2027-01-06:** x\n**Check on 2027-02-17:** y\n"
+        "**Result 2027-01-06:** z\n## B\n**Check.** 2027-01-11: y\n## C\nno check\n"
+    )
     assert ff.decision_checks(text) == [
-        {"title": "A", "check_on": "2027-01-06", "has_result": False},
-        {"title": "B", "check_on": "2027-01-11", "has_result": True},
+        {"title": "A", "check_on": "2027-01-06", "has_result": True},
+        {"title": "A", "check_on": "2027-02-17", "has_result": False},
+        {"title": "B", "check_on": "2027-01-11", "has_result": False},
+        {"title": "C", "check_on": None, "has_result": False},
     ]
 
 

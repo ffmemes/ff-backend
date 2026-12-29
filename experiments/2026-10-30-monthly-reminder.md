@@ -12,7 +12,7 @@ check_on: 2026-11-28
 decided: 2026-12-11
 result: react_30d 10.8% treated vs 3.8% holdout (+7.0 pp, n 941/925); blocked_30d 2.87% vs 0.43% (bar <2%)
 learning: A monthly HQ meme wakes ~7% of idle reactors but makes ~2.4% block; net harmful under the frozen bar
-code: MONTHLY_REMINDER_ENABLED (false in prod since 2026-12-11), MONTHLY_REMINDER_HOLDOUT_PCT, broadcast_monthly_reminder flow
+code: MONTHLY_REMINDER_ENABLED (false from 2026-12-11, true again since 2026-12-23 for heavy users, see 2026-12-23-monthly-meme-heavy-users.md), MONTHLY_REMINDER_HOLDOUT_PCT, broadcast_monthly_reminder flow
 readout: docs/analyst/broadcast-holdout-v1.sql
 ---
 

@@ -4,6 +4,33 @@ What we saw, what we decided, how we will know it worked. Newest first.
 A/B tests live in [`experiments/`](../../experiments/README.md); this file is for
 product changes shipped without a split. Add the result under the entry on its check date.
 
+## 2026-12-29: no more dead ends, exact copies are merged, bad memes go off by hand
+
+**Trigger.** Dan asked whether the December changes helped, what loses new people, and to act on what moderators report in their chat.
+
+**Observed** (production; numbers in [the readout](../analyst/readouts/2026-12-29-december-changes.md))
+
+- A person who sent the bot a text got no answer, and an unknown user who sent a picture got an error. The feed stopped there.
+- 1,916 live memes were exact copies of another live meme. In 30 days 187 people got about 3,100 repeats. Copies are the most common complaint of the moderators.
+- Of 16 moderator complaints checked by eye, 12 were right and 7 of those memes were still shown.
+
+**Decided**
+
+1. Any text or refused upload in a private chat continues the feed with the next meme (#464). No new words on the screen.
+2. A new picture with the same hash, type and language as a live or rejected meme becomes its duplicate (#465, [experiment](../../experiments/2026-10-31-phash-shadow-dedup.md)). A copy of a rejected meme does not come back. The same picture with a different caption is a different joke and stays.
+3. 20 memes viewed by hand were switched off (17 `rejected`, 3 `ad`). An agent may switch off single memes it has looked at, up to 15 a week, and bring back only what it switched off itself (#468). A source is switched off only by Dan or a moderator vote.
+4. The weekly feed task reads new complaints with [`mod-chat-inbox.sql`](../analyst/mod-chat-inbox.sql).
+
+**Check on 2027-01-26**
+
+| Metric, 28 days | Before | Expected |
+|---|---|---|
+| Live exact copies (same hash, type, language) | 1,916 | under 50 |
+| People who got a repeat of a picture | 187 | under 40 |
+| Moderator complaints about copies | about 5 (10 in 60 days) | under 2 |
+
+Undo the merge if more than 1 in 20 merged pairs turn out to be different pictures.
+
 ## 2026-12-28: the channel digest is sent only when something is broken
 
 **Trigger.** The daily forwards-per-post message carried no action on a normal day.
@@ -42,7 +69,7 @@ product changes shipped without a split. Add the result under the entry on its c
 
 **The price.** Up to 23 memes after a return were picked before the pause. New users (under 30 memes) gain nothing: their queued memes are dropped after a pause of 30 minutes by the cold start rules.
 
-**Check on 2027-01-06.** The share of taps over 800 ms after a pause of 1 to 48 hours, expected under 20%. Undo if the like rate of the first 8 memes after a pause of an hour or more falls by more than 2 points from 41.3% (45,624 answers, 2026-12-02 to 12-23).
+**Check on 2027-01-06.** The share of taps over 800 ms after a pause of 1 to 48 hours, expected under 20%. Undo if the like rate of the first 8 memes after a pause of an hour or more falls by more than 2 points, compared within the same people (pooled it was 41.3% on 45,624 answers, 2026-12-02 to 12-23; a pooled rate moves with who was active).
 
 ## 2026-12-23: the first minute is only memes
 
@@ -101,7 +128,7 @@ No A/B test: at about 200 weekly users the effect on return cannot be detected, 
 |---|---|---|
 | Same source as the previous meme, regular / moderator pool / adapt | 6.0% / 13.2% / 54% | near 0 |
 | First adapted meme for a new user | 16th | 11th |
-| Like rate, regular users | 45.7% | not below 44% |
+| Like rate, regular users, `python scripts/ff.py ab 2026-12-23` | same people before | not lower by more than 2 pp beyond the placebo |
 | New users who reach 5 memes | see `docs/analyst/onboarding-funnel.sql` | not lower |
 
 ## 2026-12-23: a meme keeps its own language, two weak sources are off
@@ -174,7 +201,7 @@ Fewer than 11 pairs would mean friends laugh in the chat and never open the bot.
 
 | Metric | Before | Expected |
 |---|---|---|
-| Achievement popups per month | 4 to 6 | at least 50 |
+| Achievement popups per month | 4 to 6 | about 20 (corrected 2026-12-29: 50 counted the popup at meme 10, removed on 2026-12-23) |
 | Daily rewards / user-days with 10+ reactions | 89% (November) | not below 89% |
 
 ## 2026-12-21: meme scores from each user's full history
@@ -203,7 +230,7 @@ Fewer than 11 pairs would mean friends laugh in the chat and never open the bot.
 
 | Metric | Before (14 days to 2026-12-21) | Expected |
 |---|---|---|
-| Regular-user feed like rate | 45.6% (100k sends) | not below 44.5% |
+| Regular-user feed like rate, `python scripts/ff.py ab 2026-12-21` | same people before | not lower by more than 1 pp beyond the placebo |
 | `lr_smoothed` engine like rate | 46.1% | at least 46% |
 | `goat` + `cold_start_explore` sends | 272 | more, like rate at least 42% |
 | New users with 10 reactions on day one | 30% (23 users a week) | too few users; watch only |
@@ -255,7 +282,7 @@ We trade these for moderator time, because we have far more memes than sends to 
 |---|---|---|
 | Moderator like rate | 22% | at least 30% |
 | `low_sent_pool` share of moderator sends | 67% | under 30% |
-| Regular-user like rate | 45% | not below 43% |
+| Regular-user like rate, `python scripts/ff.py ab 2026-12-18` | same people before | not lower by more than 2 pp beyond the placebo |
 | New hits per week (20+ reactions, at least half likes) | 67 to 120 | at least 45 |
 
 If hits fall below 45 a week, ask for two skips instead of one before dropping a meme.

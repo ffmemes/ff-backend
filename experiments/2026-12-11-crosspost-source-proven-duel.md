@@ -8,12 +8,12 @@ guardrails: mean raw f24 not lower; views per post; forwards per view
 unit: channel_post
 variants: A = v4q (formula, top picks are user uploads); B = v4qf: the formula's top-1000 memes that have a source read, ranked by v4q x (0.5 + src_proven_pct)^2
 started: 2026-12-11
-check_on: 2027-01-08
+check_on: 2027-01-25
 decided:
 result: unknown
 learning:
-code: AB_ARMS / v4qf / SRC_PROVEN_DEPTH in src/crossposting/scoring.py; _attach_src_proven, _duel_arm in src/crossposting/service.py; SOURCE_STATS_BACKFILL in src/flows/crossposting/stats_collector.py; duel line in the channel digest
-readout: channel digest duel line; docs/analyst/crossposting-src-fwd-killscreen.sql (step 0)
+code: AB_ARMS / v4qf / SRC_PROVEN_DEPTH in src/crossposting/scoring.py; _attach_src_proven, _duel_arm in src/crossposting/service.py; SOURCE_STATS_BACKFILL in src/flows/crossposting/stats_collector.py; duel line of `python scripts/ff.py metrics`
+readout: duel line of `python scripts/ff.py metrics`; docs/analyst/crossposting-src-fwd-killscreen.sql (step 0)
 ---
 
 # Experiment: source-proven pool, and the duel protocol for channel picks
@@ -64,7 +64,7 @@ only source posts aged 20–48h while picks are ~2 years old (3.6% coverage).
    - early ship if z ≥ +2.8 and mean raw f24 is not lower;
    - early kill if Δ + 1.28·SE < +0.09 (B cannot plausibly reach the bar);
    - broken: z ≤ −2.8 with ≥ 20 posts per arm → remove the arm at once (one-line PR).
-   - The digest prints the status daily, but ship/kill act only on the Monday reading
+   - The status can be read any day, but ship/kill act only on the Monday reading
      (extra looks would inflate false ships); only "broken" acts on any day.
    - The SD of ln(1+f24) is 0.39 within a day vs 0.40 overall, so day-demeaning is not worth it.
 4. **Hard stop at 100 labeled posts per arm** (SE ≈ 0.054): ship if Δ ≥ +0.09 and mean raw f24
@@ -72,11 +72,11 @@ only source posts aged 20–48h while picks are ~2 years old (3.6% coverage).
 5. **"Retrain daily" means arms are policies whose inputs refresh at every pick**
    (B recomputes the source percentile live and its pool grows with the backfill). Nothing
    is switched on daily outcomes: 2–3 posts per arm per day carry an SE of ~0.34.
-   - Never refit B's exponent or depth mid-duel. No bandit, no third arm, no EN duel.
+   - Never refit B's exponent or depth mid-duel. No bandit, no third arm.
 6. **Who does what.**
-   - Daily (deterministic, 09:00 MSK digest): the duel line with the boundary, B pool size, alarms (B slots with no pool,
+   - Daily check (deterministic, a message only when something is off): B pool size, alarms (B slots with no pool,
      arm imbalance > 3, stale snapshots).
-   - Weekly (Orca agent, Mondays): applies the boundary (PR: remove the arm, or promote B to
+   - Weekly (channel agent, Mondays): applies the boundary (PR: remove the arm, or promote B to
      `LIVE`/`PRESELECT`), rolls back breakage, reports the source mix per arm, prepares the next
      challenger as shadow-only code with its kill-screen ρ (so a new duel starts the week one ends),
      and proposes one process change. Thursdays: health only.

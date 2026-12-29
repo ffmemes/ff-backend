@@ -1,6 +1,8 @@
 -- Source voting review: participation per poll and how voted-in sources perform.
 -- Run read-only against $ANALYST_DATABASE_URL. Baseline (2026-12-16) is in
 -- experiments/2026-12-16-source-voting-weekly.md.
+-- Do not judge by the pooled like rates below: they move with who was active. Use
+-- `python scripts/ff.py ab <date>` (same people before and after, with a placebo).
 
 -- 1. Polls per month: outcome, votes, yes votes.
 SELECT date_trunc('month', p.opened_at)::date AS month,
