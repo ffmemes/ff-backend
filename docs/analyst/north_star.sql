@@ -10,7 +10,7 @@
 -- low_sent_pool review queue, which inflates reactions and session length.
 -- They stay in Q1 (signups) and Q4 (their shares are real shares).
 --
--- Run: psql "$ANALYST_DATABASE_URL" -f docs/analyst/north_star.sql
+-- Run: python scripts/ff.py sql docs/analyst/north_star.sql
 
 -- Q1. New users per week by acquisition channel (first /start deep link).
 SELECT

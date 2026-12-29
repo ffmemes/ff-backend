@@ -33,11 +33,16 @@
 - User reactions are persisted through `create_user_meme_reaction` / `update_user_meme_reaction` (see [`src/recommendations/service.py`](src/recommendations/service.py)). These records drive stats aggregation and recommendation eligibility.
 - Share attribution: deep links `s_{user_id}_{meme_id}` in `user_deep_link_log` — see `CONTEXT.md` **Share Attribution**. Growth thesis and measurement plan: [`docs/growth/virality-loop.md`](docs/growth/virality-loop.md).
 
+## Production answers: `python scripts/ff.py` (read-only, opens the tunnel itself; use it before writing SQL or SSH)
+- How are the bot and channels doing: `ff.py metrics`. Did change X help: `ff.py ab 2026-12-21 --after 2026-12-24`.
+- What is due / already tried: `ff.py checks`, `ff.py checks --tried`. Show me memes: `ff.py memes 123 456`.
+- Anything else: `ff.py schema user_meme_reaction`, then `ff.py sql -c "SELECT ..." q2.sql` (users are table `"user"`).
+
 ## Experiments
 - Experiments live in [`experiments/`](experiments/), one file each with flat front matter (id, status, track, check_on, result, learning, readout, ...). `track` is a row ID from [`research/TRACKS.md`](research/TRACKS.md).
 - Before designing an experiment, read [`experiments/README.md`](experiments/README.md): open checks plus every decided result and learning.
 - When starting or closing one, edit its file, then run `python scripts/experiments.py index` and commit the README (CI fails if it is stale).
-- `python scripts/experiments.py due` lists checks that are due; `readout <id>` prints the read-only SQL command for `$ANALYST_DATABASE_URL`.
+- `python scripts/experiments.py readout <id>` names the readout SQL; run it with `ff.py sql <file>`.
 - Metrics: use the `v_*` views and [`docs/analyst/north_star.sql`](docs/analyst/north_star.sql) (sessions, actives, shares, funnel); never redefine them ad hoc.
 - Product changes that are not A/B tests (observation, decision, what to check) go to [`docs/product/decision-log.md`](docs/product/decision-log.md). Add an entry with every such change.
 - Always exclude `segment = 'excluded'` (automated accounts, `v_metric_user`) from metrics and readouts.
@@ -78,12 +83,8 @@ Before resuming, verify the root cause is fixed (check recent flow run logs).
 
 ## Admin meme inspect (agents)
 
-HTTP API for compact meme cards + media download (Telegram `file_id` needs the
-production bot token). Auth: `ADMIN_API_TOKEN`.
+`ff.py memes <ids>` covers pictures; the HTTP API behind it is in [`docs/admin-meme-inspect.md`](docs/admin-meme-inspect.md).
 
-- Docs: [`docs/admin-meme-inspect.md`](docs/admin-meme-inspect.md)
-- `GET /admin/memes/{id}` — status, source, stats, OCR summary
-- `GET /admin/memes/{id}/media` — raw image/video bytes
 - OCR health SQL: [`docs/analyst/describe-memes-health.sql`](docs/analyst/describe-memes-health.sql)
 
 ## Key settings & environment toggles
