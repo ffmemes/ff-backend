@@ -26,9 +26,17 @@ Weekly actives fell by 57 from the week of 11-03 to the week of 12-22: long-time
 people returning after a week or more of silence -12, light users -12, newcomers -7. Turning off
 the two- and four-week pushes explains 10-15 of the 57.
 
-People who come without any link are 83% of signups (150 of 180 in 60 days). Among
-Russian-speaking ones: 124 in September 2025, 19-30 a month in November and December 2026.
-The cause is not known. Friends' links bring 6-13 people a month.
+New people per month by how they came (`v_metric_user.acquisition_channel`, average):
+
+| | Jan-Jun 2025 | Jul-Dec 2025 | Jan-Apr 2026 | May-Aug 2026 | Sep-Dec 2026 |
+|---|---|---|---|---|---|
+| without a link | 239 | 156 | 176 | 103 | 82 |
+| a friend's share | 24 | 19 | 18 | 11 | 11 |
+| our channels | 12 | 8 | 21 | 13 | 4 |
+
+People without a link are four in five signups. Among those with a Russian app the average fell
+from 79 a month in July to December 2025 to 28 in September to December 2026. The cause is not
+known: Telegram does not say how they found the bot.
 
 Of 224 newcomers with a Russian app (July to November 2026): 161 tapped once, 70 came back on
 a later day, 39 reached 100 memes. The biggest step is the return on another day.
