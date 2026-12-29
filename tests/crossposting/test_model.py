@@ -481,7 +481,7 @@ def test_digest_shows_yesterdays_posts_and_forwards_by_algorithm():
     assert "<b>RU</b> · сейчас выбирает модель v1" in text
     assert '/3">12</a> · <a href="https://t.me/fastfoodmemes/4">7</a> (формула)' in text
     assert "За 30 дней: формула 9.0 (n=3) · модель v1 12.0 (n=1)" in text
-    assert "<b>EN</b> · сейчас выбирает формула" in text
+    assert "<b>EN</b> · сейчас выбирает дуэль формула / техно" in text
     assert text.count("⚠️") == 1 and "⚠️ снапшоты не обновляются" in text
 
 

@@ -41,7 +41,7 @@ def test_channel_rules_still_load_from_the_digest():
     posts = [
         {
             "meme_id": i,
-            "posted_at": rules["AB_SINCE"] + dt.timedelta(hours=i),
+            "posted_at": rules["AB_SINCE"]["tgchannelru"] + dt.timedelta(hours=i),
             "score_version": rules["SCORE_VERSION"][rules["AB_ARMS"]["tgchannelru"][i % 2]],
             "f24": 5 + i % 2,
         }

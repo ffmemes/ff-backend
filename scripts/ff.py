@@ -399,6 +399,7 @@ def channel_rules() -> dict:
         "DUEL_SHIP_Z",
         "DUEL_MIN_GAIN",
         "DUEL_BROKEN_N",
+        "DUEL_EN_LOOK",
         "duel_status",
         "duel_line",
     ]
@@ -414,7 +415,7 @@ def channel_report(weeks: int) -> tuple[dict, list[str]]:
     rules = channel_rules()
     today = dt.date.today()
     start = today - dt.timedelta(days=7 * weeks)
-    since = min(dt.datetime.combine(start, dt.time()), rules["AB_SINCE"])
+    since = min(dt.datetime.combine(start, dt.time()), *rules["AB_SINCE"].values())
     channels = ["tgchannelru", "tgchannelen"]
     queries = [
         bind(rules["_LABELS_QUERY"], channel=c, since=since, until="2100-01-01") for c in channels
@@ -450,7 +451,7 @@ def channel_report(weeks: int) -> tuple[dict, list[str]]:
                 p["policy"] = d["policy"]
                 p["candidate_pool_size"] = d["candidate_pool_size"] or None
         line = rules["duel_line"](channel, sorted(posts[channel], key=rules["_posted_at"]))
-        duels.append(f"{channel} since {rules['AB_SINCE']:%Y-%m-%d}: {line}")
+        duels.append(f"{channel} since {rules['AB_SINCE'][channel]:%Y-%m-%d}: {line}")
     return weekly, duels
 
 
