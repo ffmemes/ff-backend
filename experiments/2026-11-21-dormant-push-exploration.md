@@ -8,7 +8,7 @@ guardrails: ambiguous dispatch or stale reservations, accepted and failed delive
 unit: user
 variants: hq:50,explore:50 within the existing 1w send arm
 started: 2026-11-21
-check_on: 2026-11-23
+check_on: 2027-02-01
 decided:
 result: unknown
 learning:
@@ -119,3 +119,9 @@ so a later retry cannot send twice.
 ## November 22 review
 
 First assignment November 21 at 23:07 UTC, rounded. At November 22 14:30 UTC, HQ enrolled six and Explore two. Telegram accepted all eight, with three recorded candidates and a matching delivery for each. One Explore assignment chose a non-top meme. One exact-meme callback had arrived. Zero people had mature 24-hour or 14-day outcomes. All 17 hourly runs completed. Keep the November 23 operations check. [November 22 evidence](../docs/analyst/readouts/2026-11-22-experiment-check.md).
+
+## December 28 interim check (operations only)
+
+Read-only run of the readout with `as_of = now`; efficacy fields were not read, per the frozen rule. First assignments: HQ 147, Explore 125 (mature 24h: 145 / 123; mature 14d: 111 / 89). All but two Explore people were accepted by Telegram; two skipped, zero failed or unknown, zero stale in-flight, zero queue fallback. Explore chose a non-top meme for 80 of 125. Accepted receipts without a matching delivery row: 2 HQ, 1 Explore (measurement gaps, below any pause threshold). Forbidden on enrolled sends: 1 Explore, 0 HQ.
+
+Enrollment has run about 7.4 new people a day for 37 days. At that rate enrollment closing on 2027-01-17 adds about 150 people, so the final split is near 220 HQ / 200 Explore: Explore may end just under the 200 minimum, which the frozen rule reads as inconclusive. Do not extend enrollment. Next check is the fixed final readout on 2027-02-01.

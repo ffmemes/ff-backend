@@ -21,6 +21,7 @@ from src.crossposting.scoring import (
     SCORES,
     SRC_PROVEN_BASE,
     SRC_PROVEN_DEPTH,
+    TECH_REGEX,
     score,
     score_all,
 )
@@ -580,7 +581,27 @@ async def _attach_src_proven(candidates: list[dict[str, Any]]) -> None:
         c["src_proven_pct"] = pct.get(int(c["id"]))
 
 
-# A duel B slot that had no source-proven meme: posted by the formula, excluded from the duel.
+_TECH_QUERY = """
+    SELECT id FROM meme
+    WHERE id = ANY(:meme_ids)
+      AND concat_ws(' ', ocr_result->>'text', ocr_result->>'description') ~* :regex
+"""
+
+
+async def _tech_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The pool rows that are tech memes, marked for tech_only; [] on failure."""
+    try:
+        found = await fetch_all(
+            text(_TECH_QUERY), {"meme_ids": [int(r["id"]) for r in rows], "regex": TECH_REGEX}
+        )
+    except Exception:
+        logger.warning("crosspost tech filter failed", exc_info=True)
+        return []
+    ids = {r["id"] for r in found}
+    return [{**r, "is_tech": True} for r in rows if r["id"] in ids]
+
+
+# A duel B slot that had no meme for its arm: posted by the formula, excluded from the duel.
 DUEL_FALLBACK_POLICY = "duel_fallback_v1"
 
 
@@ -622,7 +643,16 @@ async def get_next_meme_for_channel(
     if channel in AB_ARMS:
         pre = live = await _duel_arm(channel)
     deep = "src_proven_mult" in SCORES[pre]
-    if deep:
+    fallback, sample_from = False, rows
+    if "tech_only" in SCORES[pre]:
+        rows_ = await _tech_rows(rows)
+        fallback = not rows_
+        if fallback:  # post the formula's pick, out of the duel
+            pre = live = "v2"
+            rows_ = rows
+        else:  # exploration can post a pool sample, so those must be tech too
+            sample_from = rows_
+    elif deep:
         rows_ = heapq.nsmallest(
             SRC_PROVEN_DEPTH, rows, key=lambda r: (-score(r, channel, SRC_PROVEN_BASE), r["id"])
         )
@@ -633,13 +663,13 @@ async def get_next_meme_for_channel(
             pre = live = SRC_PROVEN_BASE
             rows_ = rows
     else:
-        rows_, fallback = rows, False
+        rows_ = rows
     top = heapq.nsmallest(log_top_n, rows_, key=lambda r: (-score(r, channel, pre), r["id"]))
     if not deep:
         await _attach_src_proven(top)  # logged for both arms
     # A few random pool memes outside the top give exploration (and IPS) support off the top.
     top_ids = {r["id"] for r in top}
-    sample = random.sample(rows, min(len(rows), log_top_n + POOL_SAMPLE))
+    sample = random.sample(sample_from, min(len(sample_from), log_top_n + POOL_SAMPLE))
     for r in [r for r in sample if r["id"] not in top_ids][:POOL_SAMPLE]:
         top.append({**r, "pool_sample": True})
     # Shadow inputs and the model must never block posting: failures rank by score.

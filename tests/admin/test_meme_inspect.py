@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from telegram.error import BadRequest
 
 from src.admin.auth import require_admin_token
 from src.admin.router import router as admin_router
@@ -223,6 +224,36 @@ async def test_media_endpoint_downloads(admin_token):
             assert resp.content == b"\xff\xd8fakejpeg"
             assert resp.headers["content-type"].startswith("image/jpeg")
             assert "meme_9.jpg" in resp.headers.get("content-disposition", "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "status_code", "error_logs"),
+    [
+        ("File is too big", 413, 0),  # permanent Bot API limit: no alert, no reason to retry
+        ("Wrong file_id or the file is temporarily unavailable", 502, 1),
+    ],
+)
+async def test_media_endpoint_telegram_bad_request(
+    admin_token, caplog, message, status_code, error_logs
+):
+    meme = {"id": 9, "type": "video", "telegram_file_id": "tg_file"}
+    app = _app_with_admin()
+    with (
+        patch("src.admin.router.get_meme_by_id", new=AsyncMock(return_value=meme)),
+        patch(
+            "src.admin.router.download_meme_content_from_tg",
+            new=AsyncMock(side_effect=BadRequest(message)),
+        ),
+    ):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get(
+                "/admin/memes/9/media",
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+    assert resp.status_code == status_code
+    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == error_logs
 
 
 @pytest.mark.asyncio

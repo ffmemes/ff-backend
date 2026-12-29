@@ -375,11 +375,11 @@ def add_handlers(application: Application) -> None:
         ]
     )
 
-    # Last in group 0: anything unmatched continues the feed, as /start does.
+    # Last in group 0: any unmatched text or button continues the feed, as /start does.
     application.add_handler(CallbackQueryHandler(broken.handle_broken_callback_query, pattern="^"))
     application.add_handler(
         MessageHandler(
-            filters=filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE & filters.COMMAND,
+            filters=filters.ChatType.PRIVATE & filters.UpdateType.MESSAGE & filters.TEXT,
             callback=start.handle_start,
         )
     )

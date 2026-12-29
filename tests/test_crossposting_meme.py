@@ -779,3 +779,35 @@ async def test_ranker_decision_log_does_not_propagate_db_errors(clean_xpost):
             pool_size=1,
             candidates=[{"rank": 1, "meme_id": 99999}],
         )
+
+
+@pytest.mark.asyncio
+async def test_tech_arm_posts_only_tech_and_labels_fallback_as_v2(clean_xpost, monkeypatch):
+    monkeypatch.setattr("src.crossposting.service.AB_ARMS", {"tgchannelen": ("v2t", "v2t")})
+    monkeypatch.setattr("src.crossposting.service.settings.CROSSPOST_EXPLORE_EPS", 0.15)
+    memes = {  # the non-tech ones have more likes, so v2 would take them first
+        11001: ({"description": "An AI-generated barber; dress code"}, 90),
+        11002: (None, 80),
+        11003: ({"text": "when the Programmers deploy on friday"}, 10),
+    }
+    async with engine.connect() as conn:
+        await create_meme_source(conn, id=11000, language_code="en")
+        for meme_id, (ocr, likes) in memes.items():
+            await create_meme(
+                conn, id=meme_id, meme_source_id=11000, language_code="en", ocr_result=ocr
+            )
+            await create_meme_stats(conn, meme_id=meme_id, nlikes=likes, ndislikes=2)
+        await conn.commit()
+
+    picked, decision = await get_next_meme_for_channel("tgchannelen")
+    assert picked["id"] == 11003 and decision["score_version"] == SCORE_VERSION["v2t"]
+    # exploration draws from the logged candidates, so none of them may be non-tech
+    assert [c["meme_id"] for c in decision["candidates"]] == [11003]
+
+    async with engine.connect() as conn:
+        await _insert_crossposting(conn, "tgchannelen", 11003, hours_ago=48)
+        await conn.commit()
+    picked, decision = await get_next_meme_for_channel("tgchannelen")
+    assert picked["id"] in (11001, 11002)
+    assert decision["score_version"] == SCORE_VERSION["v2"]
+    assert decision["policy"] == "duel_fallback_v1"
