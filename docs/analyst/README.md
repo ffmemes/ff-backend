@@ -27,7 +27,7 @@ uses other session rules (reaction gaps, >= 2 memes); do not copy it.
 - `docs/analyst/metrics.sql` — SQL queries organized by section (health, north star, engines, retention, etc.)
 - `docs/analyst/command-surface-proxies.sql` — private slash commands from `message_tg` (`chat_id > 0`) + secondary feature proxies. Notes: [`docs/product/surface-and-commands.md`](../product/surface-and-commands.md).
 - `docs/analyst/describe-memes-health.sql` + [readout 2026-08-13](readouts/2026-08-13-describe-memes-health.md) — OCR / OpenRouter describe throughput vs 864/day target; backlog ~222k.
-- `docs/analyst/phash-shadow.sql` — dHash (`meme.image_hash`) shadow dedup: coverage, exact-hash collision groups by type, agreement with `duplicate_of`, sample pairs for precision checks. Backfill: `scripts/admin/backfill_image_hash.py`.
+- `docs/analyst/phash-shadow.sql` — dHash (`meme.image_hash`) dedup: coverage, exact-hash collision groups by type, agreement with `duplicate_of`, sample pairs for precision checks. Backfill: `scripts/admin/backfill_image_hash.py`, then `merge_image_hash_duplicates.py`.
 - Meme inspect API (JSON + media download via bot token): [`docs/admin-meme-inspect.md`](../admin-meme-inspect.md).
 - `docs/analyst/dwell-feed-vs-broadcast.sql` — `sec_to_react` percentiles: like vs skip × feed vs broadcast; dwell buckets; demote inventory risk.
 - `docs/analyst/source-affinity-demote-guardrails.sql` — post-deploy volume / LR checks for soft-demote (#340).
