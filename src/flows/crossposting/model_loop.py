@@ -465,6 +465,10 @@ def pipeline_problems(d: dict[str, Any]) -> list[str]:
         problems.append("за 24 ч ни одного поста")
     if h["decisions_24h"] < h["posts_24h"]:
         problems.append(f"решений {h['decisions_24h']} на {h['posts_24h']} постов")
+    # Both B slots of a day fell back to the formula: the duel is not collecting data.
+    fallbacks = sum(p.get("policy") == FALLBACK for p in _new_posts(d))
+    if fallbacks >= 2:
+        problems.append(f"ветка B без мемов: {fallbacks} слота за сутки")
     if len(_new_posts(d)) < h["posts_to_label"]:
         problems.append(f"метки {len(_new_posts(d))}/{h['posts_to_label']}")
     return problems

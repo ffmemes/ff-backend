@@ -487,11 +487,18 @@ def test_digest_shows_yesterdays_posts_and_forwards_by_algorithm():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "snapshot_age_hours,posts,verdict,sent",
-    [(0, 5, "", 0), (3, 5, "", 1), (0, 0, "", 1), (0, 5, "Дуэль: → ФИНИШ: B не лучше, закрыть", 1)],
+    "snapshot_age_hours,posts,fallbacks,verdict,sent",
+    [
+        (0, 5, 0, "", 0),
+        (0, 5, 1, "", 0),
+        (0, 5, 2, "", 1),
+        (3, 5, 0, "", 1),
+        (0, 0, 0, "", 1),
+        (0, 5, 0, "Дуэль: → ФИНИШ: B не лучше, закрыть", 1),
+    ],
 )
 async def test_digest_is_sent_only_when_something_is_broken(
-    monkeypatch, snapshot_age_hours, posts, verdict, sent
+    monkeypatch, snapshot_age_hours, posts, fallbacks, verdict, sent
 ):
     now = datetime(2026, 12, 28, 6)
 
@@ -502,7 +509,15 @@ async def test_digest_is_sent_only_when_something_is_broken(
             "decisions_24h": posts,
             "posts_to_label": 0,
         }
-        return {"channel": channel, "now": now, "posts": [], "models": [], "health": health}
+        slot = {
+            "posted_at": now - timedelta(hours=30),
+            "policy": model_loop.FALLBACK,
+            "f24": 1,
+            "telegram_message_id": 1,
+            "model_version": None,
+        }
+        posts_ = [slot] * fallbacks if channel == "tgchannelen" else []
+        return {"channel": channel, "now": now, "posts": posts_, "models": [], "health": health}
 
     send = AsyncMock()
     monkeypatch.setattr(model_loop, "_channel_digest", digest)
