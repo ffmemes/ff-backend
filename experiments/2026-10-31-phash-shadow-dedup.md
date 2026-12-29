@@ -10,7 +10,7 @@ variants: shadow (logged only)
 started: 2026-10-31
 check_on: 
 decided: 2026-12-29
-result: November 22 precision sample 50/50 true duplicates, 0 unknown. Registered point threshold 48/50 passed. Merging is on since 2026-12-29, same language and same type only.
+result: November 22 precision sample 50/50 true duplicates, 0 unknown. Registered point threshold 48/50 passed. Merging is on since 2026-12-29, same language and same type only, never with two different captions.
 learning: An exact 64-bit hash is a safe merge key within one language; across languages it merges translations.
 code: src/storage/deduplication/image_hash.py, meme.image_hash, scripts/admin/backfill_image_hash.py
 readout: docs/analyst/phash-shadow.sql
@@ -43,6 +43,7 @@ The registered sample threshold of 48/50 passed. The point estimate applies to a
 
 - **Why now.** 1,916 live memes were exact copies of another live meme (1,605 groups, counted without the language rule). In 30 days 187 people got about 3,100 repeats of a picture they had already seen (some of these pairs were merged later by text). Moderators report repeats in their chat every week.
 - **Second precision check, by eye.** 20 of 20 random and largest image groups are the same picture. Of the 26 pairs whose OCR texts disagree most (similarity under 0.45, out of 188 pairs with text on both) 11 were viewed: 9 are copies with a misread text, one is the same template with other words, one is a Russian translation of an English meme. So the merge needs the same language; different words on one template stay a known error of about 1 pair in 200.
+- **Different captions.** In 47 of 1,781 live pairs both memes have a caption and neither contains the other: some are two jokes on one clip. They are not merged.
 - **On arrival** a new meme with the hash of an `ok` or `published` meme becomes its duplicate before anyone sees it. A copy of a `rejected` meme does not come back either: one logo from two channels had come back 12 times.
 - **Backlog:** `scripts/admin/merge_image_hash_duplicates.py`, in batches. The channel-published copy stays, else the oldest.
 - **Undo:** remove the image-hash step in `policies.py`; `duplicate_of` and `user_meme_reaction_merged` keep what was merged.
