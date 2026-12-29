@@ -3,9 +3,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from PIL import Image, ImageDraw
-from sqlalchemy import select
 
-from src.database import engine, meme
+from src.database import engine
 from src.storage import upload
 from src.storage.constants import MemeStatus, MemeType
 from src.storage.deduplication.image_hash import dhash
@@ -37,33 +36,18 @@ def test_dhash_stable_under_reencode_and_resize_far_for_different_images():
 
 
 @pytest.mark.asyncio
-async def test_upload_stores_image_hash_and_logs_shadow_match_without_merging(monkeypatch, caplog):
+async def test_upload_stores_image_hash(monkeypatch):
     content = _image(3)
     async with engine.connect() as conn:
         await create_meme_source(conn, id=10001)
-        await create_meme(conn, id=10001, meme_source_id=10001, telegram_file_id="older")
         await create_meme(conn, id=10002, meme_source_id=10001, status="created")
-        same_hash = meme.update().where(meme.c.id == 10001).values(image_hash=dhash(content))
-        await conn.execute(same_hash)
         await conn.commit()
 
-    photo = Mock(file_id="newer")
-    bot = Mock(send_photo=AsyncMock(return_value=Mock(photo=[photo])))
+    bot = Mock(send_photo=AsyncMock(return_value=Mock(photo=[Mock(file_id="newer")])))
     monkeypatch.setattr(upload, "bot", bot)
     try:
-        with caplog.at_level("INFO", logger="src.storage.deduplication.image_hash"):
-            result = await upload._upload_meme_content_to_tg(10002, MemeType.IMAGE, content)
-
-        assert result["image_hash"] == dhash(content)
-        assert result["status"] == MemeStatus.CREATED
-        assert result["duplicate_of"] is None
-        record = next(r for r in caplog.records if r.getMessage() == "phash shadow match")
-        assert (record.ff_meme_id, record.ff_candidate_id) == (10002, 10001)
-        assert record.ff_ocr_linked is False
-
-        async with engine.connect() as conn:
-            older = (await conn.execute(select(meme).where(meme.c.id == 10001))).first()
-        assert older.status == "ok"
+        result = await upload._upload_meme_content_to_tg(10002, MemeType.IMAGE, content)
+        assert (result["image_hash"], result["status"]) == (dhash(content), MemeStatus.CREATED)
     finally:
         async with engine.connect() as conn:
             await cleanup_test_data(conn)

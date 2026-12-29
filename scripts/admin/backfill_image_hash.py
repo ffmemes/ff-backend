@@ -1,8 +1,8 @@
 """Backfill meme.image_hash (dHash) for recent live image memes.
 
-Measurement only: stores hashes and logs "phash shadow match" lines; never
-merges. Resumable (only image_hash IS NULL rows). Videos/animations are skipped:
-their Telegram thumbnail file_id is not stored, so v1 only hashes new uploads.
+Only stores hashes; merge_image_hash_duplicates.py merges the copies it finds.
+Resumable (only image_hash IS NULL rows). Videos/animations are skipped: their
+Telegram thumbnail file_id is not stored, so only new uploads have a hash.
 
     docker compose exec app python -m scripts.admin.backfill_image_hash --days 30 --limit 5000
 """
@@ -16,7 +16,7 @@ from sqlalchemy import text
 from telegram.error import RetryAfter
 
 from src.database import fetch_all
-from src.storage.deduplication.image_hash import dhash, log_phash_shadow_match
+from src.storage.deduplication.image_hash import dhash
 from src.storage.service import update_meme
 from src.storage.upload import download_meme_content_from_tg
 
@@ -37,12 +37,12 @@ async def _run(days: int, limit: int, rate: float) -> dict[str, int]:
         ),
         {"days": days, "limit": limit},
     )
-    counts = {"selected": len(rows), "hashed": 0, "failed": 0, "shadow_matches": 0}
+    counts = {"selected": len(rows), "hashed": 0, "failed": 0}
     for row in rows:
         await asyncio.sleep(1 / rate)
         try:
             content = await download_meme_content_from_tg(row["telegram_file_id"])
-            meme = await update_meme(row["id"], image_hash=dhash(content))
+            await update_meme(row["id"], image_hash=dhash(content))
         except RetryAfter as e:
             await asyncio.sleep(e.retry_after)
             counts["failed"] += 1
@@ -52,8 +52,6 @@ async def _run(days: int, limit: int, rate: float) -> dict[str, int]:
             counts["failed"] += 1
             continue
         counts["hashed"] += 1
-        if await log_phash_shadow_match(meme):
-            counts["shadow_matches"] += 1
     return counts
 
 

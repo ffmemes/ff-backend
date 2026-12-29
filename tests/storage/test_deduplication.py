@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from scripts.admin.merge_image_hash_duplicates import merge
 from sqlalchemy import insert, select
 
 from src.database import (
@@ -995,3 +996,91 @@ async def test_existing_duplicate_cycle_aborts_without_losing_history(dedup_setu
     assert (await _row(meme, id=10003))["status"] == "ok"
     assert (await _row(meme, id=10003))["duplicate_of"] is None
     assert (await _row(user_meme_reaction, user_id=10001, meme_id=10003))["reaction_id"] == 1
+
+
+async def _hashed_meme(conn, meme_id: int, **values) -> None:
+    values = {"status": "ok", "image_hash": 77, "language_code": "ru", "type": "image"} | values
+    await create_meme(
+        conn,
+        id=meme_id,
+        meme_source_id=10001,
+        status=values["status"],
+        telegram_file_id=str(meme_id),
+    )
+    await conn.execute(meme.update().where(meme.c.id == meme_id).values(**values))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("existing", "original_id"),
+    [
+        ([{}], 10001),
+        ([{}, {"status": "published"}], 10002),  # what the channels showed stays
+        ([{"status": "rejected"}], 10001),  # a removed picture does not come back
+        ([{"status": "rejected"}, {}], 10002),
+        ([{"status": "snoozed"}], None),
+        ([{"language_code": "en"}], None),  # translation or another audience
+        ([{"type": "video"}], None),
+        ([{"image_hash": 78}], None),
+        ([{"caption": "Когда починил прод!"}], 10001),  # same words, other punctuation
+        ([{"caption": "Другая шутка"}], None),
+        ([{"caption": "Другая шутка"}, {}], 10002),
+    ],
+)
+async def test_new_copy_of_a_picture_is_merged_on_arrival(dedup_setup, existing, original_id):
+    async with engine.connect() as conn:
+        for n, values in enumerate(existing):
+            await _hashed_meme(conn, 10001 + n, **values)
+        await _hashed_meme(conn, 10009, status="created", caption="когда починил прод")
+        await conn.commit()
+
+    result = await deduplicate_pending_meme(await _row(meme, id=10009))
+
+    assert result.duplicate_of == original_id
+    stored = await _row(meme, id=10009)
+    assert stored["duplicate_of"] == original_id
+    assert stored["status"] == ("duplicate" if original_id else "created")
+
+
+@pytest.mark.asyncio
+async def test_a_meme_marked_as_ad_meanwhile_stays_an_ad(dedup_setup):
+    async with engine.connect() as conn:
+        await _hashed_meme(conn, 10001)
+        await _hashed_meme(conn, 10009, status="created")
+        await conn.commit()
+        pending = await _row(meme, id=10009)
+        await conn.execute(meme.update().where(meme.c.id == 10009).values(status="ad"))
+        await conn.commit()
+
+    assert (await deduplicate_pending_meme(pending)).duplicate_of is None
+    assert (await _row(meme, id=10009))["status"] == "ad"
+
+
+@pytest.mark.asyncio
+async def test_blank_frames_are_not_copies(dedup_setup):
+    async with engine.connect() as conn:
+        await _hashed_meme(conn, 10001, image_hash=0)
+        await _hashed_meme(conn, 10002, image_hash=0, status="created")
+        await conn.commit()
+
+    assert (await deduplicate_pending_meme(await _row(meme, id=10002))).duplicate_of is None
+
+
+@pytest.mark.asyncio
+async def test_live_copies_are_merged_and_history_is_kept(dedup_setup):
+    async with engine.connect() as conn:
+        for meme_id in (10001, 10002, 10003):
+            await _hashed_meme(conn, meme_id)
+        await _hashed_meme(conn, 10004, status="published")
+        await _hashed_meme(conn, 10005, language_code="en")
+        await _hashed_meme(conn, 10006, caption="first joke", image_hash=79)
+        await _hashed_meme(conn, 10007, caption="second joke", image_hash=79)
+        await create_reaction(conn, 10001, 10002, reaction_id=1)
+        await conn.commit()
+
+    assert await merge(limit=10) == {"found": 3, "merged": 3, "reactions_moved": 1}
+    assert await merge(limit=10) == {"found": 0, "merged": 0, "reactions_moved": 0}
+    assert (await _row(meme, id=10002))["duplicate_of"] == 10004
+    assert (await _row(meme, id=10005))["status"] == "ok"
+    assert (await _row(user_meme_reaction, user_id=10001, meme_id=10004))["reaction_id"] == 1
+    assert await _row(user_meme_reaction_merged, user_id=10001, meme_id=10002)

@@ -160,7 +160,7 @@ def test_duel_line_reads_both_arms():
     ]
     line = duel_line("tgchannelru", posts)
     assert line.startswith("Дуэль: v4q n=2 9.0 · v4qf n=2 13.0; Δln +")
-    assert duel_line("tgchannelen", posts) is None
+    assert "n=0" in duel_line("tgchannelen", posts)  # RU labels are not EN arms
 
 
 def test_duel_status_boundaries():
@@ -202,3 +202,24 @@ def test_duel_line_excludes_fallback_and_flags_it():
     line = duel_line("tgchannelru", posts, now=t)
     assert "v4q n=2 9.0" in line and "Пул B: 150" in line
     assert "слотов B без пула за 7 дней: 1" in line
+
+
+def test_en_duel_rule_and_start_date():
+    from datetime import datetime
+
+    from src.flows.crossposting.model_loop import duel_line, duel_status
+
+    def status(fa, fb):
+        return duel_status(
+            [math.log1p(f) for f in fa], [math.log1p(f) for f in fb], fa, fb, "tgchannelen"
+        )
+
+    assert status([2, 3] * 20, [2, 3] * 20).startswith("рано")  # no futility look before 50
+    assert status([2, 3] * 25, [2, 3] * 25) == "ГРАНИЦА: B не лучше на 50/50, закрыть"
+    assert status([2, 3] * 25, [3, 4] * 25) == "продолжаем"
+    assert status([9, 10] * 50, [10, 11] * 50).startswith("ФИНИШ: B не лучше")  # Δln < 0.12
+    assert status([2, 3] * 50, [3, 4] * 50).startswith("ФИНИШ: B побеждает")
+
+    before = datetime(2026, 12, 30, 23)
+    posts = [{"posted_at": before, "f24": 5, "score_version": v} for v in (2, 12)]
+    assert duel_line("tgchannelen", posts).startswith("Дуэль: v2 n=0 · v2t n=0")

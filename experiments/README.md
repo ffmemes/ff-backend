@@ -61,7 +61,6 @@ Design, assignment, frozen decision rules, confounds.
 
 | check_on | track | experiment | status | primary metric | hypothesis |
 | --- | --- | --- | --- | --- | --- |
-| 2026-11-28 | T5 | [phash_shadow_v1](2026-10-31-phash-shadow-dedup.md) | running | precision on sampled exact-hash pairs, agreement with duplicate_of | An exact 64-bit dHash match finds duplicates OCR cannot (videos, animations, text-free images) with high precision |
 | 2027-01-07 | T8 | [push_cap_v1](2026-12-10-push-cap.md) | running | organic (non-broadcast) reactions/user/week, capped vs uncapped holdout | Capping retention pushes at 3 per rolling 24h and 2h apart removes push-chain spam without cutting organic reactions of capped users by more than 10% |
 | 2027-01-18 | T8 | [broadcast_cadence_holdout_v1](2026-10-30-broadcast-cadence-holdout.md) | running | reactions/user/week (15m, 24h); active d7-14 (1w, 2w, 4w) | The 15m push mostly re-times sessions heavy users would start anyway; later steps (24h, 1w, 2w, 4w) bring back lapsing users |
 | 2027-01-25 | T7 | [crosspost_source_proven_duel_v1](2026-12-11-crosspost-source-proven-duel.md) | running | mean ln(1+f24) per RU post, arm B minus arm A; arms alternate by slot within each day (first arm by date parity) | Memes whose source post out-forwarded its own source's norm get >= +0.15 more ln(1+f24) in our RU channel than the formula's pick |
@@ -69,13 +68,15 @@ Design, assignment, frozen decision rules, confounds.
 | 2027-01-31 | T8 | [monthly_meme_heavy_users_v1](2026-12-23-monthly-meme-heavy-users.md) | running | active days per person within 30 days, treated minus holdout | One meme a month to former users (100+ taps, last tap 29 to 365 days ago) adds at least 5 active days per extra block |
 | 2027-02-01 | T8 | [dormant_push_exploration_v1](2026-11-21-dormant-push-exploration.md) | running | first assigned person's callback on the accepted selected meme within 24h of assignment (ITT) | Uniform exploration among up to three HQ candidates increases the chance of a button press within 24 hours of the existing one-week push |
 | 2027-02-02 | T4 | [source_voting_weekly_v1](2026-12-16-source-voting-weekly.md) | running | like rate outside low_sent_pool of sources voted in after 2026-12-21, against other sources over the same 30 days | One source poll a week instead of one a day raises votes per poll and brings voted-in sources back to the feed's like rate |
+| 2027-02-10 | T7 | [crosspost_en_tech_duel_v1](2026-12-31-crosspost-en-tech-duel.md) | running | mean ln(1+f24) per EN post, arm B minus arm A; arms alternate by slot within each day (first arm by date parity) | In our EN channel a tech / programming / AI joke picked by the formula gets >= +0.12 more ln(1+f24) than the formula's unrestricted pick |
 | - | T7 | [crosspost_source_breakout_v1](2026-12-29-crosspost-source-breakout.md) | proposed | mean ln(1+f24) per RU post, arm B minus arm A; arms alternate by slot within each day | A meme that is being forwarded right now in its source gets >= +0.09 more ln(1+f24) in our RU channel than the current pick |
 | - | T3 | [text_similarity_rerank_v1](2026-12-23-text-similarity-rerank.md) | proposed | like rate of re-ranked sends minus the other half of the same batch, within user | Putting memes whose description is close to what the user liked first raises the like rate of re-ranked sends by at least 1 pp for users with 200+ taps |
 
-## Decided (38, newest first)
+## Decided (39, newest first)
 
 | decided | track | experiment | status | result | learning |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | T5 | [phash_shadow_v1](2026-10-31-phash-shadow-dedup.md) | shipped | November 22 precision sample 50/50 true duplicates, 0 unknown. Registered point threshold 48/50 passed. Merging is on since 2026-12-29, same language and same type only, never with two different captions. | An exact 64-bit hash is a safe merge key within one language; across languages it merges translations. |
 | 2026-12-22 | T6 | [inline_share_v1](2026-12-10-inline-share.md) | shipped | no A/B data, shipped to everyone by the owner before the split started | a product call, not evidence that inline shares bring more clicks; before/after check in docs/product/decision-log.md |
 | 2026-12-11 | T8 | [monthly_reminder_v1](2026-10-30-monthly-reminder.md) | killed | react_30d 10.8% treated vs 3.8% holdout (+7.0 pp, n 941/925); blocked_30d 2.87% vs 0.43% (bar <2%) | A monthly HQ meme wakes ~7% of idle reactors but makes ~2.4% block; net harmful under the frozen bar |
 | 2026-12-11 | T7 | [crosspost_src_fwd_v5f](2026-11-01-crosspost-src-forward-rate.md) | killed | never decidable; 3.6% of selected RU memes had a source read (collector read only posts aged 20-48h, picks are ~2 years old) | Check live coverage of a signal on real candidate ages before shipping a shadow; superseded by crosspost_source_proven_duel_v1 (lifetime backfill + kill-screen) |
