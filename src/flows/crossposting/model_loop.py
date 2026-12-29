@@ -328,7 +328,7 @@ _MODELS_QUERY = """
 
 async def _channel_digest(channel: str) -> dict[str, Any]:
     now = _now()
-    since = min(now - ALGO_DAYS, AB_SINCE)
+    since = min(now - ALGO_DAYS, AB_SINCE[channel])
     labels = await fetch_labels(channel, since=since)
     picked = {p["meme_id"]: p for p in await _picked(channel, labels, since=since)}
     return {
@@ -350,6 +350,12 @@ _DECISIONS = {
 }
 
 
+_DUEL_NAMES = {
+    "tgchannelru": "дуэль формула / источник",
+    "tgchannelen": "дуэль формула / техно",
+}
+
+
 def _posted_at(r: dict[str, Any]) -> datetime:
     return r["posted_at"]
 
@@ -357,21 +363,31 @@ def _posted_at(r: dict[str, Any]) -> datetime:
 def _algo(p: dict[str, Any]) -> str:
     if p.get("model_version"):
         return f"модель v{p['model_version']}"
-    return "источник" if p.get("score_version") == SCORE_VERSION["v4qf"] else "формула"
+    names = {SCORE_VERSION["v4qf"]: "источник", SCORE_VERSION["v2t"]: "техно"}
+    return names.get(p.get("score_version"), "формула")
 
 
 # Duel boundaries (experiments/2026-12-11-crosspost-source-proven-duel.md, pre-registered
 # 2026-12-11): weekly looks once both arms have DUEL_FIRST_LOOK labeled posts, hard stop at
 # DUEL_HORIZON. Δ = mean ln(1+f24) of B minus A.
+# EN (experiments/2026-12-31-crosspost-en-tech-duel.md) has no early ship and one futility
+# look, on the first DUEL_EN_LOOK posts of each arm.
 DUEL_HORIZON = 100
 DUEL_FIRST_LOOK = 30
 DUEL_SHIP_Z = 2.8
-DUEL_MIN_GAIN = 0.09
+DUEL_MIN_GAIN = {"tgchannelru": 0.09, "tgchannelen": 0.12}
+DUEL_EN_LOOK = 50
 DUEL_BROKEN_N = 20
 
 
-def duel_status(a: list[float], b: list[float], raw_a: list[int], raw_b: list[int]) -> str:
-    """Which pre-registered boundary the duel is at (a, b: ln(1+f24) per post)."""
+def duel_status(
+    a: list[float],
+    b: list[float],
+    raw_a: list[int],
+    raw_b: list[int],
+    channel: str = "tgchannelru",
+) -> str:
+    """Which pre-registered boundary the duel is at (a, b: ln(1+f24) per post, oldest first)."""
     n = min(len(a), len(b))
     if n < 2:
         return "рано"
@@ -381,12 +397,18 @@ def duel_status(a: list[float], b: list[float], raw_a: list[int], raw_b: list[in
     if n >= DUEL_BROKEN_N and z <= -DUEL_SHIP_Z:
         return "СТОП: B сильно хуже, откатить AB_ARMS"
     if n >= DUEL_HORIZON:
-        ok = diff >= DUEL_MIN_GAIN and raw_ok
+        ok = diff >= DUEL_MIN_GAIN[channel] and raw_ok
         return "ФИНИШ: B побеждает, выкатить" if ok else "ФИНИШ: B не лучше, закрыть"
+    if channel == "tgchannelen":
+        if n >= DUEL_EN_LOOK and _diff_se(b[:DUEL_EN_LOOK], a[:DUEL_EN_LOOK])[0] <= 0:
+            return "ГРАНИЦА: B не лучше на 50/50, закрыть"
+        return (
+            "продолжаем" if n >= DUEL_EN_LOOK else f"рано (взгляд на {DUEL_EN_LOOK}/{DUEL_EN_LOOK})"
+        )
     if n >= DUEL_FIRST_LOOK:
         if z >= DUEL_SHIP_Z and raw_ok:
             return "ГРАНИЦА: B побеждает досрочно, выкатить"
-        if diff + 1.28 * se < DUEL_MIN_GAIN:
+        if diff + 1.28 * se < DUEL_MIN_GAIN[channel]:
             return "ГРАНИЦА: B не догонит +0.09, закрыть"
         return "продолжаем"
     return f"рано (первый взгляд на {DUEL_FIRST_LOOK}/{DUEL_FIRST_LOOK})"
@@ -397,7 +419,7 @@ def duel_line(channel: str, posts: list[dict[str, Any]], now: datetime | None = 
     if channel not in AB_ARMS:
         return None
     arms = [SCORE_VERSION[a] for a in AB_ARMS[channel]]
-    duel = [p for p in posts if p["posted_at"] >= AB_SINCE]
+    duel = [p for p in posts if p["posted_at"] >= AB_SINCE[channel]]
     by = {
         v: [p for p in duel if p.get("score_version") == v and p.get("policy") != FALLBACK]
         for v in arms
@@ -412,10 +434,10 @@ def duel_line(channel: str, posts: list[dict[str, Any]], now: datetime | None = 
     if min(len(a), len(b)) >= 2:
         diff, se = _diff_se(b, a)
         line += f"; Δln {diff:+.3f}" + (f", z {diff / se:+.1f}" if se else "")
-    line += f" → {duel_status(a, b, raw_a, raw_b)}"
+    line += f" → {duel_status(a, b, raw_a, raw_b, channel)}"
     b_posts = sorted(by[arms[1]], key=_posted_at)
     if b_posts and b_posts[-1].get("candidate_pool_size") is not None:
-        line += f"\nПул B: {b_posts[-1]['candidate_pool_size']} мемов с репостами источника"
+        line += f"\nПул B: {b_posts[-1]['candidate_pool_size']} мемов"
     alarms = []
     week = [p for p in duel if now is None or p["posted_at"] >= now - timedelta(days=7)]
     fb = sum(p.get("policy") == FALLBACK for p in week)
@@ -443,6 +465,10 @@ def pipeline_problems(d: dict[str, Any]) -> list[str]:
         problems.append("за 24 ч ни одного поста")
     if h["decisions_24h"] < h["posts_24h"]:
         problems.append(f"решений {h['decisions_24h']} на {h['posts_24h']} постов")
+    # Both B slots of a day fell back to the formula: the duel is not collecting data.
+    fallbacks = sum(p.get("policy") == FALLBACK for p in _new_posts(d))
+    if fallbacks >= 2:
+        problems.append(f"ветка B без мемов: {fallbacks} слота за сутки")
     if len(_new_posts(d)) < h["posts_to_label"]:
         problems.append(f"метки {len(_new_posts(d))}/{h['posts_to_label']}")
     return problems
@@ -456,7 +482,7 @@ def format_digest(digests: list[dict[str, Any]]) -> str:
         algo = (
             f"модель v{active['version']}"
             if active
-            else ("дуэль формула / источник" if ch in AB_ARMS else "формула")
+            else (_DUEL_NAMES[ch] if ch in AB_ARMS else "формула")
         )
         lines += ["", f"<b>{'RU' if ch == 'tgchannelru' else 'EN'}</b> · сейчас выбирает {algo}"]
         new = _new_posts(d)

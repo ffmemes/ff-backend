@@ -57,7 +57,7 @@ Design, assignment, frozen decision rules, confounds.
 - YYYY-MM-DD: started (deploy sha / PR).
 ```
 
-## Open (9)
+## Open (10)
 
 | check_on | track | experiment | status | primary metric | hypothesis |
 | --- | --- | --- | --- | --- | --- |
@@ -69,6 +69,7 @@ Design, assignment, frozen decision rules, confounds.
 | 2027-01-31 | T8 | [monthly_meme_heavy_users_v1](2026-12-23-monthly-meme-heavy-users.md) | running | active days per person within 30 days, treated minus holdout | One meme a month to former users (100+ taps, last tap 29 to 365 days ago) adds at least 5 active days per extra block |
 | 2027-02-01 | T8 | [dormant_push_exploration_v1](2026-11-21-dormant-push-exploration.md) | running | first assigned person's callback on the accepted selected meme within 24h of assignment (ITT) | Uniform exploration among up to three HQ candidates increases the chance of a button press within 24 hours of the existing one-week push |
 | 2027-02-02 | T4 | [source_voting_weekly_v1](2026-12-16-source-voting-weekly.md) | running | like rate outside low_sent_pool of sources voted in after 2026-12-21, against other sources over the same 30 days | One source poll a week instead of one a day raises votes per poll and brings voted-in sources back to the feed's like rate |
+| 2027-02-10 | T7 | [crosspost_en_tech_duel_v1](2026-12-31-crosspost-en-tech-duel.md) | running | mean ln(1+f24) per EN post, arm B minus arm A; arms alternate by slot within each day (first arm by date parity) | In our EN channel a tech / programming / AI joke picked by the formula gets >= +0.12 more ln(1+f24) than the formula's unrestricted pick |
 | - | T3 | [text_similarity_rerank_v1](2026-12-23-text-similarity-rerank.md) | proposed | like rate of re-ranked sends minus the other half of the same batch, within user | Putting memes whose description is close to what the user liked first raises the like rate of re-ranked sends by at least 1 pp for users with 200+ taps |
 
 ## Decided (38, newest first)
