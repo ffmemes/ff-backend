@@ -61,7 +61,7 @@ docker compose exec app pytest
 - **Jobs**: Prefect via `scripts/serve_flows.py`
 - **Describe Memes**: free OpenRouter vision only — see `AGENTS.md` / `specs/describe-memes.md`
 - **Telegram repos**: `src/tgbot/repo/*` (barrel: `src/tgbot/service.py`)
-- **Feed plan**: `src/feed_turn/planner.py` is **wired** into `RecommendationBatchPipeline`
+- **Feed plan**: `src/feed_turn/planner.py` is **wired** into `build_batch` (`src/recommendations/pipeline.py`)
 
 ### Docker services
 

@@ -52,14 +52,6 @@ class Config(BaseSettings):
     # Optional independent account for free-only OCR redundancy.
     OPENROUTER_API_KEY_SECONDARY: str | None = None
 
-    # FFM-1161/FFM-1689: gate cold_start engines so they only serve genuinely-new
-    # users (nsessions <= 1). Dormant returners with nmemes_sent < 30 but
-    # multiple sessions fall through to the growing-user blender instead.
-    COLD_START_NSESSIONS_GATE_ENABLED: bool = True
-    # FFM-1882: narrow true-new cold-start positions 2-10 experiment.
-    # Roll back by setting this to false in production env.
-    COLD_START_CANDIDATE_GUARDRAILS_ENABLED: bool = True
-
     # Source affinity policies (skip/dislike ≈ "next", not "ban channel").
     # Soft demote majority-dislike sources in ranking (default ON).
     RECOMMENDATION_DEMOTE_DISLIKED_SOURCES: bool = True

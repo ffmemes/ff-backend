@@ -181,19 +181,7 @@ async def test_moderator_gets_low_sent_pool(queue_user):
     user_info_key = redis.get_user_info_key(QUEUE_USER)
     await redis.delete_by_key(user_info_key)
 
-    stub = _make_stub_retriever(
-        {
-            "best_uploaded_memes": [_meme(20001)],
-            "like_spread_and_recent_memes": [_meme(20002)],
-            "lr_smoothed": [_meme(20003)],
-            "recently_liked": [_meme(20004)],
-            "goat": [_meme(20005)],
-            "es_ranked": [_meme(20006)],
-        }
-    )
-    candidates = await generate_recommendations(
-        QUEUE_USER, limit=4, nmemes_sent=200, retriever=stub
-    )
+    candidates = await generate_recommendations(QUEUE_USER, limit=4, nmemes_sent=200)
     # For limit=4, low_sent_quota = ceil(4 * 0.75) = 3
     # So at least some candidates should have 'low_sent_pool' as recommended_by
     low_sent = [c for c in candidates if c.get("recommended_by") == "low_sent_pool"]

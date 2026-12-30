@@ -12,7 +12,7 @@ check_on:
 decided: 2026-07-29
 result: reached-10 32.4% treatment (n=37) vs 11.1% concurrent control vs 26.8% baseline; reached-5 70.3% vs 44.4%; all guardrails pass
 learning: Dropping a few weak sources from early positions lifts new-user depth (directional, n=37); mostly validates guarded phase 1
-code: COLD_START_CANDIDATE_GUARDRAILS_ENABLED, src/recommendations/candidates.py
+code: COLD_START_GUARDRAIL_SOURCE_URLS in src/recommendations/candidates.py (flag removed 2026-12-30, always on)
 readout: docs/analyst/readouts/2026-07-29-cold-start-candidate-filter-readout.md
 ---
 
@@ -50,7 +50,7 @@ mature-user feed.
 
 Implementation details from PR #331:
 
-- Rollback: set `COLD_START_CANDIDATE_GUARDRAILS_ENABLED=false`.
+- Rollback: the flag was removed on 2026-12-30, so revert in code.
 - Guarded attribution labels:
   `cold_start_explore_guarded` and `cold_start_adapt_guarded`.
 - Filter shape: guarded candidate SQL joins `meme_source` and excludes

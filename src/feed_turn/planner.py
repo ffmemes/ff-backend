@@ -126,27 +126,18 @@ def plan_candidate_selection(nmemes_sent: int) -> CandidateSelectionPlan:
     )
 
 
-def plan_candidate_selection_for_user(
-    nmemes_sent: int,
-    nsessions: int | None,
-    cold_start_nsessions_gate_enabled: bool,
-    limit: int | None = None,
-    cold_start_account_too_old: bool = False,
-) -> CandidateSelectionPlan:
-    """Plan candidate selection with the production cold-start session gate.
+def is_cold_start(nmemes_sent: int, nsessions: int, account_too_old: bool) -> bool:
+    """Only people new to the bot: whoever came back after a pause gets the growing blend."""
+    return nmemes_sent < 30 and nsessions <= 1 and not account_too_old
 
-    ``limit`` is accepted for batch-pipeline call sites that already carry it;
-    candidate selection depends on maturity, session count, and account age.
-    """
-    _ = limit
-    dormant_returner = (nsessions or 0) > 1 or cold_start_account_too_old
-    if cold_start_nsessions_gate_enabled and dormant_returner and nmemes_sent < 30:
-        return plan_candidate_selection(30)
+
+def plan_candidate_selection_for_user(
+    nmemes_sent: int, nsessions: int, account_too_old: bool
+) -> CandidateSelectionPlan:
+    if not is_cold_start(nmemes_sent, nsessions, account_too_old):
+        nmemes_sent = max(nmemes_sent, 30)
     return plan_candidate_selection(nmemes_sent)
 
 
 def low_sent_quota(limit: int, user_type: str | None) -> int:
-    value = getattr(user_type, "value", user_type)
-    if value is None or str(value) not in MODERATOR_USER_TYPES:
-        return 0
-    return ceil(limit * LOW_SENT_SHARE)
+    return ceil(limit * LOW_SENT_SHARE) if user_type in MODERATOR_USER_TYPES else 0
