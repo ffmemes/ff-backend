@@ -1,11 +1,11 @@
 """Tests for experiment_assignment table and helper functions."""
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from src.database import engine, experiment_assignment, user
-from src.tgbot.service import assign_experiment, get_experiment_assignment, get_experiment_variant
+from src.tgbot.service import assign_experiment
 
 
 @pytest.fixture(autouse=True)
@@ -15,6 +15,20 @@ async def cleanup():
     async with engine.begin() as conn:
         await conn.execute(experiment_assignment.delete())
         await conn.execute(user.delete().where(user.c.id >= 90000))
+
+
+async def _assignment(user_id: int, experiment_id: str) -> dict | None:
+    query = select(experiment_assignment).where(
+        experiment_assignment.c.experiment_id == experiment_id,
+        experiment_assignment.c.user_id == user_id,
+    )
+    async with engine.connect() as conn:
+        return (await conn.execute(query)).mappings().one_or_none()
+
+
+async def _variant(user_id: int, experiment_id: str) -> str | None:
+    row = await _assignment(user_id, experiment_id)
+    return row["variant"] if row else None
 
 
 async def _create_test_user(conn, user_id: int) -> None:
@@ -28,7 +42,7 @@ async def test_assign_and_get_variant():
         await _create_test_user(conn, 90001)
 
     await assign_experiment(90001, "test_experiment", "treatment")
-    variant = await get_experiment_variant(90001, "test_experiment")
+    variant = await _variant(90001, "test_experiment")
     assert variant == "treatment"
 
 
@@ -40,7 +54,7 @@ async def test_assign_and_get_assignment_metadata():
 
     metadata = {"lr_quartile": 2, "high_volume_skipper": False}
     await assign_experiment(90008, "test_experiment", "treatment", metadata)
-    assignment = await get_experiment_assignment(90008, "test_experiment")
+    assignment = await _assignment(90008, "test_experiment")
 
     assert assignment is not None
     assert assignment["variant"] == "treatment"
@@ -53,7 +67,7 @@ async def test_get_variant_not_assigned():
     async with engine.begin() as conn:
         await _create_test_user(conn, 90002)
 
-    variant = await get_experiment_variant(90002, "nonexistent_experiment")
+    variant = await _variant(90002, "nonexistent_experiment")
     assert variant is None
 
 
@@ -66,7 +80,7 @@ async def test_assign_idempotent():
     await assign_experiment(90003, "test_experiment", "treatment")
     await assign_experiment(90003, "test_experiment", "control")  # should NOT override
 
-    variant = await get_experiment_variant(90003, "test_experiment")
+    variant = await _variant(90003, "test_experiment")
     assert variant == "treatment"  # first assignment wins
 
 
@@ -79,8 +93,8 @@ async def test_multiple_experiments():
     await assign_experiment(90004, "experiment_a", "treatment")
     await assign_experiment(90004, "experiment_b", "control")
 
-    assert await get_experiment_variant(90004, "experiment_a") == "treatment"
-    assert await get_experiment_variant(90004, "experiment_b") == "control"
+    assert await _variant(90004, "experiment_a") == "treatment"
+    assert await _variant(90004, "experiment_b") == "control"
 
 
 @pytest.mark.asyncio
@@ -95,9 +109,9 @@ async def test_multi_variant_experiment():
     await assign_experiment(90006, "abc_test", "variant_a")
     await assign_experiment(90007, "abc_test", "variant_b")
 
-    assert await get_experiment_variant(90005, "abc_test") == "control"
-    assert await get_experiment_variant(90006, "abc_test") == "variant_a"
-    assert await get_experiment_variant(90007, "abc_test") == "variant_b"
+    assert await _variant(90005, "abc_test") == "control"
+    assert await _variant(90006, "abc_test") == "variant_a"
+    assert await _variant(90007, "abc_test") == "variant_b"
 
 
 @pytest.mark.asyncio

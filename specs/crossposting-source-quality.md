@@ -315,7 +315,7 @@ Pass: avg_forwards (v2) ≥ 1.15× avg_forwards (v1) on at least one channel, no
 | **VK measurement layer** | Higher effort (M); user prioritized TG ranker first; "is VK growing" remains unanswered from DB | TODOS.md / next CEO review |
 | **Cap-empty fallback to old selector** (codex #4) | Graceful skip accepted as MVP behavior; if Sentry shows >5 skipped slots/week, revisit | TODOS.md |
 | **Exclude user-upload synthetic sources from src_quality** (codex #6) | `meme_source.type = 'user upload'` synthesizes per-uploader sources; ranker would learn uploader priors not content priors. Low impact unless >10% of inventory is uploads — verify via SQL post-ship | TODOS.md |
-| **Channel-share deep link signal** (`sc_%` → meme_stats column) | Needs schema change + alembic migration. `calculate_channel_invited_count()` exists but only logs, doesn't materialize | TODOS.md (high priority — likely Phase 3) |
+| **Channel-share deep link signal** (`sc_%` → meme_stats column) | Needs schema change + alembic migration. Not materialized | TODOS.md (high priority — likely Phase 3) |
 | Reactions/views as direct ranker signal | Source-quality already captures via views-aware composite; revisit after 2 weeks data | TODOS.md |
 | Re-test videos as soft 0.3x penalty | Requires clean image-only baseline; RU baseline only 2 days old | After 2026-05-12 |
 | Drop `caption IS NULL` multiplier (dead code, 1/299 EN posts) | Cleanup, not growth | TODOS.md |

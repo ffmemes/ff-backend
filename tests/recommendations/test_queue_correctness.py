@@ -48,18 +48,6 @@ def _make_stub_retriever(candidates_by_engine: dict[str, list[dict]]):
             filtered = [c for c in all_candidates if c["id"] not in exclude_set]
             return filtered[:limit]
 
-        async def get_candidates_dict(
-            self,
-            engines: list[str],
-            user_id: int,
-            limit: int = 10,
-            exclude_mem_ids: list[int] = [],
-        ) -> dict[str, list[dict[str, Any]]]:
-            result = {}
-            for eng in engines:
-                result[eng] = await self.get_candidates(eng, user_id, limit, exclude_mem_ids)
-            return result
-
     return StubRetriever()
 
 

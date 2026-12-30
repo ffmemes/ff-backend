@@ -2,7 +2,7 @@ from typing import Any
 
 from sqlalchemy import select, text
 
-from src.database import fetch_all, fetch_one, meme, meme_stats
+from src.database import fetch_one, meme, meme_stats
 
 
 async def get_meme_by_id(
@@ -80,8 +80,3 @@ get_last_sent_meme_for_user = get_last_reacted_meme_for_user
 async def get_meme_stats(meme_id: int) -> dict[str, Any] | None:
     select_statement = select(meme_stats).where(meme_stats.c.meme_id == meme_id)
     return await fetch_one(select_statement)
-
-
-async def get_meme_stats_for_meme_ids(meme_ids: list[int]) -> list[dict[str, Any]]:
-    select_statement = select(meme_stats).where(meme_stats.c.meme_id.in_(meme_ids))
-    return await fetch_all(select_statement)

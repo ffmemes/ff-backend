@@ -18,7 +18,6 @@ from src.broadcasts.service import (
     get_monthly_reminder_user_ids,
     get_push_capped_user_ids,
     get_user_ids_active_minutes_ago,
-    get_users_inactive_since_days,
     get_users_with_language,
     holdout_variant,
     send_meme_broadcast,
@@ -130,43 +129,6 @@ async def test_get_all_non_blocked_users_skips_blocked_transport_state(
         ACTIVE_USER_ID,
         ACTIVE_ADMIN_ID,
     }
-
-
-@pytest.mark.asyncio
-async def test_get_users_inactive_since_days_skips_recent_and_blocked(
-    cleanup_broadcast_users,
-) -> None:
-    now = datetime.utcnow()
-    idle_id = ACTIVE_USER_ID
-    recent_id = ACTIVE_ADMIN_ID
-    async with engine.connect() as conn:
-        await create_user(conn, id=idle_id)
-        await create_user(conn, id=recent_id)
-        await create_user(conn, id=WAITLIST_USER_ID, type="waitlist")
-        await create_user(conn, id=LEGACY_BLOCKED_USER_ID, type="blocked_bot")
-        await conn.execute(
-            user.update()
-            .where(user.c.id == idle_id)
-            .values(last_active_at=now - timedelta(days=10))
-        )
-        await conn.execute(
-            user.update()
-            .where(user.c.id == recent_id)
-            .values(last_active_at=now - timedelta(days=2))
-        )
-        await conn.execute(
-            user.update()
-            .where(user.c.id == WAITLIST_USER_ID)
-            .values(last_active_at=now - timedelta(days=20))
-        )
-        await conn.commit()
-
-    rows = await get_users_inactive_since_days(7)
-    ids = {user_id for user_id in rows if user_id in TEST_USER_IDS}
-    assert idle_id in ids
-    assert recent_id not in ids
-    assert WAITLIST_USER_ID not in ids
-    assert LEGACY_BLOCKED_USER_ID not in ids
 
 
 @pytest.mark.asyncio

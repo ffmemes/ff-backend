@@ -5,7 +5,6 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from src.database import run_in_transaction
-from src.stats.meme import calculate_meme_reactions_and_engagement_on_connection
 from src.stats.user_meme_source import refresh_user_meme_source_stats_on_connection
 from src.storage.deduplication.models import DuplicateResolution
 
@@ -368,25 +367,4 @@ async def _delete_chat_reactions(conn: AsyncConnection, dupe_id: int) -> int:
         ),
         {"dupe_id": dupe_id},
         "deleted",
-    )
-
-
-async def refresh_original_stats(original_id: int) -> None:
-    """Explicit full recompute of one original's meme_stats (manual/ops use).
-
-    Expensive: rebuilds user baselines from the complete reaction history of
-    every user who touched the meme. Not called by the dedup flow.
-    """
-
-    async def _refresh(conn: AsyncConnection) -> None:
-        await _refresh_original_stats(conn, original_id)
-
-    await run_in_transaction(_refresh)
-
-
-async def _refresh_original_stats(conn: AsyncConnection, original_id: int) -> None:
-    await calculate_meme_reactions_and_engagement_on_connection(
-        conn,
-        meme_ids=[original_id],
-        include_user_history=True,
     )

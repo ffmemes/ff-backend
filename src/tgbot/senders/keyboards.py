@@ -12,7 +12,6 @@ from src.tgbot.buttons import (
 )
 from src.tgbot.constants import (
     MEME_BUTTON_CALLBACK_DATA_PATTERN,
-    MEME_QUEUE_IS_EMPTY_ALERT_CALLBACK_DATA,
     MEME_SOURCE_SET_LANG_PATTERN,
     MEME_SOURCE_SET_STATUS_PATTERN,
     SOURCE_CANDIDATE_ACTION_PATTERN,
@@ -76,19 +75,6 @@ def meme_reaction_keyboard(
         ]
     )
     return InlineKeyboardMarkup(keyboard)
-
-
-def queue_empty_alert_keyboard(emoji: str = "⏳"):
-    return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton(
-                    emoji,
-                    callback_data=MEME_QUEUE_IS_EMPTY_ALERT_CALLBACK_DATA,
-                )
-            ]
-        ]
-    )
 
 
 def meme_source_language_selection_keyboard(meme_source_id: int):

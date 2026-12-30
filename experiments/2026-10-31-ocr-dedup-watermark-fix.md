@@ -13,7 +13,7 @@ decided: 2026-10-31
 result: false merges 43% to 2.5% at 93.5% recall (152 labelled merges, 60 days); 7,762 false-merged memes restored to ok
 learning: Watermark text made unrelated short captions look identical, and hub originals absorbed hundreds of dupes; strip boilerplate before text similarity
 code: find_duplicate_by_ocr_text, OCR_WATERMARK_PATTERN (PRs #380, #382)
-readout: docs/analyst/data/2026-10-31-dedup-restored-meme-ids.txt
+readout:
 ---
 
 # Fix: OCR dedup watermark (not an experiment, kept for the learning)
@@ -37,5 +37,5 @@ PR #382: narrowed the watermark regex (the old `\S*` removed caption words glued
 the watermark) and reused it in the `has_text` check.
 
 Restore (2026-10-31 14:40 UTC): 7,762 false-merged memes went back to `ok`
-(ids: [`docs/analyst/data/2026-10-31-dedup-restored-meme-ids.txt`](../docs/analyst/data/2026-10-31-dedup-restored-meme-ids.txt)).
+(ids: `git show 59c8ea71:docs/analyst/data/2026-10-31-dedup-restored-meme-ids.txt`).
 This is a confound for [explore_budget_v1](2026-10-30-explore-budget.md).

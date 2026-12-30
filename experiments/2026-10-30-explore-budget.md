@@ -13,7 +13,7 @@ decided: 2026-11-22
 result: Nov20 ordinary n=175/186, likes/user/week 75.10 to 51.13 and memes/session 24.26 to 22.53. Both stop-rule conditions met. Code removed 2026-12-18 (it kept assigning users until then).
 learning: Separate the post-push feed choice from moderator labeling and fresh inventory in the next test.
 code: removed 2026-12-18
-readout: docs/analyst/explore-budget-decision.sql, docs/analyst/explore-budget-v1.sql
+readout: docs/analyst/explore-budget-v1.sql
 ---
 
 # Experiment: Explore budget v1 (labeling budget + fresh-viral + idle-return slot)
@@ -125,7 +125,7 @@ _Filled on completion only._
 
 ## Confound: dedup restore (2026-10-31 14:40 UTC)
 7,762 memes that had been false-merged were restored to `ok`
-(ids: `docs/analyst/data/2026-10-31-dedup-restored-meme-ids.txt`). About 7.1k of them were never sent, and they average ~100 days old.
+(ids: `git show 59c8ea71:docs/analyst/data/2026-10-31-dedup-restored-meme-ids.txt`). About 7.1k of them were never sent, and they average ~100 days old.
 The control low_sent pool orders by fewest reactions, so these memes jump to the front for **control only**. Treatment only allows memes under 7 days old, so it never sees them.
 Readout on 2026-11-20:
 - **Primary:** exclude sends of these ids from both arms. Also report the share of control low_sent sends that went to them.
