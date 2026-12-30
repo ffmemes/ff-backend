@@ -14,6 +14,7 @@ from src.database import (
     meme_source_candidate,
 )
 from src.storage.constants import MemeSourceType
+from src.storage.meme_status import retry_failed_downloads
 from src.storage.parsers.schemas import (
     TgChannelPostParsingResult,
     VkGroupPostParsingResult,
@@ -553,19 +554,4 @@ async def create_new_memes(transformed_memes, memes_not_in_memes_table):
         )
         await execute(stmt)
 
-    # Retry broken uploads: reset broken_content_link → created so the upload
-    # pipeline picks them up again. Excludes Instagram — the IG parser was
-    # removed and existing IG memes have stale CDN URLs that will never load.
-    await execute(
-        text(
-            """
-            UPDATE meme
-            SET status = 'created'
-            FROM meme_source
-            WHERE meme.status = 'broken_content_link'
-              AND meme.telegram_file_id IS NULL
-              AND meme_source.id = meme.meme_source_id
-              AND meme_source.type != 'instagram'
-            """
-        )
-    )
+    await retry_failed_downloads()

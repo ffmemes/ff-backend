@@ -14,7 +14,7 @@ from src.flows.rewards.service import (
     get_all_uploaded_memes_weekly_ru,
 )
 from src.storage.constants import MemeStatus, MemeType
-from src.storage.service import update_meme
+from src.storage.meme_status import set_meme_status
 from src.tgbot.bot import bot
 from src.tgbot.constants import (
     TELEGRAM_CHANNEL_EN_CHAT_ID,
@@ -212,7 +212,7 @@ async def _reward_users_for_weekly_top_uploaded_memes(
         )
 
         if top_meme["status"] != MemeStatus.PUBLISHED:
-            await update_meme(top_meme["meme_id"], status=MemeStatus.PUBLISHED)
+            await set_meme_status(top_meme["meme_id"], MemeStatus.PUBLISHED)
 
     channel_text = channel_text_builder(
         top_memes,

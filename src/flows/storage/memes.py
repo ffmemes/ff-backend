@@ -13,12 +13,12 @@ from src.storage.etl import (
     etl_memes_from_raw_telegram_posts,
     etl_memes_from_raw_vk_posts,
 )
+from src.storage.meme_status import promote_if_ready, set_meme_status
 from src.storage.service import (
     get_pending_memes,
     get_unloaded_tg_memes,
     get_unloaded_vk_memes,
     update_meme,
-    update_meme_status_of_ready_memes,
 )
 from src.storage.upload import (
     download_meme_content_file,
@@ -32,7 +32,7 @@ async def analyse_meme_caption(meme: dict[str, Any]) -> None:
         return
 
     if ads.text_is_adverisement(meme["caption"]):
-        await update_meme(meme["id"], status=MemeStatus.AD)
+        await set_meme_status(meme["id"], MemeStatus.AD)
         return
 
     new_caption = ads.filter_caption(meme["caption"])
@@ -55,7 +55,7 @@ async def upload_meme_to_telegram(
     meme_original_content = await download_meme_content_file(meme["content_url"])
     if meme_original_content is None:
         logger.warning(f"Can't download {meme['id']}/{meme['type']} content")
-        await update_meme(meme["id"], status=MemeStatus.BROKEN_CONTENT_LINK)
+        await set_meme_status(meme["id"], MemeStatus.BROKEN_CONTENT_LINK)
         return None
 
     watermarked_meme_content = add_watermark_to_meme_content(meme_original_content, meme["type"])
@@ -188,7 +188,7 @@ async def final_meme_pipeline() -> None:
                 result.duplicate_of,
             )
         # One by one, so the second copy in the same batch finds the first.
-        await update_meme_status_of_ready_memes([meme["id"]])
+        await promote_if_ready(meme["id"])
 
     file_id_duplicates = await sweep_file_id_duplicates()
     if file_id_duplicates["resolved"]:

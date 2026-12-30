@@ -404,23 +404,3 @@ async def get_unloaded_vk_memes(
             "fresh_only": fresh_only,
         },
     )
-
-
-async def update_meme_status_of_ready_memes(
-    meme_ids: list[int] | None = None,
-) -> list[dict[str, Any]]:
-    """Changes the status of memes to 'ok' if they are ready to be published."""
-    if meme_ids is not None and len(meme_ids) == 0:
-        return []
-
-    update_query = (
-        meme.update()
-        .where(meme.c.status == MemeStatus.CREATED)
-        .where(meme.c.telegram_file_id.is_not(None))
-        .where(meme.c.duplicate_of.is_(None))
-        .values(status=MemeStatus.OK)
-        .returning(meme)
-    )
-    if meme_ids is not None:
-        update_query = update_query.where(meme.c.id.in_(meme_ids))
-    return await fetch_all(update_query)

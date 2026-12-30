@@ -40,14 +40,14 @@ async def test_self_review_restores_review_buttons(monkeypatch):
             "get_meme_raw_upload_by_id",
             new=AsyncMock(return_value={"id": 42, "user_id": 7}),
         ),
-        patch.object(moderation, "update_meme_by_upload_id", new=AsyncMock()) as update_meme,
+        patch.object(moderation, "set_meme_status", new=AsyncMock()) as set_status,
     ):
         await moderation.handle_uploaded_meme_review_button(update, SimpleNamespace(bot=None))
 
     query.answer.assert_awaited_once_with("You can't review your own memes")
     message.edit_reply_markup.assert_awaited_once()
     assert message.edit_reply_markup.await_args.kwargs["reply_markup"] is not None
-    update_meme.assert_not_awaited()
+    set_status.assert_not_awaited()
 
 
 def test_review_keyboard_separates_approve_and_rejection_reasons():
@@ -112,9 +112,10 @@ async def test_upload_review_chat_member_can_reject_without_moderator_user_type(
         ),
         patch.object(
             moderation,
-            "update_meme_by_upload_id",
-            new=AsyncMock(return_value={"id": 99}),
-        ) as update_meme,
+            "get_meme_id_by_upload_id",
+            new=AsyncMock(return_value=99),
+        ),
+        patch.object(moderation, "set_meme_status", new=AsyncMock()) as set_status,
         patch.object(moderation, "pay_if_not_paid_with_alert", new=AsyncMock()) as pay,
         patch.object(moderation, "_notify_uploader", new=AsyncMock()) as notify,
         patch.object(
@@ -126,7 +127,7 @@ async def test_upload_review_chat_member_can_reject_without_moderator_user_type(
         await moderation.handle_uploaded_meme_review_button(update, context)
 
     query.answer.assert_awaited_once_with()
-    update_meme.assert_awaited_once_with(42, status=moderation.MemeStatus.REJECTED)
+    set_status.assert_awaited_once_with(99, moderation.MemeStatus.REJECTED)
     pay.assert_awaited_once()
     message.edit_caption.assert_awaited_once()
     assert "Не тот язык" in message.edit_caption.await_args.kwargs["caption"]
@@ -152,9 +153,10 @@ async def test_upload_review_duplicate_reason_notifies_uploader(monkeypatch):
         ),
         patch.object(
             moderation,
-            "update_meme_by_upload_id",
-            new=AsyncMock(return_value={"id": 99}),
-        ) as update_meme,
+            "get_meme_id_by_upload_id",
+            new=AsyncMock(return_value=99),
+        ),
+        patch.object(moderation, "set_meme_status", new=AsyncMock()) as set_status,
         patch.object(moderation, "pay_if_not_paid_with_alert", new=AsyncMock()),
         patch.object(moderation, "_notify_uploader", new=AsyncMock()) as notify,
         patch.object(
@@ -166,7 +168,7 @@ async def test_upload_review_duplicate_reason_notifies_uploader(monkeypatch):
         await moderation.handle_uploaded_meme_review_button(update, context)
 
     query.answer.assert_awaited_once_with()
-    update_meme.assert_awaited_once_with(42, status=moderation.MemeStatus.REJECTED)
+    set_status.assert_awaited_once_with(99, moderation.MemeStatus.REJECTED)
     message.edit_caption.assert_awaited_once()
     assert "Баян" in message.edit_caption.await_args.kwargs["caption"]
     notify.assert_awaited_once()
@@ -205,7 +207,7 @@ async def test_auto_review_does_not_revive_exact_file_id_duplicate(monkeypatch):
             "upload_meme_content_to_tg",
             new=AsyncMock(return_value=stored_duplicate),
         ),
-        patch.object(moderation, "update_meme", new=AsyncMock()) as update_meme,
+        patch.object(moderation, "set_meme_status", new=AsyncMock()) as set_status,
         patch.object(
             moderation,
             "create_user_meme_reaction",
@@ -216,7 +218,7 @@ async def test_auto_review_does_not_revive_exact_file_id_duplicate(monkeypatch):
     ):
         await moderation._uploaded_meme_auto_review(meme, meme_upload, bot, {})
 
-    update_meme.assert_not_awaited()
+    set_status.assert_not_awaited()
     review.assert_not_awaited()
     create_reaction.assert_awaited_once_with(
         10001,
@@ -267,3 +269,35 @@ async def test_inline_ocr_duplicate_uses_dedup_resolver(monkeypatch):
     assert duplicate.duplicate_of == 10000
     find_duplicate.assert_awaited_once_with(10002, "same visible meme text")
     resolve_duplicate.assert_awaited_once_with(10002, 10000, reason="upload_ocr_text")
+
+
+async def test_approved_upload_goes_to_the_feed_and_pays_both(monkeypatch):
+    monkeypatch.setattr(moderation.settings, "UPLOADED_MEMES_REVIEW_CHAT_ID", "-100")
+    update, message, query = _update(user_id=8, data="upload:42:review:approve")
+    upload = {"id": 42, "user_id": 7, "message_id": 100}
+    mocks = {
+        "get_meme_raw_upload_by_id": AsyncMock(return_value=upload),
+        "get_meme_id_by_upload_id": AsyncMock(return_value=99),
+        "set_meme_status": AsyncMock(),
+        "create_user_meme_reaction": AsyncMock(),
+        "calculate_meme_reactions_and_engagement": AsyncMock(),
+        "pay_if_not_paid_with_alert": AsyncMock(),
+        "_get_uploader_lang": AsyncMock(return_value="ru"),
+        "_notify_uploader": AsyncMock(),
+    }
+    for name, mock in mocks.items():
+        monkeypatch.setattr(moderation, name, mock)
+
+    await moderation.handle_uploaded_meme_review_button(update, SimpleNamespace(bot=AsyncMock()))
+
+    mocks["set_meme_status"].assert_awaited_once_with(99, moderation.MemeStatus.OK)
+    assert [c.args[:2] for c in mocks["create_user_meme_reaction"].await_args_list] == [
+        (7, 99),
+        (8, 99),
+    ]
+    mocks["calculate_meme_reactions_and_engagement"].assert_awaited_once_with(meme_ids=[99])
+    paid = [(c.args[1], c.kwargs) for c in mocks["pay_if_not_paid_with_alert"].await_args_list]
+    assert paid == [(8, {"external_id": "99"}), (7, {"external_id": "99"})]
+    mocks["_notify_uploader"].assert_awaited_once()
+    message.edit_caption.assert_awaited_once()
+    query.answer.assert_awaited_once_with()

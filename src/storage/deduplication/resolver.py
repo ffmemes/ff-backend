@@ -6,7 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from src.database import run_in_transaction
 from src.stats.user_meme_source import refresh_user_meme_source_stats_on_connection
+from src.storage.constants import MemeStatus
 from src.storage.deduplication.models import DuplicateResolution
+from src.storage.meme_status import move_locked_meme
 
 
 async def _fetch_one(
@@ -136,11 +138,12 @@ async def _resolve_duplicate(
             ):
                 resolved_dupe_id, canonical_original_id = canonical_original_id, dupe_id
 
-        if not await _mark_duplicate(
+        if not await move_locked_meme(
             conn,
             resolved_dupe_id,
-            canonical_original_id,
-            allowed_dupe_statuses=allowed_dupe_statuses,
+            MemeStatus.DUPLICATE,
+            allowed_dupe_statuses,
+            duplicate_of=canonical_original_id,
         ):
             return None
 
@@ -190,37 +193,6 @@ async def _resolve_duplicate(
         )
 
     return await run_in_transaction(_resolve)
-
-
-async def _mark_duplicate(
-    conn: AsyncConnection,
-    dupe_id: int,
-    original_id: int,
-    *,
-    allowed_dupe_statuses: Collection[str] | None,
-) -> bool:
-    params: dict[str, Any] = {"dupe_id": dupe_id, "original_id": original_id}
-    status_filter = ""
-    if allowed_dupe_statuses is not None:
-        params["allowed_dupe_statuses"] = list(allowed_dupe_statuses)
-        status_filter = "AND status = ANY(:allowed_dupe_statuses)"
-
-    row = await _fetch_one(
-        conn,
-        text(
-            f"""
-            UPDATE meme
-            SET status = 'duplicate',
-                duplicate_of = :original_id,
-                updated_at = NOW()
-            WHERE id = :dupe_id
-              {status_filter}
-            RETURNING id
-        """
-        ),
-        params,
-    )
-    return allowed_dupe_statuses is None or row is not None
 
 
 async def _move_user_reactions(
