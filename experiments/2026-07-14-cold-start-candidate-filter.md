@@ -50,7 +50,7 @@ mature-user feed.
 
 Implementation details from PR #331:
 
-- Rollback: set `COLD_START_CANDIDATE_GUARDRAILS_ENABLED=false`.
+- Rollback: the flag was removed on 2026-12-30, so revert in code.
 - Guarded attribution labels:
   `cold_start_explore_guarded` and `cold_start_adapt_guarded`.
 - Filter shape: guarded candidate SQL joins `meme_source` and excludes

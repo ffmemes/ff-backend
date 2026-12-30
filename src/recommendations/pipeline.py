@@ -251,12 +251,13 @@ class _BatchBuilder:
         swallow_errors: bool = False,
         **kwargs: Any,
     ) -> list[Candidate]:
+        exclude_ids = [meme["id"] for meme in ahead]
         try:
             candidates = await self.retriever.get_candidates(
                 engine,
                 self.request.user_id,
                 limit,
-                exclude_mem_ids=[meme["id"] for meme in ahead],
+                exclude_mem_ids=exclude_ids,
                 **kwargs,
             )
         except Exception as error:

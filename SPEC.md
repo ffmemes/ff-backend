@@ -28,7 +28,7 @@ or analyst queries under `docs/analyst/`.
 User taps Like/Dislike
   -> handle_reaction() saves reaction
   -> next_message() pops meme from Redis queue
-  -> if queue length <= 8: generate_recommendations via RecommendationBatchPipeline
+  -> if queue length <= 8: generate_recommendations via build_batch
   -> maturity plan (feed_turn.planner) + SQL engines + blend
   -> meme sent to user (share deep link on keyboard)
 ```

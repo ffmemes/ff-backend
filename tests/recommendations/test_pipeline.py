@@ -268,6 +268,23 @@ async def test_partial_cold_start_guarded_segment_falls_back_before_unguarded_ta
 
 
 @pytest.mark.asyncio
+async def test_cold_start_top_up_repeats_neither_memes_nor_sources_of_the_batch():
+    retriever = FakeRetriever(
+        {
+            "cold_start_adapt": [_meme(101, "cold_start_adapt_guarded", 1)],
+            "text_light_lr_smoothed": [
+                _meme(meme_id, "text_light_lr_smoothed", source)
+                for meme_id, source in [(101, 1), (301, 1), (302, 2), (303, 3), (304, 4)]
+            ],
+        }
+    )
+
+    result = await build_batch(_request(limit=4, nmemes_sent=6, nsessions=1), retriever)
+
+    assert _ids(result.selected) == [101, 302, 303, 304]
+
+
+@pytest.mark.asyncio
 async def test_cold_start_guardrails_do_not_apply_to_dormant_or_mature_users():
     dormant_retriever = FakeRetriever(
         {

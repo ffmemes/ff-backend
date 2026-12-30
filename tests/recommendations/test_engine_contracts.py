@@ -124,35 +124,33 @@ retriever = CandidatesRetriever()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("engine_name", ALL_TESTABLE_ENGINES)
-async def test_returns_only_ok_status(base_data, engine_name):
-    results = await retriever.get_candidates(engine_name, USER_ID, limit=50)
-    result_ids = {r["id"] for r in results}
-    assert 10009 not in result_ids, f"{engine_name} returned duplicate meme"
+@pytest.mark.parametrize("engine_name", CandidatesRetriever.engine_map)
+async def test_every_engine_offers_only_memes_the_feed_may_show(base_data, engine_name):
+    not_for_user = {10009, 10010, 10011, 10012}  # duplicate, other language, liked, just sent
+    async with engine.connect() as conn:
+        for meme_id in range(10001, 10013):  # recently_liked: likes of two other people
+            for user_id in (10002, 10003):
+                await create_reaction(conn, user_id=user_id, meme_id=meme_id, reaction_id=1)
+        if engine_name == "low_sent_pool":  # takes memes that nobody has rated yet
+            await conn.execute(text("DELETE FROM meme_stats"))
+        else:  # good enough for the pickiest engines
+            await conn.execute(
+                text("UPDATE meme_stats SET engagement_score = 0.5, nlikes = 40, nmemes_sent = 60")
+            )
+        await conn.commit()
 
+    offered = await retriever.get_candidates(engine_name, USER_ID, limit=50)
+    ids = [r["id"] for r in offered]
+    assert len(ids) > 1
+    assert not not_for_user & set(ids)
+    for r in offered:
+        assert r["recommended_by"]
+        assert {"type", "telegram_file_id", "nlikes", "meme_source_id"} <= set(r)
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("engine_name", ALL_TESTABLE_ENGINES)
-async def test_respects_user_language(base_data, engine_name):
-    results = await retriever.get_candidates(engine_name, USER_ID, limit=50)
-    result_ids = {r["id"] for r in results}
-    assert 10010 not in result_ids, f"{engine_name} returned wrong-language meme"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("engine_name", ALL_TESTABLE_ENGINES)
-async def test_excludes_reacted_memes(base_data, engine_name):
-    results = await retriever.get_candidates(engine_name, USER_ID, limit=50)
-    result_ids = {r["id"] for r in results}
-    assert 10011 not in result_ids, f"{engine_name} returned already-reacted meme"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("engine_name", ALL_TESTABLE_ENGINES)
-async def test_excludes_recently_sent_unreacted_memes(base_data, engine_name):
-    results = await retriever.get_candidates(engine_name, USER_ID, limit=50)
-    result_ids = {r["id"] for r in results}
-    assert 10012 not in result_ids, f"{engine_name} returned recently sent unreacted meme"
+    queued = await retriever.get_candidates(engine_name, USER_ID, 50, exclude_mem_ids=ids[:1])
+    assert queued
+    assert ids[0] not in {r["id"] for r in queued}
+    assert len(await retriever.get_candidates(engine_name, USER_ID, limit=1)) == 1
 
 
 @pytest.mark.asyncio
@@ -217,42 +215,6 @@ async def test_has_correct_recommended_by(base_data, engine_name):
     for r in results:
         assert "recommended_by" in r, f"{engine_name} missing recommended_by"
         assert r["recommended_by"] is not None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("engine_name", ALL_TESTABLE_ENGINES)
-async def test_respects_exclude_meme_ids(base_data, engine_name):
-    results = await retriever.get_candidates(
-        engine_name, USER_ID, limit=50, exclude_mem_ids=[10001]
-    )
-    result_ids = {r["id"] for r in results}
-    assert 10001 not in result_ids, f"{engine_name} did not respect exclude_meme_ids"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("engine_name", ALL_TESTABLE_ENGINES)
-async def test_respects_limit(base_data, engine_name):
-    results = await retriever.get_candidates(engine_name, USER_ID, limit=1)
-    assert len(results) <= 1, f"{engine_name} returned more than limit"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("engine_name", ALL_TESTABLE_ENGINES)
-async def test_returns_required_fields(base_data, engine_name):
-    results = await retriever.get_candidates(engine_name, USER_ID, limit=50)
-    if len(results) == 0:
-        pytest.skip(f"{engine_name} returned no results")
-    required = {
-        "id",
-        "type",
-        "telegram_file_id",
-        "recommended_by",
-        "nlikes",
-        "meme_source_id",
-    }
-    for r in results:
-        missing = required - set(r.keys())
-        assert not missing, f"{engine_name} missing fields: {missing}"
 
 
 # --- Individual engine tests ---
