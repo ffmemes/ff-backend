@@ -4,6 +4,37 @@ What we saw, what we decided, how we will know it worked. Newest first.
 A/B tests live in [`experiments/`](../../experiments/README.md); this file is for
 product changes shipped without a split. Add the result under the entry on its check date.
 
+## 2026-12-30: the word "мемы" in the bot name
+
+**Trigger.** Fewer people find the bot by themselves: 239 a month without a link in the first half of 2025, 82 a month in September to December 2026. The Russian name was "Фаст Фуд Мемес", without the plain word "мемы".
+
+**Decided** (Dan approved the texts). Set through `setMyName`, no code involved.
+
+| Telegram language | Before | Now |
+|---|---|---|
+| `ru` | Фаст Фуд Мемес | Фаст Фуд Мемес / Мемы |
+| `uk` | Fast Food Memes (default) | Фаст Фуд Мемес / Меми |
+| all others | Fast Food Memes | no change |
+
+No Uzbek name, although `uz` is the third largest group of new people: we have no Uzbek memes, and only 20 of 78 new people in 120 days rated any meme.
+
+**What we do not know.** Telegram documents the username as used in search and says nothing about the name. So this is a cheap try, not a fix with a known cause. Do not change the name often: one developer [reports](https://qna.habr.com/q/1304778) a wait of 35,118 seconds after setting it for many languages.
+
+**Check on 2027-01-27**
+
+New people without a link (`user_tg.deep_link` empty), by Telegram language, in 28 days:
+
+| 28 days ending | `ru` | `en` (name unchanged) |
+|---|---|---|
+| 2026-10-07 | 25 | 25 |
+| 2026-11-04 | 24 | 29 |
+| 2026-12-01 | 12 | 28 |
+| 2026-12-29 | 26 | 16 |
+
+- `ru` at 40 or more while `en` stays under 35: the name helped, keep it.
+- `ru` at 30 to 39: unclear, look again after 28 more days. New Year holidays can move both groups.
+- `ru` under 30: no visible effect. Leave the name and stop working on it.
+
 ## 2026-12-29: no more dead ends, exact copies are merged, bad memes go off by hand
 
 **Trigger.** Dan asked whether the December changes helped, what loses new people, and to act on what moderators report in their chat.
@@ -30,6 +61,8 @@ product changes shipped without a split. Add the result under the entry on its c
 | Moderator complaints about copies | about 5 (10 in 60 days) | under 2 |
 
 Undo the merge if more than 1 in 20 merged pairs turn out to be different pictures.
+
+**Note, 2026-12-30.** The old copies are merged: about 2,630, more than the 1,916 above because 11,188 pictures got their hash only on 2026-12-29. No live exact copy is left. Events of the copies are on the kept memes and the originals in `user_meme_reaction_merged`.
 
 ## 2026-12-28: the channel digest is sent only when something is broken
 
