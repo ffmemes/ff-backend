@@ -85,17 +85,17 @@ layers = [
 [[tool.strict.owners]]
 what = "meme.status"
 module = "src/storage/meme_status.py"
-pattern = '^update_meme(_by_upload_id)?\(.*\bstatus=|^(update\(meme\)|meme\.update\(\)).*\.values\(.*\bstatus=|\bUPDATE meme (m )?SET status\b'
+pattern = '^update_meme(_by_upload_id)?\(.*\bstatus\W?[=:]|^((sa\.)?update\(meme\)|meme\.update\(\)).*\.values\(.*\bstatus\W?[=:]|^((sa\.)?insert\(meme\)|meme\.insert\(\)).*\bset_=.*\bstatus\W?[=:]|(?i:\bupdate (public\.)?meme( as)?( \w+)? set ((?! where | from ).)*\bstatus = )'
 
 [[tool.strict.owners]]
 what = "meme_source.status"
 module = "src/storage/moderation.py"
-pattern = '^update_meme_source\(.*\bstatus=|^(update\(meme_source\)|meme_source\.update\(\)).*\.values\(.*\bstatus=|\bUPDATE meme_source (ms )?SET status\b'
+pattern = '^update_meme_source\(.*\bstatus\W?[=:]|^((sa\.)?update\(meme_source\)|meme_source\.update\(\)).*\.values\(.*\bstatus\W?[=:]|^((sa\.)?insert\(meme_source\)|meme_source\.insert\(\)).*\bset_=.*\bstatus\W?[=:]|(?i:\bupdate (public\.)?meme_source( as)?( \w+)? set ((?! where | from ).)*\bstatus = )'
 
 [[tool.strict.owners]]
 what = "treasury_trx"
 module = "src/tgbot/handlers/treasury/service.py"
-pattern = '^(insert\(treasury_trx\)|treasury_trx\.insert\()|\bINSERT INTO treasury_trx\b'
+pattern = '^((sa\.)?insert\(treasury_trx\)|treasury_trx\.insert\()|(?i:\binsert into (public\.)?treasury_trx\b)'
 
 [[tool.strict.owners]]
 what = "the Redis meme queue"

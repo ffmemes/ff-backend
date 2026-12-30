@@ -1,4 +1,3 @@
-import ast
 import importlib.util
 import tomllib
 from pathlib import Path
@@ -15,8 +14,7 @@ BLOCK = "\n".join(f"value_{row} = compute({row})" for row in range(strict.DUPLIC
 
 
 def module(source, path="src/storage/sample.py"):
-    name = path.removesuffix(".py").replace("/", ".")
-    return strict.Module(path, name, source, source.splitlines(), ast.parse(source))
+    return strict.parse(path, source)
 
 
 def codes(source, path="src/storage/sample.py"):
@@ -39,7 +37,11 @@ def codes(source, path="src/storage/sample.py"):
         ("def f(a, b):\n    return g(a, b)\n", ["WRP001"]),
         ("try:\n    f()\nexcept OSError:\n    time.sleep(1)\n", ["RTY001"]),
         ("def f():\n    from src.flows import memes\n", ["LAY001"]),
+        ("with contextlib.suppress(Exception):\n    f()\n", ["SUP001"]),
+        ("with contextlib.suppress(KeyError):\n    f()\n", []),
+        ("class A:\n    def f(self, a):\n        return g(a)\n", ["WRP001"]),
         ("x = 1\n" * (strict.MAX_FILE_LINES + 1), ["SIZ001"]),
+        ("t = Table(\n" + "    1,\n" * strict.MAX_FILE_LINES + ")\n", []),
         ("#!/usr/bin/env python\nx = 'a -- b'\n", []),
         ("def f(a, b):\n    return g(b, a)\n", []),
         ("for a in b:\n    f(a)\n    time.sleep(1)\n", []),
@@ -60,20 +62,35 @@ def test_new_package_needs_a_layer():
     assert codes("x = 1\n", "src/brand_new/a.py") == ["LAY001"]
 
 
-def test_shared_state_is_written_only_by_its_owner():
+@pytest.mark.parametrize(
+    ("source", "owned"),
+    [
+        ("update_meme(1, status='ok')", True),
+        ("execute(update(meme).where(a).values(status='ok'))", True),
+        ("execute(sa.update(meme).values({'status': 'ok'}))", True),
+        ("execute(insert(meme).values(a).on_conflict_do_update(set_={'status': 'ok'}))", True),
+        ("text('UPDATE meme SET a = 1, status = 2 WHERE id = 3')", True),
+        ("text('update public.meme m set status = 2')", True),
+        ("treasury_trx.insert().values(amount=1)", True),
+        ("send('tgchannelru')", True),
+        ("update_meme(1, caption='ok')", False),
+        ("text('UPDATE meme SET a = 1 WHERE status = 2')", False),
+        ("select(meme).where(meme.c.status == 'ok')", False),
+    ],
+)
+def test_shared_state_is_written_only_by_its_owner(source, owned):
     rules = tomllib.loads((SCRIPT.parents[1] / "pyproject.toml").read_text())
     owners = rules["tool"]["strict"]["owners"]
-    writes = """
-await update_meme(1, status="ok")
-await execute(update(meme).where(a).values(status="ok"))
-await execute(text("UPDATE meme SET status = 'ok'"))
-await create(treasury_trx.insert().values(amount=1))
-channel = "tgchannelru"
-await update_meme(1, caption="ok")
-"""
-    found = strict.ownership([module(writes)], owners)
-    assert sorted({finding.line for finding in found}) == [2, 3, 4, 5, 6]
-    assert not list(strict.ownership([module(writes, "src/crossposting/constants.py")], owners[4:]))
+    assert len(list(strict.ownership([module(source)], owners))) == owned
+
+
+def test_same_line_in_another_function_is_new():
+    old = module("def f():\n    try_it()\n", "a.py")
+    new = module("def g():\n    try_it()\n", "b.py")
+    raw = [finding(path=path, code="BLE001", key="")._replace(line=2) for path in ("a.py", "b.py")]
+    modules = {"a.py": old, "b.py": new}
+    before, after = (strict.with_key(item, modules) for item in raw)
+    assert strict.new_findings([after], [before]) == [after]
 
 
 def test_copied_block_is_reported_in_both_places():

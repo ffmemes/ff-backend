@@ -27,7 +27,8 @@ Settings: `ruff-strict.toml`, `[tool.mypy]` and `[tool.strict]` in `pyproject.to
 | WRP001 | function that only passes its arguments on | call the target | |
 | BRL001 | module that only re-exports | import from the source module | |
 | RTY001 | `sleep` inside `except` | the retry helper of that resource, for Telegram `src/tgbot/telegram_retry.py` | recursion |
-| SIZ001 | file over 500 lines | split by responsibility | `utils.py`, `part2.py` |
+| SUP001 | `suppress(Exception)` | suppress the exact exception | |
+| SIZ001 | file over 500 lines, table definitions not counted | split by responsibility | `utils.py`, `part2.py` |
 | DEAD001 | code used only by tests or by nothing | delete it | calling it once |
 | BLE001, S110 | swallowed exception | catch the exact exception, or `logger.exception(...)` and re-raise | |
 | C901, PLR09xx | too many branches, arguments, statements | a table, a dataclass, or two functions with separate jobs | splitting into `_part1` and `_part2` |

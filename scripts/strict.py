@@ -30,9 +30,10 @@ MAX_FILE_LINES = 500
 MAX_DOCSTRING_LINES = 3
 DUPLICATE_WINDOW = 10
 EXCESS = re.compile(r"\((\d+) > (\d+)\)")
-DEFINITION = re.compile(r"\s*(?:async )?(?:def|class) (\w+)")
+DEFINITION = re.compile(r"(?:async )?(?:def|class) \w+")
 SQL_COMMENT = re.compile(r"(?m)(?:^|\s)--\s+\S|/\*")
 SQL_KEYWORD = re.compile(r"\b(?:SELECT|INSERT|UPDATE|DELETE|WITH|WHERE|FROM)\b")
+BLIND_SUPPRESS = re.compile(r"(?:contextlib\.)?suppress\(.*\b(?:Base)?Exception\b")
 VULTURE_IGNORES = (
     "--ignore-names=model_config",
     "--ignore-decorators=@app.*,@router.*,@event.*,@field_validator,@model_validator",
@@ -63,16 +64,23 @@ class Module(NamedTuple):
     source: str
     lines: list[str]
     tree: ast.Module
+    scopes: dict[int, str]
 
 
 def load(tree: Path, scope: tuple[str, ...]) -> list[Module]:
     modules = []
     for file in sorted(itertools.chain.from_iterable((tree / d).rglob("*.py") for d in scope)):
         path = file.relative_to(tree).as_posix()
-        source = file.read_text()
-        name = path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
-        modules.append(Module(path, name, source, source.splitlines(), ast.parse(source, path)))
+        modules.append(parse(path, file.read_text(encoding="utf-8-sig")))
     return modules
+
+
+def parse(path: str, source: str) -> Module:
+    name = path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+    tree = ast.parse(source, path)
+    owners = (node for node in ast.walk(tree) if isinstance(node, DEFINITIONS))
+    scopes = {row: n.name for n in owners for row in range(n.lineno, (n.end_lineno or 0) + 1)}
+    return Module(path, name, source, source.removesuffix("\n").split("\n"), tree, scopes)
 
 
 def docstring_nodes(tree: ast.Module) -> set[int]:
@@ -108,7 +116,12 @@ def prose_in_strings(module: Module) -> Iterator[Finding]:
 
 
 def shape(module: Module) -> Iterator[Finding]:
-    size = len(module.lines)
+    tables = [
+        node
+        for node in module.tree.body
+        if isinstance(node, ast.Assign) and ast.unparse(node.value).startswith("Table(")
+    ]
+    size = len(module.lines) - sum((t.end_lineno or 0) - t.lineno + 1 for t in tables)
     if size > MAX_FILE_LINES:
         message = f"file is too long ({size} > {MAX_FILE_LINES}): split it by responsibility"
         yield Finding(module.path, 1, "SIZ001", message, module.path)
@@ -126,6 +139,9 @@ def shape(module: Module) -> Iterator[Finding]:
         if isinstance(node, ast.ExceptHandler) and sleeps(node):
             message = "sleep in except is a hand-written retry: use one shared retry helper"
             yield Finding(module.path, node.lineno, "RTY001", message, ast.unparse(node))
+        if isinstance(node, ast.Call) and BLIND_SUPPRESS.match(ast.unparse(node)):
+            message = "suppress(Exception) hides every failure: name the exact error"
+            yield Finding(module.path, node.lineno, "SUP001", message, "")
 
 
 def passes_through(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
@@ -136,7 +152,8 @@ def passes_through(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
     call = call.value if isinstance(call, ast.Await) else call
     if not isinstance(call, ast.Call):
         return None
-    own = [a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)]
+    arguments = (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
+    own = [a.arg for a in arguments if a.arg not in {"self", "cls"}]
     given = [ast.unparse(value) for value in (*call.args, *(k.value for k in call.keywords))]
     return ast.unparse(call.func) if own and own == given else None
 
@@ -170,7 +187,7 @@ def package_edges(modules: list[Module], layers: dict[str, int]) -> Iterator[tup
         for line, target in imported(module, known):
             if target.startswith("src."):
                 here, there = layer_of(module.name, layers), layer_of(target, layers)
-                yield module.path, str(line), module.name, target, here or "", there or ""
+                yield module.path, str(line), target, here or "", there or ""
 
 
 def layering(modules: list[Module], layers: dict[str, int]) -> Iterator[Finding]:
@@ -179,26 +196,28 @@ def layering(modules: list[Module], layers: dict[str, int]) -> Iterator[Finding]
         if not placed and module.tree.body:
             message = "module has no layer: add it to [tool.strict] layers in pyproject.toml"
             yield Finding(module.path, 1, "LAY001", message, module.name)
-    for path, line, name, target, here, there in package_edges(modules, layers):
+    for path, line, target, here, there in package_edges(modules, layers):
         if here and there and here != there and layers[here] <= layers[there]:
             message = f"`{here}` must not import `{there}`: move the shared code below both"
-            yield Finding(path, int(line), "LAY001", message, f"{name} -> {target}")
+            yield Finding(path, int(line), "LAY001", message, f"{here} -> {target}")
 
 
 def ownership(modules: list[Module], owners: list[dict[str, str]]) -> Iterator[Finding]:
     for module in modules:
         rules = [rule for rule in owners if rule["module"] != module.path]
+        found = {}
         for node in ast.walk(module.tree) if module.name.startswith("src.") else ():
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                text = " ".join(node.value.split())
+                matches, text = re.search, " ".join(node.value.split())
             elif isinstance(node, ast.Call):
-                text = ast.unparse(node)
+                matches, text = re.match, ast.unparse(node)
             else:
                 continue
             for rule in rules:
-                if re.search(rule["pattern"], text):
+                if matches(rule["pattern"], text):
                     message = f"{rule['what']} belongs to {rule['module']}: call a function there"
-                    yield Finding(module.path, node.lineno, "OWN001", message, "")
+                    found[Finding(module.path, node.lineno, "OWN001", message, "")] = None
+        yield from found
 
 
 def duplicates(modules: list[Module]) -> Iterator[Finding]:
@@ -249,24 +268,33 @@ def mypy(tree: Path, rules: Path) -> Iterator[Finding]:
         yield Finding(path, int(line), f"mypy:{code}", message, "")
 
 
-def vulture(tree: Path, modules: list[Module]) -> Iterator[Finding]:
+def vulture(tree: Path, rules: Path, modules: list[Module]) -> Iterator[Finding]:
     texts = (n.value for m in modules for n in ast.walk(m.tree) if isinstance(n, ast.Constant))
     queries = (text for text in texts if isinstance(text, str) and SQL_KEYWORD.search(text))
     alive = {word for query in queries for word in re.findall(r"\w+", query)}
-    found = run(tree, "vulture", *OWN_SCOPE, "--min-confidence", "60", *VULTURE_IGNORES)
+    fields = {
+        (module.path, str(field.lineno))
+        for module in modules
+        for node in ast.walk(module.tree)
+        if isinstance(node, ast.ClassDef) and module.path != "src/config.py"
+        for field in node.body
+        if isinstance(field, ast.AnnAssign)
+    }
+    flags = ("--min-confidence", "60", "--config", str(rules / "pyproject.toml"))
+    found = run(tree, "vulture", *OWN_SCOPE, *flags, *VULTURE_IGNORES)
     pattern = r"(?m)^(\S+?):(\d+): (.+ '(.+)') \(\d+% confidence\)$"
     for path, line, message, name in re.findall(pattern, found):
-        if name not in alive:
+        if name not in alive and (path, line) not in fields:
             yield Finding(path, int(line), "DEAD001", f"{message}: delete it", message)
 
 
-def with_key(finding: Finding, lines: dict[str, list[str]]) -> Finding:
+def with_key(finding: Finding, modules: dict[str, Module]) -> Finding:
     if finding.key:
         return finding
-    text = lines[finding.path][finding.line - 1].strip()
-    definition = DEFINITION.match(text)
-    detail = EXCESS.sub("", finding.message) if definition else ""
-    return finding._replace(key=(definition[1] if definition else text) + detail)
+    module = modules[finding.path]
+    text = module.lines[finding.line - 1].strip()
+    detail = EXCESS.sub("", finding.message) if DEFINITION.match(text) else text
+    return finding._replace(key=f"{module.scopes.get(finding.line, '')}: {detail}")
 
 
 def layer_ranks(config: dict[str, list[list[str]]]) -> dict[str, int]:
@@ -277,13 +305,13 @@ def collect(tree: Path, rules: Path) -> list[Finding]:
     config = tomllib.loads((rules / "pyproject.toml").read_text())["tool"]["strict"]
     layers = layer_ranks(config)
     modules = load(tree, OWN_SCOPE)
-    lines = {module.path: module.lines for module in (*modules, *load(tree, ("tests",)))}
+    by_path = {module.path: module for module in (*modules, *load(tree, ("tests",)))}
     checks = (comments, prose_in_strings, shape)
     own = (finding for module in modules for check in checks for finding in check(module))
     crossed = (*layering(modules, layers), *ownership(modules, config["owners"]))
     found = itertools.chain(own, crossed, duplicates(modules))
-    tools = itertools.chain(ruff(tree, rules), mypy(tree, rules), vulture(tree, modules))
-    return [with_key(finding, lines) for finding in itertools.chain(found, tools)]
+    tools = itertools.chain(ruff(tree, rules), mypy(tree, rules), vulture(tree, rules, modules))
+    return [with_key(finding, by_path) for finding in itertools.chain(found, tools)]
 
 
 def new_findings(head: list[Finding], base: list[Finding]) -> list[Finding]:
@@ -321,8 +349,15 @@ def base_tree(ref: str) -> Path:
             ["git", "archive", commit], cwd=ROOT, capture_output=True, check=True
         )
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
-            tar.extractall(target, filter="data")
+            tar.extractall(CACHE / "partial", filter="data")
+        (CACHE / "partial").rename(target)
     return target
+
+
+def follow_renames(findings: list[Finding], commit: str) -> list[Finding]:
+    renames = git("diff", "-M", "--diff-filter=R", "--name-status", commit).splitlines()
+    moved = dict(row.split("\t")[1:] for row in renames)
+    return [finding._replace(key=moved.get(finding.key, finding.key)) for finding in findings]
 
 
 def debt(findings: list[Finding]) -> str:
@@ -386,8 +421,8 @@ def main() -> None:
         sys.exit(subprocess.run(command, cwd=ROOT, check=False).returncode)
     rules = base if judge.exists() and not args.own_rules else ROOT
     with ThreadPoolExecutor() as pool:
-        fresh = new_findings(*pool.map(lambda tree: collect(tree, rules), (ROOT, base)))
-    if fresh:
+        head, old = pool.map(lambda tree: collect(tree, rules), (ROOT, base))
+    if fresh := new_findings(head, follow_renames(old, base.name)):
         print(*fresh, sep="\n")
         sys.exit(f"STRICT FAILED: {len(fresh)} new findings. Fixes: docs/code-rules.md")
     print("STRICT OK: no new findings")

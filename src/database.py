@@ -9,19 +9,17 @@ from sqlalchemy import (
     CursorResult,
     Date,
     DateTime,
+    Executable,
     Float,
     ForeignKey,
     Identity,
     Index,
-    Insert,
     Integer,
     MetaData,
-    Select,
     SmallInteger,
     String,
     Table,
     UniqueConstraint,
-    Update,
     event,
     func,
     text,
@@ -843,7 +841,7 @@ _TRANSIENT_MAX_RETRIES = 3
 
 
 async def fetch_one(
-    select_query: Select | Insert | Update,
+    select_query: Executable,
     params: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     for attempt in range(_TRANSIENT_MAX_RETRIES + 1):
@@ -861,7 +859,7 @@ async def fetch_one(
 
 
 async def fetch_all(
-    select_query: Select | Insert | Update,
+    select_query: Executable,
     params: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     for attempt in range(_TRANSIENT_MAX_RETRIES + 1):
@@ -878,7 +876,7 @@ async def fetch_all(
 
 
 async def execute(
-    select_query: Insert | Update,
+    select_query: Executable,
     params: dict[str, Any] | None = None,
 ) -> CursorResult:
     """Execute a write statement, retrying on stale connections and deadlocks.
