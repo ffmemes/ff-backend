@@ -16,7 +16,7 @@ product changes shipped without a split. Add the result under the entry on its c
 **Decided**
 
 1. `goat` uses the same filter as every other engine: no meme that was ever sent to this person. The query also got faster (20 to 70 ms on eight active users). Every engine now has a test with a meme sent 400 days ago.
-2. If the last batch is older than 30 minutes, the pause that splits sessions, the queue is replaced by a new batch. The first meme after a pause still comes from the old queue, so nobody waits; the new batch is picked while the person looks at it. If nothing new is found, the old queue stays.
+2. If the last batch is older than 30 minutes, the pause that splits sessions, the queue is replaced by a new batch. The first meme after a pause still comes from the old queue, so nobody waits; the new batch is picked while the person looks at it. If nothing new is found, the old queue stays. Memes a moderator asked for with `/show` stay too.
 
 **The price.** `goat` can take up to 7 to 10% of the feed of active users instead of 0.3%, so the readouts of 2027-01-05 and 2027-01-06 below should use data up to 2026-12-30.
 

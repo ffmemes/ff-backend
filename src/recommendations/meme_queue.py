@@ -293,7 +293,9 @@ async def generate_recommendations(
 
     queue_key = redis.get_meme_queue_key(user_id)
 
-    memes_in_queue = [] if replace_queue else await redis.get_all_memes_in_queue_by_key(queue_key)
+    memes_in_queue = await redis.get_all_memes_in_queue_by_key(queue_key)
+    if replace_queue:  # keep the memes a moderator asked for with /show
+        memes_in_queue = [m for m in memes_in_queue if m.get("recommended_by") == "uploaded_meme"]
     meme_ids_in_queue = [meme["id"] for meme in memes_in_queue]
 
     if retriever is None:
@@ -338,7 +340,10 @@ async def generate_recommendations(
 
     try:
         if len(candidates) > 0:
-            await redis.add_memes_to_queue_by_key(queue_key, candidates, replace=replace_queue)
+            kept = memes_in_queue if replace_queue else []
+            await redis.add_memes_to_queue_by_key(
+                queue_key, kept + candidates, replace=replace_queue
+            )
             result.diagnostics.enqueued_count = len(candidates)
             await log_recommendation_batch(
                 user_id,
