@@ -33,6 +33,38 @@ COLD_START_EXPLORE_RECOMMENDED_BY = "cold_start_explore"
 COLD_START_ADAPT_RECOMMENDED_BY = "cold_start_adapt"
 COLD_START_EXPLORE_GUARDED_RECOMMENDED_BY = "cold_start_explore_guarded"
 COLD_START_ADAPT_GUARDED_RECOMMENDED_BY = "cold_start_adapt_guarded"
+COLD_START_RECOMMENDED_BY = frozenset(
+    {
+        COLD_START_EXPLORE_RECOMMENDED_BY,
+        COLD_START_ADAPT_RECOMMENDED_BY,
+        COLD_START_EXPLORE_GUARDED_RECOMMENDED_BY,
+        COLD_START_ADAPT_GUARDED_RECOMMENDED_BY,
+    }
+)
+
+# A moderator skip means "don't spend another moderator on this meme": the pool
+# holds unseen memes and memes with at least as many likes as dislikes, until
+# they have enough reactions for the regular engines.
+LOW_SENT_POOL_MAX_REACTIONS = 10
+# One channel can post dozens of new memes at once and fill the whole pool. A batch of 15
+# has room for 4 memes of one source with SOURCE_GAP others between them.
+LOW_SENT_MAX_PER_SOURCE = 4
+LOW_SENT_POOL_STATS_SQL = f"""
+            COALESCE(MS.nlikes, 0) + COALESCE(MS.ndislikes, 0) < {LOW_SENT_POOL_MAX_REACTIONS}
+            AND COALESCE(MS.nlikes, 0) >= COALESCE(MS.ndislikes, 0)
+"""
+# meme_stats lags by up to ~15 min, so recent pool votes are read live. A meme
+# that was just sent and is still waiting for its vote also sits out.
+LOW_SENT_POOL_LIVE_VOTES_HOURS = 2
+LOW_SENT_LIVE_REJECTED_SQL = f"""
+            SELECT meme_id
+            FROM user_meme_reaction
+            WHERE recommended_by = 'low_sent_pool'
+                AND sent_at > NOW() - INTERVAL '{LOW_SENT_POOL_LIVE_VOTES_HOURS} hours'
+            GROUP BY meme_id
+            HAVING COUNT(*) FILTER (WHERE reaction_id IS DISTINCT FROM 1)
+                > COUNT(*) FILTER (WHERE reaction_id = 1)
+"""
 
 TEXT_LIGHT_OCR_FILTER_SQL = "AND MS.ocr_words <= :text_light_max_ocr_words"
 SOURCE_JOIN_SQL = "INNER JOIN meme_source S ON S.id = MS.meme_source_id"
@@ -488,8 +520,90 @@ async def cold_start_adapt(
     )
 
 
+async def low_sent_pool(
+    user_id: int,
+    limit: int = 10,
+    exclude_meme_ids: list[int] = [],
+):
+    """New memes that need votes, for moderators only."""
+    reactions = "(COALESCE(MS.nlikes, 0) + COALESCE(MS.ndislikes, 0))"
+    least_seen_first = f"{reactions}, COALESCE(MS.nmemes_sent, 0), M.id"
+    query = f"""
+        WITH live_rejected AS MATERIALIZED (
+            {LOW_SENT_LIVE_REJECTED_SQL}
+        )
+        SELECT id, type, telegram_file_id, caption, meme_source_id, recommended_by, nlikes
+        FROM (
+        SELECT
+            M.id,
+            M.type,
+            M.telegram_file_id,
+            M.caption,
+            M.meme_source_id,
+            'low_sent_pool' AS recommended_by,
+            COALESCE(MS.nlikes, 0) AS nlikes,
+            ROW_NUMBER() OVER (ORDER BY {least_seen_first}) AS pool_rank,
+            ROW_NUMBER() OVER (
+                PARTITION BY M.meme_source_id ORDER BY {least_seen_first}
+            ) AS source_rank
+        FROM meme M
+        LEFT JOIN meme_stats MS
+            ON MS.meme_id = M.id
+        LEFT JOIN user_meme_reaction R
+            ON R.user_id = :user_id
+            AND R.meme_id = M.id
+        INNER JOIN user_language UL
+            ON UL.user_id = :user_id
+            AND UL.language_code = M.language_code
+        WHERE 1=1
+            AND M.status = 'ok'
+            AND R.meme_id IS NULL
+            AND {LOW_SENT_POOL_STATS_SQL}
+            AND NOT EXISTS (SELECT 1 FROM live_rejected LR WHERE LR.meme_id = M.id)
+            {exclude_meme_ids_sql_filter(exclude_meme_ids)}
+        ) pool
+        WHERE source_rank <= {LOW_SENT_MAX_PER_SOURCE}
+        ORDER BY pool_rank
+        LIMIT :limit
+    """
+    return await fetch_all(text(query), _build_params(user_id, limit, exclude_meme_ids))
+
+
+async def last_resort(
+    user_id: int,
+    limit: int = 10,
+    exclude_meme_ids: list[int] = [],
+):
+    """Newest unseen memes, when a moderator has nothing else left."""
+    query = f"""
+        SELECT
+            M.id,
+            M.type,
+            M.telegram_file_id,
+            M.caption,
+            M.meme_source_id,
+            'last_resort' AS recommended_by,
+            COALESCE(MS.nlikes, 0) AS nlikes
+        FROM meme M
+        LEFT JOIN meme_stats MS
+            ON MS.meme_id = M.id
+        LEFT JOIN user_meme_reaction R
+            ON R.user_id = :user_id
+            AND R.meme_id = M.id
+        INNER JOIN user_language UL
+            ON UL.user_id = :user_id
+            AND UL.language_code = M.language_code
+        WHERE M.status = 'ok'
+            AND R.meme_id IS NULL
+            {exclude_meme_ids_sql_filter(exclude_meme_ids)}
+        ORDER BY M.id DESC
+        LIMIT :limit
+    """
+    return await fetch_all(text(query), _build_params(user_id, limit, exclude_meme_ids))
+
+
 class CandidatesRetriever:
-    """CandidatesRetriever class is used for unit testing"""
+    """The feed's one seam: SQL engines in production, prepared memes in tests."""
 
     engine_map = {
         "best_uploaded_memes": best_uploaded_memes,
@@ -501,6 +615,8 @@ class CandidatesRetriever:
         "es_ranked": get_es_ranked,
         "cold_start_explore": cold_start_explore,
         "cold_start_adapt": cold_start_adapt,
+        "low_sent_pool": low_sent_pool,
+        "last_resort": last_resort,
     }
 
     async def get_candidates(

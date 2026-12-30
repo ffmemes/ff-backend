@@ -6,6 +6,7 @@ from src.feed_turn.planner import (
     COLD_START_3,
     GROWING,
     MATURE,
+    is_cold_start,
     low_sent_quota,
     plan_candidate_selection,
     plan_candidate_selection_for_user,
@@ -94,65 +95,24 @@ def test_mature_blend_plan():
 
 
 @pytest.mark.parametrize(
-    ("nmemes_sent", "stage"),
+    ("nmemes_sent", "nsessions", "account_too_old", "stage"),
     [
-        (5, COLD_START_1),
-        (8, COLD_START_2),
-        (20, COLD_START_3),
+        (8, 0, False, COLD_START_2),
+        (8, 1, False, COLD_START_2),
+        (29, 1, False, COLD_START_3),
+        (30, 1, False, GROWING),
+        (8, 2, False, GROWING),  # came back after a pause
+        (8, 1, True, GROWING),  # old account
+        (100, 2, False, MATURE),
     ],
 )
-def test_plan_for_user_gate_disabled_keeps_low_sent_users_in_cold_start(nmemes_sent, stage):
-    plan = plan_candidate_selection_for_user(
-        nmemes_sent=nmemes_sent,
-        nsessions=5,
-        cold_start_nsessions_gate_enabled=False,
-        limit=10,
-    )
+def test_cold_start_is_only_for_people_new_to_the_bot(
+    nmemes_sent, nsessions, account_too_old, stage
+):
+    plan = plan_candidate_selection_for_user(nmemes_sent, nsessions, account_too_old)
 
     assert plan.maturity_stage == stage
-
-
-@pytest.mark.parametrize("nsessions", [0, 1])
-def test_plan_for_user_gate_enabled_keeps_first_session_low_sent_users_in_cold_start(
-    nsessions,
-):
-    plan = plan_candidate_selection_for_user(
-        nmemes_sent=8,
-        nsessions=nsessions,
-        cold_start_account_too_old=False,
-        cold_start_nsessions_gate_enabled=True,
-        limit=10,
-    )
-
-    assert plan.maturity_stage == COLD_START_2
-    assert plan.primary_engine == "cold_start_adapt"
-
-
-def test_plan_for_user_gate_enabled_routes_returning_low_sent_users_to_growing_plan():
-    plan = plan_candidate_selection_for_user(
-        nmemes_sent=8,
-        nsessions=2,
-        cold_start_nsessions_gate_enabled=True,
-        limit=10,
-    )
-
-    assert plan.maturity_stage == GROWING
-    assert "cold_start_adapt" not in plan.blend_weights
-    assert plan.fallback_engines == ()
-
-
-def test_plan_for_user_gate_enabled_routes_old_low_sent_users_to_growing_plan():
-    plan = plan_candidate_selection_for_user(
-        nmemes_sent=8,
-        nsessions=1,
-        cold_start_account_too_old=True,
-        cold_start_nsessions_gate_enabled=True,
-        limit=10,
-    )
-
-    assert plan.maturity_stage == GROWING
-    assert "cold_start_adapt" not in plan.blend_weights
-    assert plan.fallback_engines == ()
+    assert is_cold_start(nmemes_sent, nsessions, account_too_old) is stage.startswith("cold_start")
 
 
 @pytest.mark.parametrize(
@@ -171,10 +131,3 @@ def test_low_sent_quota_for_moderators_and_admins(limit, user_type, quota):
 @pytest.mark.parametrize("user_type", ["user", "active_user", "blocked_bot", "unknown", None])
 def test_low_sent_quota_for_regular_or_unknown_user_types(user_type):
     assert low_sent_quota(15, user_type) == 0
-
-
-def test_low_sent_quota_accepts_enum_like_values_without_importing_tgbot():
-    class UserTypeLike:
-        value = "moderator"
-
-    assert low_sent_quota(4, UserTypeLike()) == 3

@@ -2,7 +2,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from tests.factories import (
     cleanup_test_data,
@@ -15,8 +14,8 @@ from tests.factories import (
 )
 
 from src.database import engine
+from src.recommendations.candidates import low_sent_pool
 from src.recommendations.meme_queue import _queued_meme_is_sendable
-from src.recommendations.pipeline import _low_sent_query
 
 LOW_SENT_USER_ID = 10020
 LOW_SENT_SOURCE_ID = 10020
@@ -53,8 +52,7 @@ async def _create_low_sent_meme(
 
 async def _pool_ids(conn: AsyncConnection) -> list[int]:
     await conn.commit()
-    rows = await conn.execute(text(_low_sent_query([])), {"user_id": LOW_SENT_USER_ID, "limit": 10})
-    return [row.id for row in rows]
+    return [row["id"] for row in await low_sent_pool(LOW_SENT_USER_ID)]
 
 
 @pytest.mark.asyncio

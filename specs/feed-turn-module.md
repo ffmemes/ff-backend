@@ -1,6 +1,6 @@
 # Feed Turn Module Refactor Brief
 
-Status: research / implementation handoff.
+Status: superseded 2026-12-30. The planner and batch selection are done (`src/recommendations/pipeline.py`) without the ports, adapters and flag below: each would have had one implementation. The invariants still hold.
 Goal: make the reaction -> next meme path easier to change, test, and measure without changing product behavior.
 
 ## Why This Matters

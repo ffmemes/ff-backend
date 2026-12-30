@@ -14,9 +14,9 @@ User reacts -> handle_reaction() -> update_user_meme_reaction()
 ```
 
 Key files:
-- [`src/recommendations/candidates.py`](../src/recommendations/candidates.py) — SQL engines + CandidatesRetriever
+- [`src/recommendations/candidates.py`](../src/recommendations/candidates.py) — every SQL query that picks memes, registered in `CandidatesRetriever.engine_map`
 - [`src/recommendations/blender.py`](../src/recommendations/blender.py) — weighted random sampling
-- [`src/recommendations/pipeline.py`](../src/recommendations/pipeline.py) — batch selection pipeline + diagnostics
+- [`src/recommendations/pipeline.py`](../src/recommendations/pipeline.py) — `build_batch(request, retriever)`: the next memes for one user
 - [`src/recommendations/meme_queue.py`](../src/recommendations/meme_queue.py) — Redis queue adapter and refill lock
 - [`src/recommendations/service.py`](../src/recommendations/service.py) — reaction persistence, reaction_exists check
 
@@ -33,8 +33,12 @@ Key files:
 | `es_ranked` | Ranked by engagement_score (time-weighted, accounts for skips). See `experiment-2026-03-16-es-ranked` (archived) |
 | `cold_start_explore` | Broad exploration for new users (<30 memes) |
 | `cold_start_adapt` | Adapts to early reactions. See `experiment-2026-03-20-adaptive-cold-start` (archived) |
+| `low_sent_pool` | Moderators only: new memes that need votes |
+| `last_resort` | Moderators only: newest unseen memes when nothing else is left |
 
 Removed engines: `fast_dopamine`, `classic`, `multiply_all_scores`, `selected_sources_240513`, `less_seen_meme_and_source`, `low_sent_pool` (for non-moderators). See `experiment-2026-03-14` (archived).
+
+To add an engine: write the query in `candidates.py`, add it to `engine_map` and give it a weight in `src/feed_turn/planner.py`. An engine must leave out memes the user has seen and `exclude_meme_ids`, and return `meme_source_id`; use `_unseen_memes_query()`, it does both. `CandidatesRetriever` is the only part of the pipeline that tests replace.
 
 ## User Maturity Stages
 
@@ -57,11 +61,9 @@ A source comes back only after `SOURCE_GAP = 3` memes from other sources. `space
 
 `recommendation_batch` has one row per refill or retention push: `stage` (maturity stage, `low_sent`, or `push_15m` / `push_24h` / `push_48h`), `queue_len` before the refill, and `items` = `[[meme_id, engine, nlikes], ...]` in queue order. Join to `user_meme_reaction` on user and meme: a missing row there means the meme was queued and never sent. Weekly pushes are in `push_content_opportunity`. A failed write is logged and never blocks the feed.
 
-## Diagnostics Refactor
+## Diagnostics
 
-`RecommendationBatchDiagnostics` is the measurement seam for recommendation generation. Every batch emits compact diagnostics through structured logs and Sentry spans. Successful batches may include sampled full diagnostics; failures and engine errors always include full diagnostics for debugging.
-
-Realtime performance data is not stored in Postgres. Queue payloads stay backwards-compatible, with diagnostics carried out-of-band from Redis queue entries. A future Grafana/Prometheus adapter can attach at the diagnostics seam without changing recommendation behavior.
+Every batch writes one structured log line, `recommendation batch diagnostics`: stage, batch and queue size, duration, failed and empty engines, fallback used. It is a warning when the batch or an engine failed.
 
 ## Known Bugs
 

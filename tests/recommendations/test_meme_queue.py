@@ -6,7 +6,6 @@ import pytest
 from src.feed_turn.planner import MATURE_BLEND_WEIGHTS
 from src.recommendations.candidates import CandidatesRetriever
 from src.recommendations.meme_queue import (
-    _cold_start_allowed_by_realtime_state,
     check_queue,
     generate_recommendations,
     get_next_meme_for_user,
@@ -53,47 +52,6 @@ def mock_redis():
 
 
 # ── Cold start Phase 1 (nmemes_sent < 6): cold_start_explore ──
-
-
-@pytest.mark.parametrize(
-    ("state", "allowed"),
-    [
-        (
-            {
-                "prior_sent_count": 26,
-                "nsessions_after_next_send": 1,
-                "cold_start_account_too_old": False,
-            },
-            True,
-        ),
-        (
-            {
-                "prior_sent_count": 26,
-                "nsessions_after_next_send": 2,
-                "cold_start_account_too_old": False,
-            },
-            False,
-        ),
-        (
-            {
-                "prior_sent_count": 30,
-                "nsessions_after_next_send": 1,
-                "cold_start_account_too_old": False,
-            },
-            False,
-        ),
-        (
-            {
-                "prior_sent_count": 8,
-                "nsessions_after_next_send": 1,
-                "cold_start_account_too_old": True,
-            },
-            False,
-        ),
-    ],
-)
-def test_cold_start_realtime_state_predicate(state, allowed):
-    assert _cold_start_allowed_by_realtime_state(state) is allowed
 
 
 @pytest.mark.asyncio
@@ -208,7 +166,6 @@ async def test_get_next_meme_for_user_discards_cold_start_payload_when_realtime_
         },
     ]
     ineligible_state = {
-        "account_age_days": 28,
         "cold_start_account_too_old": False,
         "prior_sent_count": 26,
         "nsessions_after_next_send": 2,
@@ -239,89 +196,6 @@ async def test_get_next_meme_for_user_discards_cold_start_payload_when_realtime_
     assert meme is not None
     assert meme.id == 102
     realtime_state.assert_awaited_once_with(TEST_USER_ID)
-
-
-@pytest.mark.asyncio
-async def test_get_next_meme_for_user_discards_guarded_payload_after_flag_rollback():
-    queued_payloads = [
-        {
-            "id": 101,
-            "type": "image",
-            "telegram_file_id": "guarded-cold-start-file-id",
-            "caption": None,
-            "recommended_by": "cold_start_explore_guarded",
-        },
-        {
-            "id": 102,
-            "type": "image",
-            "telegram_file_id": "control-file-id",
-            "caption": None,
-            "recommended_by": "lr_smoothed",
-        },
-    ]
-
-    async def pop_queue(_queue_key):
-        return queued_payloads.pop(0) if queued_payloads else None
-
-    with (
-        patch("src.recommendations.meme_queue.settings") as settings,
-        patch(
-            "src.recommendations.meme_queue.redis.pop_meme_from_queue_by_key",
-            new_callable=AsyncMock,
-            side_effect=pop_queue,
-        ),
-        patch(
-            "src.recommendations.meme_queue.fetch_one",
-            new_callable=AsyncMock,
-            return_value={"id": 102},
-        ) as fetch_one,
-        patch(
-            "src.recommendations.meme_queue._get_realtime_cold_start_routing_state",
-            new_callable=AsyncMock,
-        ) as realtime_state,
-    ):
-        settings.COLD_START_CANDIDATE_GUARDRAILS_ENABLED = False
-        meme = await get_next_meme_for_user(TEST_USER_ID)
-
-    assert meme is not None
-    assert meme.id == 102
-    fetch_one.assert_awaited_once()
-    realtime_state.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_cold_start_phase1_uses_explore():
-    """Phase 1 (<6 memes): uses cold_start_explore engine"""
-
-    async def cold_start_explore(self, user_id, limit=10, exclude_meme_ids=[], **kw):
-        return [{"id": 101}, {"id": 102}, {"id": 103}]
-
-    async def cold_start_adapt(self, user_id, limit=10, exclude_meme_ids=[], **kw):
-        return [{"id": 201}]
-
-    async def lr_smoothed(self, user_id, limit=10, exclude_meme_ids=[], **kw):
-        return [{"id": 301}]
-
-    async def best_uploaded(self, user_id, limit=10, exclude_meme_ids=[], **kw):
-        return [{"id": 401}]
-
-    class TestRetriever(CandidatesRetriever):
-        engine_map = {
-            "cold_start_explore": cold_start_explore,
-            "cold_start_adapt": cold_start_adapt,
-            "lr_smoothed": lr_smoothed,
-            "best_uploaded_memes": best_uploaded,
-        }
-
-    with patch("src.recommendations.meme_queue.settings") as settings:
-        settings.COLD_START_NSESSIONS_GATE_ENABLED = False
-        settings.COLD_START_CANDIDATE_GUARDRAILS_ENABLED = False
-        candidates = await generate_recommendations(
-            TEST_USER_ID, 10, nmemes_sent=3, retriever=TestRetriever()
-        )
-
-    assert len(candidates) == 3
-    assert candidates[0]["id"] == 101
 
 
 @pytest.mark.asyncio
@@ -378,37 +252,6 @@ async def test_cold_start_phase1_fallback_to_uploaded():
 
 
 # ── Cold start Phase 2 (6 <= nmemes_sent < 16): cold_start_adapt ──
-
-
-@pytest.mark.asyncio
-async def test_cold_start_phase2_uses_adapt():
-    """Phase 2 (6-15 memes): uses cold_start_adapt engine"""
-
-    async def cold_start_explore(self, user_id, limit=10, exclude_meme_ids=[], **kw):
-        return [{"id": 101}]
-
-    async def cold_start_adapt(self, user_id, limit=10, exclude_meme_ids=[], **kw):
-        return [{"id": 201}, {"id": 202}, {"id": 203}]
-
-    async def lr_smoothed(self, user_id, limit=10, exclude_meme_ids=[], **kw):
-        return [{"id": 301}]
-
-    async def best_uploaded(self, user_id, limit=10, exclude_meme_ids=[], **kw):
-        return [{"id": 401}]
-
-    class TestRetriever(CandidatesRetriever):
-        engine_map = {
-            "cold_start_explore": cold_start_explore,
-            "cold_start_adapt": cold_start_adapt,
-            "lr_smoothed": lr_smoothed,
-            "best_uploaded_memes": best_uploaded,
-        }
-
-    candidates = await generate_recommendations(
-        TEST_USER_ID, 10, nmemes_sent=8, retriever=TestRetriever()
-    )
-    assert len(candidates) == 3
-    assert candidates[0]["id"] == 201
 
 
 @pytest.mark.asyncio
@@ -555,7 +398,7 @@ async def test_generate_above_100():
         return blend(candidates_dict, weights_dict, fixed_pos, limit, random_seed)
 
     with (
-        patch("src.recommendations.meme_queue.blend", side_effect=capture_blend),
+        patch("src.recommendations.pipeline.blend", side_effect=capture_blend),
     ):
         candidates = await generate_recommendations(
             TEST_USER_ID, 10, 200, TestRetriever(), random_seed=102
@@ -569,6 +412,9 @@ async def test_generate_above_100():
 
 @pytest.mark.asyncio
 async def test_moderator_mature_uses_default_weights():
+    async def no_candidates(self, user_id, limit=10, exclude_meme_ids=[], **kw):
+        return []
+
     async def one_candidate(self, user_id, limit=10, exclude_meme_ids=[], **kw):
         return [{"id": 4, "recommended_by": "recently_liked"}]
 
@@ -580,6 +426,7 @@ async def test_moderator_mature_uses_default_weights():
             "recently_liked": one_candidate,
             "goat": one_candidate,
             "es_ranked": one_candidate,
+            "low_sent_pool": no_candidates,
         }
 
     captured_weights = None
@@ -595,12 +442,7 @@ async def test_moderator_mature_uses_default_weights():
             new_callable=AsyncMock,
             return_value={"nmemes_sent": 200, "type": "moderator"},
         ),
-        patch(
-            "src.recommendations.meme_queue.fetch_all",
-            new_callable=AsyncMock,
-            return_value=[],
-        ),
-        patch("src.recommendations.meme_queue.blend", side_effect=capture_blend),
+        patch("src.recommendations.pipeline.blend", side_effect=capture_blend),
     ):
         candidates = await generate_recommendations(
             TEST_USER_ID, 1, 200, TestRetriever(), random_seed=102
@@ -709,20 +551,6 @@ def _growing_retriever_class():
 
 
 @pytest.mark.asyncio
-async def test_gate_off_dormant_returner_still_uses_cold_start():
-    """Emergency override off: nsessions is ignored and cold_start routes by nmemes_sent."""
-    retriever = _growing_retriever_class()()
-    with (
-        _patch_user_info(nsessions=5, nmemes_sent=8),
-        patch("src.config.settings.COLD_START_NSESSIONS_GATE_ENABLED", False),
-    ):
-        candidates = await generate_recommendations(
-            TEST_USER_ID, 10, nmemes_sent=8, retriever=retriever
-        )
-    assert any(c["recommended_by"] == "cold_start_adapt" for c in candidates)
-
-
-@pytest.mark.asyncio
 async def test_gate_default_blocks_dormant_returner_from_cold_start():
     """Default config blocks nsessions>=2 low-sent users from cold_start engines."""
     retriever = _growing_retriever_class()()
@@ -744,7 +572,6 @@ async def test_gate_default_blocks_old_low_sent_user_from_cold_start():
     with _patch_user_info(
         nsessions=1,
         nmemes_sent=8,
-        account_age_days=30,
         cold_start_account_too_old=True,
     ):
         candidates = await generate_recommendations(
@@ -762,7 +589,6 @@ async def test_gate_default_blocks_realtime_second_session_even_when_cache_is_st
     """Realtime sent history catches dormant returners before user_info/user_stats catches up."""
     retriever = _growing_retriever_class()()
     stale_cached_state = {
-        "account_age_days": 28,
         "cold_start_account_too_old": False,
         "prior_sent_count": 26,
         "nsessions_after_next_send": 2,
@@ -793,7 +619,6 @@ async def test_gate_default_keeps_exact_30_day_low_sent_user_in_cold_start():
     with _patch_user_info(
         nsessions=1,
         nmemes_sent=8,
-        account_age_days=30,
         cold_start_account_too_old=False,
     ):
         candidates = await generate_recommendations(
@@ -807,10 +632,7 @@ async def test_gate_default_keeps_exact_30_day_low_sent_user_in_cold_start():
 async def test_gate_on_first_session_routes_to_cold_start_explore():
     """Gate on + nsessions<=1 + nmemes_sent<6 → cold_start_explore (Phase 1)."""
     retriever = _growing_retriever_class()()
-    with (
-        _patch_user_info(nsessions=0, nmemes_sent=0),
-        patch("src.config.settings.COLD_START_NSESSIONS_GATE_ENABLED", True),
-    ):
+    with _patch_user_info(nsessions=0, nmemes_sent=0):
         candidates = await generate_recommendations(
             TEST_USER_ID, 10, nmemes_sent=0, retriever=retriever
         )
@@ -821,10 +643,7 @@ async def test_gate_on_first_session_routes_to_cold_start_explore():
 async def test_gate_on_first_session_phase2_routes_to_cold_start_adapt():
     """Gate on + nsessions<=1 + 6<=nmemes_sent<16 → cold_start_adapt (Phase 2)."""
     retriever = _growing_retriever_class()()
-    with (
-        _patch_user_info(nsessions=1, nmemes_sent=8),
-        patch("src.config.settings.COLD_START_NSESSIONS_GATE_ENABLED", True),
-    ):
+    with _patch_user_info(nsessions=1, nmemes_sent=8):
         candidates = await generate_recommendations(
             TEST_USER_ID, 10, nmemes_sent=8, retriever=retriever
         )
@@ -835,10 +654,7 @@ async def test_gate_on_first_session_phase2_routes_to_cold_start_adapt():
 async def test_gate_on_dormant_returner_falls_through_to_growing_blender():
     """Gate on + nsessions>=2 + nmemes_sent<30 → growing-user blender, NO cold_start engines."""
     retriever = _growing_retriever_class()()
-    with (
-        _patch_user_info(nsessions=3, nmemes_sent=12),
-        patch("src.config.settings.COLD_START_NSESSIONS_GATE_ENABLED", True),
-    ):
+    with _patch_user_info(nsessions=3, nmemes_sent=12):
         candidates = await generate_recommendations(
             TEST_USER_ID, 10, nmemes_sent=12, retriever=retriever, random_seed=42
         )
@@ -853,10 +669,7 @@ async def test_gate_on_dormant_returner_falls_through_to_growing_blender():
 async def test_gate_on_mature_user_unchanged():
     """Gate on + mature user (nmemes_sent>=100) → blender_v2 path, untouched by gate."""
     retriever = _growing_retriever_class()()
-    with (
-        _patch_user_info(nsessions=5, nmemes_sent=120),
-        patch("src.config.settings.COLD_START_NSESSIONS_GATE_ENABLED", True),
-    ):
+    with _patch_user_info(nsessions=5, nmemes_sent=120):
         candidates = await generate_recommendations(
             TEST_USER_ID, 10, nmemes_sent=120, retriever=retriever, random_seed=42
         )
@@ -877,7 +690,6 @@ async def test_gate_on_missing_nsessions_treated_as_zero():
             new_callable=AsyncMock,
             return_value=stale_info,
         ),
-        patch("src.config.settings.COLD_START_NSESSIONS_GATE_ENABLED", True),
     ):
         candidates = await generate_recommendations(
             TEST_USER_ID, 10, nmemes_sent=4, retriever=retriever

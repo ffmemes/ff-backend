@@ -5,20 +5,22 @@ from typing import Any, Optional
 from sqlalchemy import text
 
 from src import redis
-from src.config import settings
-from src.database import fetch_all, fetch_one
-from src.recommendations.blender import SOURCE_GAP, blend
-from src.recommendations.candidates import CandidatesRetriever
-from src.recommendations.pipeline import (
+from src.database import fetch_one
+from src.feed_turn.planner import is_cold_start
+from src.recommendations.blender import SOURCE_GAP
+from src.recommendations.candidates import (
+    COLD_START_RECOMMENDED_BY,
     LOW_SENT_LIVE_REJECTED_SQL,
     LOW_SENT_POOL_STATS_SQL,
-    RecommendationBatchPipeline,
+    CandidatesRetriever,
+)
+from src.recommendations.pipeline import (
     RecommendationBatchRequest,
+    build_batch,
     record_recommendation_batch_diagnostics,
 )
 from src.recommendations.service import log_recommendation_batch
 from src.storage.schemas import MemeData
-from src.tgbot.constants import UserType
 from src.tgbot.user_info import get_user_info
 
 # New users refill at this length: at 8, a meme was picked about 10 sends before it was shown.
@@ -26,20 +28,6 @@ from src.tgbot.user_info import get_user_info
 COLD_START_REFILL_AT = SOURCE_GAP
 # Same pause that splits sessions in user_stats: a new session gets memes picked after the last one.
 STALE_QUEUE_AGE = 30 * 60
-COLD_START_RECOMMENDED_BY = frozenset(
-    {
-        "cold_start_explore",
-        "cold_start_adapt",
-        "cold_start_explore_guarded",
-        "cold_start_adapt_guarded",
-    }
-)
-COLD_START_GUARDED_RECOMMENDED_BY = frozenset(
-    {
-        "cold_start_explore_guarded",
-        "cold_start_adapt_guarded",
-    }
-)
 
 
 async def get_next_meme_for_user(user_id: int) -> MemeData | None:
@@ -84,17 +72,6 @@ async def _queued_meme_is_sendable(
     meme_id: int,
     recommended_by: str | None = None,
 ) -> bool:
-    if (
-        _is_cold_start_guarded_engine(recommended_by)
-        and not settings.COLD_START_CANDIDATE_GUARDRAILS_ENABLED
-    ):
-        logging.info(
-            "discarding guarded cold_start queued meme after rollback for user_id=%s meme_id=%s",
-            user_id,
-            meme_id,
-        )
-        return False
-
     # Other moderators may have voted on this meme while it waited in the queue.
     pool_filter = (
         f"AND M.id NOT IN ({LOW_SENT_LIVE_REJECTED_SQL}) AND {LOW_SENT_POOL_STATS_SQL}"
@@ -122,11 +99,15 @@ async def _queued_meme_is_sendable(
     if row is None:
         return False
 
-    if not _is_cold_start_engine(recommended_by) or not settings.COLD_START_NSESSIONS_GATE_ENABLED:
+    if recommended_by not in COLD_START_RECOMMENDED_BY:
         return True
 
     state = await _get_realtime_cold_start_routing_state(user_id)
-    if _cold_start_allowed_by_realtime_state(state):
+    if state and is_cold_start(
+        state["prior_sent_count"],
+        state["nsessions_after_next_send"],
+        state["cold_start_account_too_old"],
+    ):
         return True
 
     logging.info(
@@ -136,25 +117,6 @@ async def _queued_meme_is_sendable(
         state,
     )
     return False
-
-
-def _is_cold_start_engine(recommended_by: str | None) -> bool:
-    return recommended_by in COLD_START_RECOMMENDED_BY
-
-
-def _is_cold_start_guarded_engine(recommended_by: str | None) -> bool:
-    return recommended_by in COLD_START_GUARDED_RECOMMENDED_BY
-
-
-def _cold_start_allowed_by_realtime_state(state: dict[str, Any] | None) -> bool:
-    if state is None:
-        return False
-
-    return (
-        int(state.get("prior_sent_count") or 0) < 30
-        and int(state.get("nsessions_after_next_send") or 0) <= 1
-        and not bool(state.get("cold_start_account_too_old"))
-    )
 
 
 async def _get_realtime_cold_start_routing_state(user_id: int) -> dict[str, Any] | None:
@@ -193,8 +155,6 @@ async def _get_realtime_cold_start_routing_state(user_id: int) -> dict[str, Any]
                 FROM ORDERED_EVENTS
             )
             SELECT
-                FLOOR(EXTRACT(EPOCH FROM (NOW() - U.created_at)) / 86400)::INT
-                    AS account_age_days,
                 U.created_at < NOW() - INTERVAL '30 days' AS cold_start_account_too_old,
                 COALESCE(M.prior_sent_count, 0) AS prior_sent_count,
                 COALESCE(M.nsessions_after_next_send, 1) AS nsessions_after_next_send
@@ -206,12 +166,6 @@ async def _get_realtime_cold_start_routing_state(user_id: int) -> dict[str, Any]
         {"user_id": user_id},
     )
     return None if row is None else dict(row)
-
-
-async def has_memes_in_queue(user_id: int) -> bool:
-    queue_key = redis.get_meme_queue_key(user_id)
-    queue_length = await redis.get_meme_queue_length_by_key(queue_key)
-    return queue_length > 0
 
 
 async def clear_meme_queue_for_user(user_id: int) -> None:
@@ -275,66 +229,34 @@ async def generate_recommendations(
     if nmemes_sent is None:
         nmemes_sent = user_info["nmemes_sent"]
 
-    # FFM-1161: nsessions gate. cold_start engines were designed for first-session
-    # users. FFM-1819 also gates old low-sent accounts because nsessions is derived
-    # from send history and can remain <=1 until a dormant returner reacts again.
+    # user_stats lags, so a new user's place is read live: cold start is for the first session.
     nsessions = user_info.get("nsessions") or 0
-    account_age_days = user_info.get("account_age_days")
-    cold_start_account_too_old = bool(user_info.get("cold_start_account_too_old"))
-    if settings.COLD_START_NSESSIONS_GATE_ENABLED and nmemes_sent < 30:
-        realtime_state = await _get_realtime_cold_start_routing_state(user_id)
-        if realtime_state is not None:
-            nmemes_sent = max(nmemes_sent, int(realtime_state.get("prior_sent_count") or 0))
-            nsessions = max(nsessions, int(realtime_state.get("nsessions_after_next_send") or 0))
-            account_age_days = realtime_state.get("account_age_days")
-            cold_start_account_too_old = cold_start_account_too_old or bool(
-                realtime_state.get("cold_start_account_too_old")
-            )
+    account_too_old = bool(user_info.get("cold_start_account_too_old"))
+    if nmemes_sent < 30:
+        state = await _get_realtime_cold_start_routing_state(user_id)
+        if state is not None:
+            nmemes_sent = max(nmemes_sent, state["prior_sent_count"])
+            nsessions = max(nsessions, state["nsessions_after_next_send"])
+            account_too_old = account_too_old or state["cold_start_account_too_old"]
 
     queue_key = redis.get_meme_queue_key(user_id)
 
     memes_in_queue = await redis.get_all_memes_in_queue_by_key(queue_key)
     if replace_queue:  # keep the memes a moderator asked for with /show
         memes_in_queue = [m for m in memes_in_queue if m.get("recommended_by") == "uploaded_meme"]
-    meme_ids_in_queue = [meme["id"] for meme in memes_in_queue]
 
-    if retriever is None:
-        retriever = CandidatesRetriever()
-
-    user_type_value = user_info.get("type")
-    user_type = None
-    if user_type_value:
-        try:
-            user_type = UserType(str(user_type_value))
-        except ValueError:
-            logging.warning(
-                "Unknown user type '%s' for user_id=%s during queue generation",
-                user_type_value,
-                user_id,
-            )
-
-    pipeline = RecommendationBatchPipeline(
-        retriever=retriever,
-        blend_func=blend,
-        fetch_all_func=fetch_all,
-    )
-    result = await pipeline.run(
+    result = await build_batch(
         RecommendationBatchRequest(
             user_id=user_id,
             limit=limit,
             nmemes_sent=nmemes_sent,
             nsessions=nsessions,
-            account_age_days=account_age_days,
-            cold_start_account_too_old=cold_start_account_too_old,
-            user_type=None if user_type is None else user_type.value,
-            meme_ids_in_queue=meme_ids_in_queue,
-            queue_tail_sources=[m.get("meme_source_id") for m in memes_in_queue[-SOURCE_GAP:]],
+            cold_start_account_too_old=account_too_old,
+            user_type=user_info.get("type"),
+            queue=memes_in_queue,
             random_seed=random_seed,
-            cold_start_nsessions_gate_enabled=settings.COLD_START_NSESSIONS_GATE_ENABLED,
-            cold_start_candidate_guardrails_enabled=(
-                settings.COLD_START_CANDIDATE_GUARDRAILS_ENABLED
-            ),
-        )
+        ),
+        retriever,
     )
     candidates = result.selected
 
