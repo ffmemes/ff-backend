@@ -1,9 +1,6 @@
 import logging
-from collections.abc import Awaitable, Callable
-from typing import Any
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection
 
 from src.database import execute, fetch_all
 
@@ -16,62 +13,8 @@ LOW_SENT_POOL_SKIP_RATE_ALERT_LIMIT = 20
 
 
 async def calculate_meme_reactions_and_engagement(
-    min_user_reactions: int = 10,
-    min_meme_reactions: int = 3,
     lookback_hours: int = 3,
     meme_ids: list[int] | None = None,
-    include_user_history: bool = False,
-) -> None:
-    await _execute_meme_reactions_and_engagement(
-        execute,
-        min_user_reactions=min_user_reactions,
-        min_meme_reactions=min_meme_reactions,
-        lookback_hours=lookback_hours,
-        meme_ids=meme_ids,
-        include_user_history=include_user_history,
-    )
-
-
-async def calculate_meme_reactions_and_engagement_on_connection(
-    conn: AsyncConnection,
-    *,
-    min_user_reactions: int = 10,
-    min_meme_reactions: int = 3,
-    lookback_hours: int = 3,
-    meme_ids: list[int] | None = None,
-    include_user_history: bool = False,
-) -> None:
-    await _execute_meme_reactions_and_engagement(
-        conn.execute,
-        min_user_reactions=min_user_reactions,
-        min_meme_reactions=min_meme_reactions,
-        lookback_hours=lookback_hours,
-        meme_ids=meme_ids,
-        include_user_history=include_user_history,
-    )
-
-
-async def calculate_meme_scores(
-    min_user_reactions: int = 10,
-    min_meme_reactions: int = 3,
-) -> None:
-    """lr_smoothed + engagement_score of every meme from the full reaction history."""
-    await _execute_meme_scores(
-        execute,
-        min_user_reactions=min_user_reactions,
-        min_meme_reactions=min_meme_reactions,
-        meme_ids=None,
-    )
-
-
-async def _execute_meme_reactions_and_engagement(
-    execute_query: Callable[[Any, dict[str, Any]], Awaitable[Any]],
-    *,
-    min_user_reactions: int,
-    min_meme_reactions: int,
-    lookback_hours: int,
-    meme_ids: list[int] | None,
-    include_user_history: bool,
 ) -> None:
     """Basic counts (nlikes, ndislikes, nmemes_sent, age_days, sec_to_react).
 
@@ -82,9 +25,7 @@ async def _execute_meme_reactions_and_engagement(
 
     lr_smoothed and engagement_score need every reaction of every user who
     rated the meme, which is nearly the whole table, so the hourly heavy flow
-    computes them (`calculate_meme_scores`). `include_user_history` also
-    recomputes them here for `meme_ids` (the explicit `refresh_original_stats`
-    tool).
+    computes them (`calculate_meme_scores`).
     """
 
     if meme_ids:
@@ -166,7 +107,7 @@ async def _execute_meme_reactions_and_engagement(
             sec_to_react = EXCLUDED.sec_to_react,
             updated_at = EXCLUDED.updated_at
     """
-    await execute_query(
+    await execute(
         text(query),
         {
             "lookback_hours": lookback_hours,
@@ -174,28 +115,17 @@ async def _execute_meme_reactions_and_engagement(
             "meme_ids": meme_ids or [0],
         },
     )
-    if include_user_history and meme_ids:
-        await _execute_meme_scores(
-            execute_query,
-            min_user_reactions=min_user_reactions,
-            min_meme_reactions=min_meme_reactions,
-            meme_ids=meme_ids,
-        )
 
 
-async def _execute_meme_scores(
-    execute_query: Callable[[Any, dict[str, Any]], Awaitable[Any]],
-    *,
-    min_user_reactions: int,
-    min_meme_reactions: int,
-    meme_ids: list[int] | None,
+async def calculate_meme_scores(
+    min_user_reactions: int = 10,
+    min_meme_reactions: int = 3,
 ) -> None:
     """lr_smoothed + engagement_score from every reaction of the memes' raters.
 
     Each user's baseline is a running average over that user's whole history,
-    so a meme's score depends on reactions to other memes too. `meme_ids=None`
-    scores every meme (one pass over user_meme_reaction); otherwise only the
-    given memes, from the full history of the users who reacted to them.
+    so a meme's score depends on reactions to other memes too. Scores every
+    meme in one pass over user_meme_reaction.
 
     lr_smoothed algorithm:
         1. like_symmetrical: reaction_id=1 → +1, else → -1
@@ -211,23 +141,8 @@ async def _execute_meme_scores(
     Rows whose scores did not change are not written.
     """
 
-    if meme_ids:
-        affected_users_cte = """
-        AFFECTED_USERS AS (
-            SELECT DISTINCT user_id
-            FROM user_meme_reaction
-            WHERE meme_id = ANY(:meme_ids)
-        ),
-        """
-        affected_users_join = "INNER JOIN AFFECTED_USERS AU ON AU.user_id = R.user_id"
-        meme_filter = "WHERE meme_id = ANY(:meme_ids)"
-    else:
-        affected_users_cte = affected_users_join = meme_filter = ""
-
-    query = f"""
-        WITH {affected_users_cte}
-
-        BASE_REACTIONS AS (
+    query = """
+        WITH BASE_REACTIONS AS (
             SELECT
                 R.user_id, R.meme_id, R.reaction_id,
                 R.sent_at, R.reacted_at,
@@ -238,7 +153,6 @@ async def _execute_meme_scores(
                 MAX(CASE WHEN R.reaction_id IS NOT NULL THEN R.sent_at END)
                     OVER (PARTITION BY R.user_id) AS user_last_reaction_sent_at
             FROM user_meme_reaction R
-            {affected_users_join}
             INNER JOIN meme
                 ON R.meme_id = meme.id
             -- Friend-challenge answers are game picks, not feed impressions.
@@ -303,7 +217,6 @@ async def _execute_meme_scores(
                     0
                 ) AS engagement_score
             FROM SMOOTHED
-            {meme_filter}
             GROUP BY meme_id
         )
 
@@ -316,12 +229,11 @@ async def _execute_meme_scores(
             AND (S.lr_smoothed, S.engagement_score)
                 IS DISTINCT FROM (MS.lr_smoothed, MS.engagement_score)
     """
-    await execute_query(
+    await execute(
         text(query),
         {
             "min_user_reactions": min_user_reactions,
             "min_meme_reactions": min_meme_reactions,
-            "meme_ids": meme_ids or [0],
         },
     )
 
@@ -520,35 +432,3 @@ async def calculate_meme_invited_count():
             invited_count = EXCLUDED.invited_count
     """
     await execute(text(insert_query))
-
-
-async def calculate_channel_invited_count():
-    """Count bot starts from channel crosspost links (sc_{meme_id}_{channel}).
-
-    Different deep link format from in-bot shares:
-    - Bot shares: m_{user_id}_{meme_id} -> invited_count
-    - Channel posts: sc_{meme_id}_{channel} -> channel_invited_count
-    """
-    # The actual bot_starts metric is computed on-demand via SQL queries in
-    # analysis (T6). This function validates the deep link parsing works
-    # correctly by logging per-channel counts.
-    count_query = """
-        SELECT
-            SPLIT_PART(deep_link, '_', 3) AS channel,
-            COUNT(DISTINCT user_id) AS bot_starts,
-            COUNT(*) AS total_clicks
-        FROM user_deep_link_log
-        WHERE deep_link IS NOT NULL
-          AND deep_link LIKE 'sc\\_%\\_%'
-        GROUP BY channel
-    """
-    rows = await fetch_all(text(count_query))
-    if rows:
-        for row in rows:
-            logger.info(
-                "Channel %s: %d bot starts (%d total clicks)",
-                row["channel"],
-                row["bot_starts"],
-                row["total_clicks"],
-            )
-    return rows

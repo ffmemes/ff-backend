@@ -23,7 +23,6 @@ from src.tgbot.constants import (
     LANG_SETTINGS_END_CALLBACK_DATA,
     LANG_SETTINGS_LANG_CHANGE_CALLBACK_PATTERN,
     MEME_BUTTON_CALLBACK_DATA_REGEXP,
-    MEME_QUEUE_IS_EMPTY_ALERT_CALLBACK_DATA,
     ONBOARDING_LANG_CALLBACK_REGEXP,
     POPUP_BUTTON_CALLBACK_DATA_REGEXP,
     TELEGRAM_CHANNEL_RU_CHAT_ID,
@@ -31,7 +30,6 @@ from src.tgbot.constants import (
     TELEGRAM_MODERATOR_CHAT_ID,
 )
 from src.tgbot.handlers import (
-    alerts,
     broken,
     error,
     inline_share,
@@ -334,13 +332,6 @@ def add_handlers(application: Application) -> None:
         )
     )
 
-    application.add_handler(
-        CallbackQueryHandler(
-            alerts.handle_empty_meme_queue_alert,
-            pattern=MEME_QUEUE_IS_EMPTY_ALERT_CALLBACK_DATA,
-        )
-    )
-
     # user blocked bot or bot was added to a chat
     application.add_handler(
         ChatMemberHandler(handle_chat_member_update, ChatMemberHandler.MY_CHAT_MEMBER)
@@ -427,15 +418,6 @@ async def process_event(payload: dict) -> None:
                 await release_update_user_lock(lock)
             except Exception:  # noqa: BLE001
                 logging.warning("Failed to release Telegram update lock", exc_info=True)
-
-
-async def setup_webhook(application: Application) -> None:
-    await application.bot.set_webhook(
-        "https://" + settings.SITE_DOMAIN + "/tgbot/webhook",
-        secret_token=settings.TELEGRAM_BOT_WEBHOOK_SECRET,
-        allowed_updates=Update.ALL_TYPES,
-    )
-    await application.start()
 
 
 async def _post_init(application: Application) -> None:
