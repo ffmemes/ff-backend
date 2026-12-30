@@ -7,7 +7,7 @@ from typing import Any
 
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
-from telegram.error import BadRequest, Forbidden
+from telegram.error import BadRequest, Forbidden, NetworkError
 from telegram.ext import ContextTypes
 
 from src import localizer
@@ -59,11 +59,11 @@ UPLOADED_MEME_REVIEW_REJECTION_CAPTION_REASONS = {
 logger = logging.getLogger(__name__)
 
 
-def _telegram_download_failure_kind(exc: BadRequest) -> str:
+def _telegram_download_failure_kind(exc: NetworkError) -> str:
     message = str(exc).lower()
     if "too big" in message:
         return "telegram_file_too_big"
-    return "telegram_download_bad_request"
+    return "telegram_download_failed"
 
 
 @dataclass(frozen=True)
@@ -230,7 +230,7 @@ async def _uploaded_meme_auto_review(
     logging.info(f"Downloading meme {meme['id']} content")
     try:
         image_bytes = await download_meme_content_from_tg(meme["telegram_file_id"])
-    except BadRequest as exc:
+    except NetworkError as exc:
         failure_kind = _telegram_download_failure_kind(exc)
         logger.warning(
             "User upload could not be downloaded from Telegram",
