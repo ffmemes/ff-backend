@@ -4,7 +4,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from src.database import fetch_all, fetch_one
+from src.database import fetch_all
 from src.recommendations.utils import (
     disliked_source_demote_sql,
     exclude_meme_ids_sql_filter,
@@ -17,7 +17,6 @@ logger = logging.getLogger(__name__)
 GOAT_MIN_REACTIONS = 10  # (nlikes + ndislikes) — enough statistical signal
 GOAT_MIN_LR = 0.20  # lr_smoothed — minimum proven like rate
 GOAT_MIN_AGE_DAYS = 3  # days since created_at — must have aged enough to accumulate reactions
-GOAT_RECENTLY_SENT_WINDOW_DAYS = 30
 TEXT_LIGHT_MAX_OCR_WORDS = 30
 # Cold-start first-impression floors (raw LR, not bias-corrected lr_smoothed).
 # 7d prod: cold_start_explore_guarded LR ~18% — raise the bar so phase-1 only
@@ -281,88 +280,31 @@ async def goat(
     limit: int = 10,
     exclude_meme_ids: list[int] = [],
 ):
-    # Log global pool size for QA monitoring (no user-specific join needed)
-    pool_row = await fetch_one(
-        text(
-            f"""
-            SELECT COUNT(*) AS pool_size
-            FROM meme M
-            INNER JOIN meme_stats MS ON MS.meme_id = M.id
-            WHERE M.status = 'ok'
+    query = _unseen_memes_query(
+        joins="""
+                INNER JOIN meme_source_stats MSS
+                    ON MSS.meme_source_id = MS.meme_source_id
+                INNER JOIN meme G
+                    ON G.id = MS.meme_id""",
+        where=f"""
+                AND UMSS.user_id IS NOT NULL
                 AND (MS.nlikes + MS.ndislikes) >= {GOAT_MIN_REACTIONS}
                 AND MS.lr_smoothed >= {GOAT_MIN_LR}
-                AND M.created_at <= NOW() - INTERVAL '{GOAT_MIN_AGE_DAYS} days'
-        """
-        ),
-        {},
+                AND G.created_at <= NOW() - INTERVAL '{GOAT_MIN_AGE_DAYS} days'""",
+        order_by=f"""-1.0
+            * (MS.nlikes - MS.ndislikes)::float / (MS.nmemes_sent + 1)
+            * MS.lr_smoothed
+            * (MS.nlikes + MS.ndislikes)::float / (MS.nmemes_sent + 1)
+            * CASE WHEN MS.sec_to_react BETWEEN 2 AND 10 THEN 1 ELSE 0.6 END
+            * CASE WHEN MS.invited_count > 0 THEN 1 ELSE 0.8 END
+            * CASE WHEN MS.raw_impr_rank < 1 THEN 1 ELSE 0.8 END
+            * (MSS.nlikes + MSS.ndislikes)::float / (MSS.nmemes_sent_events + 1.)
+            * (UMSS.nlikes + 1.)::float / (UMSS.nlikes + UMSS.ndislikes + 1.)
+            * {disliked_source_demote_sql()}""",
+        exclude_meme_ids=exclude_meme_ids,
     )
-    pool_size = pool_row["pool_size"] if pool_row else 0
-    logger.info("goat pool_size=%d", pool_size)
-
-    query = f"""
-        WITH SCORES AS MATERIALIZED (
-            SELECT
-                MS.meme_id,
-                MS.nlikes,
-                (
-                    1.0
-                    * (MS.nlikes - MS.ndislikes)::float / (MS.nmemes_sent + 1)
-                    * MS.lr_smoothed
-                    * (MS.nlikes + MS.ndislikes)::float / (MS.nmemes_sent + 1)
-                    * CASE WHEN MS.sec_to_react BETWEEN 2 AND 10 THEN 1 ELSE 0.6 END
-                    * CASE WHEN MS.invited_count > 0 THEN 1 ELSE 0.8 END
-                    * CASE WHEN MS.raw_impr_rank < 1 THEN 1 ELSE 0.8 END
-                    * (MSS.nlikes + MSS.ndislikes)::float / (MSS.nmemes_sent_events + 1.)
-                    * (UMSS.nlikes + 1.)::float / (UMSS.nlikes + UMSS.ndislikes + 1.)
-                    * {disliked_source_demote_sql()}
-                ) AS score
-            FROM meme M
-            INNER JOIN meme_stats MS
-                ON M.id = MS.meme_id
-            INNER JOIN meme_source_stats MSS
-                ON MSS.meme_source_id = M.meme_source_id
-            INNER JOIN user_meme_source_stats UMSS
-                ON UMSS.user_id = :user_id
-                AND UMSS.meme_source_id = M.meme_source_id
-            WHERE M.status = 'ok'
-                AND (MS.nlikes + MS.ndislikes) >= {GOAT_MIN_REACTIONS}
-                AND MS.lr_smoothed >= {GOAT_MIN_LR}
-                AND M.created_at <= NOW() - INTERVAL '{GOAT_MIN_AGE_DAYS} days'
-                AND NOT EXISTS (
-                    SELECT 1 FROM user_meme_reaction umr
-                    WHERE umr.user_id = :user_id
-                      AND umr.meme_id = M.id
-                      AND umr.sent_at > NOW() - (:goat_recently_sent_window_days * INTERVAL '1 day')
-                )
-        )
-
-        SELECT
-            M.id
-           , M.type, M.telegram_file_id, M.caption, M.meme_source_id
-           , 'goat' AS recommended_by
-           , COALESCE(SCORES.nlikes, 0) AS nlikes
-        FROM meme M
-        INNER JOIN SCORES
-            ON SCORES.meme_id = M.id
-
-        INNER JOIN user_language L
-            ON L.user_id = :user_id
-            AND L.language_code = M.language_code
-
-        WHERE 1=1
-            {exclude_meme_ids_sql_filter(exclude_meme_ids)}
-        ORDER BY SCORES.score DESC NULLS LAST
-        LIMIT :limit
-    """
-    return await fetch_all(
-        text(query),
-        _build_params(
-            user_id,
-            limit,
-            exclude_meme_ids,
-            goat_recently_sent_window_days=GOAT_RECENTLY_SENT_WINDOW_DAYS,
-        ),
-    )
+    params = _build_params(user_id, limit, exclude_meme_ids, recommended_by="goat")
+    return await fetch_all(text(query), params)
 
 
 async def get_recently_liked(

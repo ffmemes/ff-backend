@@ -24,6 +24,8 @@ from src.tgbot.user_info import get_user_info
 # New users refill at this length: at 8, a meme was picked about 10 sends before it was shown.
 # Not lower than SOURCE_GAP: spacing across batches sees only the memes still in the queue.
 COLD_START_REFILL_AT = SOURCE_GAP
+# Same pause that splits sessions in user_stats: a new session gets memes picked after the last one.
+STALE_QUEUE_AGE = 30 * 60
 COLD_START_RECOMMENDED_BY = frozenset(
     {
         "cold_start_explore",
@@ -218,7 +220,9 @@ async def clear_meme_queue_for_user(user_id: int) -> None:
 
 
 async def check_queue(user_id: int) -> bool:
-    """Refill queue if low. Returns True if lock was acquired (work done or skipped).
+    """Refill the queue if low, replace it if it is from an earlier session.
+
+    Returns True if lock was acquired (work done or skipped).
 
     Uses a tokenized Redis lock to prevent concurrent generation for the
     same user. Without this, fast users trigger multiple fire-and-forget
@@ -234,16 +238,17 @@ async def check_queue(user_id: int) -> bool:
     try:
         queue_key = redis.get_meme_queue_key(user_id)
         queue_length = await redis.get_meme_queue_length_by_key(queue_key)
+        is_stale = await redis.get_meme_queue_age_by_key(queue_key) > STALE_QUEUE_AGE
 
-        if queue_length <= 8:
+        if is_stale or queue_length <= 8:
             # Cold start: small batches and a short queue, so the plan follows
             # nmemes_sent (explore → adapt) and adapt sees the latest reactions.
             user_info = await get_user_info(user_id)
             is_new = int(user_info.get("nmemes_sent") or 0) < 30
-            if is_new and queue_length > COLD_START_REFILL_AT:
+            if is_new and not is_stale and queue_length > COLD_START_REFILL_AT:
                 return True
             limit = 5 if is_new else 15
-            await generate_recommendations(user_id, limit=limit)
+            await generate_recommendations(user_id, limit=limit, replace_queue=is_stale)
     except Exception:
         # DB connection errors (pool exhaustion, connection killed mid-query)
         # are expected under traffic spikes. Queue will refill on next attempt.
@@ -264,6 +269,7 @@ async def generate_recommendations(
     nmemes_sent: Optional[int] = None,
     retriever: Optional[CandidatesRetriever] = None,
     random_seed: int | None = None,
+    replace_queue: bool = False,
 ) -> list[dict[str, Any]]:
     user_info = await get_user_info(user_id)
     if nmemes_sent is None:
@@ -287,7 +293,7 @@ async def generate_recommendations(
 
     queue_key = redis.get_meme_queue_key(user_id)
 
-    memes_in_queue = await redis.get_all_memes_in_queue_by_key(queue_key)
+    memes_in_queue = [] if replace_queue else await redis.get_all_memes_in_queue_by_key(queue_key)
     meme_ids_in_queue = [meme["id"] for meme in memes_in_queue]
 
     if retriever is None:
@@ -332,7 +338,7 @@ async def generate_recommendations(
 
     try:
         if len(candidates) > 0:
-            await redis.add_memes_to_queue_by_key(queue_key, candidates)
+            await redis.add_memes_to_queue_by_key(queue_key, candidates, replace=replace_queue)
             result.diagnostics.enqueued_count = len(candidates)
             await log_recommendation_batch(
                 user_id,

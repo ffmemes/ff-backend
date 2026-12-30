@@ -94,20 +94,29 @@ MEME_QUEUE_TTL = 48 * 60 * 60
 
 
 async def add_memes_to_queue_by_key(
-    key: str, memes: list[dict], expire: int = MEME_QUEUE_TTL
+    key: str, memes: list[dict], expire: int = MEME_QUEUE_TTL, *, replace: bool = False
 ) -> None:
     jsoned_memes = [_dumps(meme) for meme in memes]
     try:
-        async with redis_client.pipeline(transaction=True) as pipe:
-            await pipe.rpush(key, *jsoned_memes)
-            await pipe.expire(key, expire)
-            await pipe.execute(raise_on_error=True)
+        await _push_to_queue(key, jsoned_memes, expire, replace)
     except ResponseError:
         await _delete_if_wrong_type(key)
-        async with redis_client.pipeline(transaction=True) as pipe:
-            await pipe.rpush(key, *jsoned_memes)
-            await pipe.expire(key, expire)
-            await pipe.execute(raise_on_error=True)
+        await _push_to_queue(key, jsoned_memes, expire, replace)
+
+
+async def _push_to_queue(key: str, jsoned_memes: list[str], expire: int, replace: bool) -> None:
+    async with redis_client.pipeline(transaction=True) as pipe:
+        if replace:
+            await pipe.delete(key)
+        await pipe.rpush(key, *jsoned_memes)
+        await pipe.expire(key, expire)
+        await pipe.execute(raise_on_error=True)
+
+
+async def get_meme_queue_age_by_key(key: str) -> int:
+    """Seconds since the last batch was added; 0 for an empty queue."""
+    ttl = await redis_client.ttl(key)
+    return MEME_QUEUE_TTL - ttl if ttl > 0 else 0
 
 
 def get_user_info_key(user_id: int) -> str:
