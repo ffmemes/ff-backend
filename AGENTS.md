@@ -7,6 +7,11 @@
 - Contributors have no production access. Their SQL is run read-only by the maintainer; datasets are given on request. A/B tests are proposed as experiment files; the maintainer runs them and posts results in the PR description.
 - Only the owner merges external PRs.
 
+## Code rules
+- Run `python scripts/strict.py` before every commit; CI runs it too. It fails on any finding the base commit does not have. Rules and real fixes: [`docs/code-rules.md`](docs/code-rules.md).
+- No comments, `noqa` or `type: ignore` in `src/` and `scripts/`. If code needs a comment, change the code. If a decision needs a record, add it to [`docs/adr/`](docs/adr/).
+- Reviewing a change: start from `python scripts/strict.py --brief` (what the change adds and removes, plus the review questions).
+
 ## Automated parsing & Prefect storage flows
 - The Prefect flows in [`src/flows/storage/memes.py`](src/flows/storage/memes.py) orchestrate ingestion from automated sources:
   - `tg_meme_pipeline` and `vk_meme_pipeline` ETL raw posts, download media, watermark images, push them into the storage bot chat, and hand off to `final_meme_pipeline`.
