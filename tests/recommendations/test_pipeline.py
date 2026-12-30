@@ -71,27 +71,6 @@ class FakeRetriever:
         ]
         return candidates[:limit]
 
-    async def get_candidates_dict(
-        self,
-        engines: list[str],
-        user_id: int,
-        limit: int = 10,
-        exclude_mem_ids: list[int] | None = None,
-    ) -> dict[str, list[dict[str, Any]]]:
-        candidates_by_engine: dict[str, list[dict[str, Any]]] = {}
-        for engine in engines:
-            try:
-                candidates_by_engine[engine] = await self.get_candidates(
-                    engine,
-                    user_id,
-                    limit,
-                    exclude_mem_ids,
-                )
-            except RuntimeError as exc:
-                self.engine_errors[engine] = str(exc)
-                candidates_by_engine[engine] = []
-        return candidates_by_engine
-
 
 def _fake_blend(
     candidates_by_engine: dict[str, list[dict[str, Any]]],

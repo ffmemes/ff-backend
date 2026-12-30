@@ -8,8 +8,6 @@ test patches stay valid through this barrel.
 from src.tgbot.repo.deep_links import log_user_deep_link
 from src.tgbot.repo.experiments import (
     assign_experiment,
-    get_experiment_assignment,
-    get_experiment_variant,
 )
 from src.tgbot.repo.languages import (
     add_user_language,
@@ -34,7 +32,6 @@ from src.tgbot.repo.memes import (
     get_last_sent_meme_for_user,
     get_meme_by_id,
     get_meme_stats,
-    get_meme_stats_for_meme_ids,
     get_shareable_meme_by_id,
 )
 from src.tgbot.repo.popups import (
@@ -66,15 +63,12 @@ __all__ = [
     "create_user_popup_log",
     "del_user_language",
     "dismiss_source_candidate",
-    "get_experiment_assignment",
-    "get_experiment_variant",
     "get_last_reacted_meme_for_user",
     "get_last_sent_meme_for_user",
     "get_meme_by_id",
     "get_meme_source_by_id",
     "get_meme_source_stats_by_id",
     "get_meme_stats",
-    "get_meme_stats_for_meme_ids",
     "get_or_create_meme_source",
     "get_shareable_meme_by_id",
     "get_source_candidate_by_id",

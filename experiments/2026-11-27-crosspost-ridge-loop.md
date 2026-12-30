@@ -62,6 +62,5 @@ posting hour and meme age under 1%. The rest is the meme itself.
 - Killed.
 - RU is back on formula v4q, rank 1 (`CROSSPOST_TOP_N=1`, ε = 0).
 - Model rows are deactivated and the nightly refit is unscheduled.
-- The `model.py` / `model_loop.py` code stays until the first duel readout, because the
-  digest and the decision log still use it. Delete it in the cleanup PR after that readout.
+- The model code was deleted on 2026-12-30; the `crossposting_model` table and its rows stay.
 - The new process is in [2026-12-11-crosspost-source-proven-duel.md](2026-12-11-crosspost-source-proven-duel.md).

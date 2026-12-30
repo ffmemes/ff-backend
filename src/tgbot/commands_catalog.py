@@ -31,16 +31,6 @@ MENU_COMMANDS_BY_LANG: dict[str, list[tuple[str, str]]] = {
     ],
 }
 
-# Public command names for the last/help surface (typed or menu).
-PUBLIC_COMMANDS = frozenset(
-    {
-        "last",
-        "previous",
-        "prev",
-        "help",
-    }
-)
-
 
 def menu_bot_commands(language_code: str | None = None) -> list[BotCommand]:
     pairs = MENU_COMMANDS_BY_LANG.get(language_code or "", MENU_COMMANDS_DEFAULT)

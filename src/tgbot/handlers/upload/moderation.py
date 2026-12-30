@@ -56,10 +56,6 @@ UPLOADED_MEME_REVIEW_REJECTION_CAPTION_REASONS = {
     UPLOADED_MEME_REVIEW_REJECT_DUPLICATE_ACTION: "Баян",
 }
 
-LEADERBOARD_URL = (
-    "https://metabase.okhlopkov.com/public/question/663c4def-4b42-4303-aa3b-73ab5bfa677a"
-)
-
 logger = logging.getLogger(__name__)
 
 

@@ -276,22 +276,6 @@ async def test_goat_empty_without_user_source_stats(base_data):
 
 
 @pytest.mark.asyncio
-async def test_get_candidates_dict_resilient_to_engine_failure(base_data):
-    """One engine failure should not block other engines from returning results."""
-
-    class FailingRetriever(CandidatesRetriever):
-        async def get_candidates(self, engine, user_id, limit=10, exclude_mem_ids=[], **kw):
-            if engine == "goat":
-                raise RuntimeError("simulated SQL error")
-            return await super().get_candidates(engine, user_id, limit, exclude_mem_ids, **kw)
-
-    failing = FailingRetriever()
-    result = await failing.get_candidates_dict(["lr_smoothed", "goat"], USER_ID, limit=10)
-    assert result["goat"] == []
-    assert len(result["lr_smoothed"]) > 0
-
-
-@pytest.mark.asyncio
 async def test_recently_liked_with_likes(base_data):
     """recently_liked needs > 1 like (reaction_id=1) with recent sent_at."""
     recent = datetime.utcnow() - timedelta(hours=1)

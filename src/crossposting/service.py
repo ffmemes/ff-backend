@@ -2,7 +2,8 @@ import heapq
 import logging
 import math
 import random
-from datetime import UTC, datetime, timedelta
+from collections import defaultdict
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
@@ -10,12 +11,10 @@ from sqlalchemy.dialects.postgresql import insert
 
 from src.config import settings
 from src.crossposting.constants import Channel
-from src.crossposting.model import Model, add_zf, features, load_model, source_prior
 from src.crossposting.scoring import (
     AB_ARMS,
     CHANNEL_PARAMS,
     LIVE,
-    MODEL_SCORE_VERSION,
     PRESELECT,
     SCORE_VERSION,
     SCORES,
@@ -218,7 +217,7 @@ async def _attach_shadow_inputs(candidates: list[dict[str, Any]], channel: str) 
 
 
 # zf_24h labels: forwards at the snapshot nearest +24h (21-27h window), ranked image posts.
-# Shared by posting (source prior), the nightly refit and the daily digest.
+# Shared by posting (source prior) and the daily digest.
 _LABELS_QUERY = """
     SELECT cp.meme_id, m.meme_source_id AS source_id, cp.created_at AS posted_at,
            cp.telegram_message_id, cp.score_version, s.forwards AS f24
@@ -245,6 +244,44 @@ _LABELS_QUERY = """
 """
 
 
+MSK = timedelta(hours=3)
+PRIOR_K = 5.0  # source prior = sum(zf) / (n + PRIOR_K)
+
+
+def msk_week(t: datetime) -> date:
+    d = (t + MSK).date()
+    return d - timedelta(days=d.weekday())
+
+
+def add_zf(labels: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Set lf = ln(1 + f24), week and zf = lf - mean over its MSK week, in place (one channel)."""
+    weeks: dict[date, list[float]] = defaultdict(list)
+    for r in labels:
+        r["lf"], r["week"] = math.log1p(r["f24"]), msk_week(r["posted_at"])
+        weeks[r["week"]].append(r["lf"])
+    mu = {w: sum(v) / len(v) for w, v in weeks.items()}
+    for r in labels:
+        r["zf"] = r["lf"] - mu[r["week"]]
+    return labels
+
+
+def source_prior(labels: list[dict[str, Any]], source_id: int, at: datetime) -> tuple[float, int]:
+    """Own-channel source prior as known at ``at``: the source's posts 48h-180d before it, zf
+    against week means of posts matured by then only (later posts, the target included, never
+    count); sum(zf) / (n + 5). labels: add_zf output."""
+    past = [r for r in labels if r["posted_at"] < at - timedelta(hours=48)]
+    weeks: dict[date, list[float]] = defaultdict(list)
+    for r in past:
+        weeks[r["week"]].append(r["lf"])
+    lo = at - timedelta(days=180)
+    zs = [
+        r["lf"] - sum(weeks[r["week"]]) / len(weeks[r["week"]])
+        for r in past
+        if r["source_id"] == source_id and r["posted_at"] >= lo
+    ]
+    return sum(zs) / (len(zs) + PRIOR_K), len(zs)
+
+
 async def fetch_labels(
     channel: str, since: datetime = datetime(2000, 1, 1), until: datetime = datetime(2100, 1, 1)
 ) -> list[dict[str, Any]]:
@@ -253,10 +290,9 @@ async def fetch_labels(
     return add_zf(await fetch_all(text(_LABELS_QUERY), params))
 
 
-# Model inputs that do not depend on decision time: user upload, and the source post's views
-# percentile among its source's posts within ±45 days (NULL without a Telegram post or with
-# < 10 reference posts), OCR text length (NULL until described; the refit reads it as it is
-# at refit time). The same query serves posting and the nightly refit.
+# Logged-only inputs: user upload, the source post's views percentile among its source's posts
+# within ±45 days (NULL without a Telegram post or with < 10 reference posts), and OCR text
+# (NULL until described).
 _MODEL_STATIC_QUERY = """
     SELECT m.id AS meme_id, (ms.type = 'user upload') AS is_upload, v.pct AS src_views_pct,
            length(m.ocr_result->>'text') AS ocr_text_len,
@@ -296,24 +332,15 @@ async def fetch_model_static_inputs(meme_ids: list[int]) -> dict[int, dict[str, 
 
 
 async def _attach_model_inputs(candidates: list[dict[str, Any]], channel: str) -> None:
-    """Attach model.MODEL_INPUTS to the top-N in place."""
+    """Attach the logged-only inputs and the source prior to the top-N in place."""
     static = await fetch_model_static_inputs([int(c["id"]) for c in candidates])
     now = datetime.now(UTC).replace(tzinfo=None)
-    # 190d: the prior reads 180d back; whole MSK weeks keep its zf equal to the refit's.
+    # 190d: the prior reads 180d back, plus the rest of its first MSK week.
     labels = await fetch_labels(channel, since=now - timedelta(days=190))
     for c in candidates:
         if int(c["id"]) in static:
             c.update(static[int(c["id"])])
             c["src_prior_z"], c["src_prior_n"] = source_prior(labels, c["meme_source_id"], now)
-
-
-async def get_active_model(channel: str) -> Model | None:
-    """Active crossposting_model row, validated (raises when it is unusable)."""
-    row = await fetch_one(
-        text("SELECT * FROM crossposting_model WHERE channel = :channel AND is_active"),
-        {"channel": channel},
-    )
-    return None if row is None else load_model(row)
 
 
 async def log_ranker_decision(
@@ -326,7 +353,6 @@ async def log_ranker_decision(
     policy: str | None = None,
     top_n: int | None = None,
     explore_eps: float | None = None,
-    model_version: int | None = None,
 ) -> None:
     """Insert one row into crossposting_decision_log. Failures must be wrapped
     in try/except by the caller (logging miss << duplicate album publish).
@@ -341,7 +367,6 @@ async def log_ranker_decision(
         policy=policy,
         top_n=top_n,
         explore_eps=explore_eps,
-        model_version=model_version,
     )
     await execute(insert_stmt)
 
@@ -420,35 +445,19 @@ def _round(x: float | None, nd: int) -> float | None:
     return None if x is None else round(float(x), nd)
 
 
-def _model_preds(model: Model | None, top: list[dict[str, Any]]) -> list[float] | None:
-    if model is None:
-        return None
-    try:
-        xs = [features(r) for r in top]
-        preds = None if None in xs else [model.predict(x) for x in xs]
-    except Exception:
-        logger.warning("crosspost model v%s scoring failed", model.version, exc_info=True)
-        preds = None
-    if preds is None or not all(map(math.isfinite, preds)):
-        logger.warning("crosspost model v%s cannot score these inputs; using score", model.version)
-        return None
-    return preds
-
-
 def _build_decision_log(
     channel: str,
     top: list[dict[str, Any]],
     pool_size: int,
     live: str,
     pre: str,
-    model: Model | None = None,
     top_n: int = 1,
     explore_eps: float = 0.0,
     rng: Any = random,
 ) -> dict[str, Any]:
     """Score the logged candidates with every score; return log_ranker_decision kwargs.
 
-    The policy ranks all K candidates by ``model`` (else the live score), then draws
+    The policy ranks all K candidates by the live score, then draws
     uniformly from all K with probability ``explore_eps``, else from its first ``top_n``.
     Each candidate logs its policy rank and selection probability (they sum to 1).
     """
@@ -465,8 +474,7 @@ def _build_decision_log(
         picks[name] = top[order[0]]["id"]
     # LIVE may need shadow inputs; if they failed to load, fall back to PRESELECT.
     picked_by = live if live in picks else pre
-    preds = _model_preds(model, top)
-    key = preds if preds is not None else [s[picked_by] for _, s in scored]
+    key = [s[picked_by] for _, s in scored]
     order = sorted(range(len(top)), key=lambda i: (-key[i], top[i]["id"]))
     policy_rank = {i: rank for rank, i in enumerate(order, start=1)}
     # Exploit draws from the score's preselect only: pool samples reach a post only through ε.
@@ -512,7 +520,7 @@ def _build_decision_log(
                 "ocr_desc_len": row.get("ocr_desc_len"),
                 "ocr_format": row.get("ocr_format"),
                 "ocr_lang": row.get("ocr_lang"),
-                "model_pred": _round(preds[i], 4) if preds else None,
+                "model_pred": None,
                 "policy_rank": policy_rank[i],
                 "exploit": i in exploit_set,
                 "propensity": (1 - explore_eps) / n * (i in exploit_set) + explore_eps / k,
@@ -534,14 +542,13 @@ def _build_decision_log(
     return {
         "channel": channel,
         "picked_meme_id": drawn["id"],
-        "score_version": MODEL_SCORE_VERSION if preds else SCORE_VERSION[picked_by],
+        "score_version": SCORE_VERSION[picked_by],
         "median_signal": _round(top[0].get("median_signal"), 4),
         "pool_size": pool_size,
         "candidates": log_candidates,
-        "policy": "model_topN_v1" if preds else "score_topN_v1",
+        "policy": "score_topN_v1",
         "top_n": n,
         "explore_eps": explore_eps,
-        "model_version": model.version if preds else None,
     }
 
 
@@ -672,7 +679,7 @@ async def get_next_meme_for_channel(
     sample = random.sample(sample_from, min(len(sample_from), log_top_n + POOL_SAMPLE))
     for r in [r for r in sample if r["id"] not in top_ids][:POOL_SAMPLE]:
         top.append({**r, "pool_sample": True})
-    # Shadow inputs and the model must never block posting: failures rank by score.
+    # Shadow and logged inputs must never block posting: failures rank by score.
     try:
         await _attach_shadow_inputs(top, channel)
     except Exception:
@@ -681,27 +688,15 @@ async def get_next_meme_for_channel(
         await _attach_model_inputs(top, channel)
     except Exception:
         logger.warning("crosspost model inputs failed", exc_info=True)
-    try:
-        model = await get_active_model(channel)
-    except Exception:
-        logger.warning("crosspost model unusable, ranking by score", exc_info=True)
-        model = None
-    # Frozen control arm while a model is active: the guardrail the nightly rollback reads.
-    control = model is not None and random.random() < settings.CROSSPOST_CONTROL_SHARE
-    if control:
-        model = None
     decision = _build_decision_log(
         channel,
         top,
         pool_size=len(rows_),  # the pool this arm drew from (B: its source-proven memes)
         live=live,
         pre=pre,
-        model=model,
         top_n=settings.CROSSPOST_TOP_N,
         explore_eps=settings.CROSSPOST_EXPLORE_EPS,
     )
-    if control:
-        decision["policy"] = "score_control_v1"
-    elif fallback:
+    if fallback:
         decision["policy"] = DUEL_FALLBACK_POLICY
     return await _picked_meme_dict(decision["picked_meme_id"]), decision

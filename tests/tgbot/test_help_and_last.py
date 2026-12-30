@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.storage.constants import MemeType
-from src.tgbot.commands_catalog import PUBLIC_COMMANDS, menu_bot_commands
+from src.tgbot.commands_catalog import menu_bot_commands
 from src.tgbot.exceptions import UserNotFound
 from src.tgbot.handlers import help as help_handlers
 from src.tgbot.handlers import language, private_message_log
@@ -28,7 +28,6 @@ def test_menu_bot_commands_last_is_first():
         assert [c.command for c in cmds] == ["last", "help"]
     assert menu_bot_commands("ru")[0].description == "Предыдущий мем"
     assert "start" not in {c.command for c in menu_bot_commands()}
-    assert PUBLIC_COMMANDS >= {"last", "help", "previous", "prev"}
 
 
 @pytest.mark.asyncio

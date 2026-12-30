@@ -353,7 +353,7 @@ async def get_memes_to_describe(limit: int = 30) -> list[dict[str, Any]]:
     return await fetch_all(query)
 
 
-# The crosspost model reads OCR text length and content tags (src/crossposting/model.py). Its
+# Crosspost decisions log OCR text length and content tags (src/crossposting/service.py). Their
 # top-N shifts by about one meme per post, so a meme logged in a recent top-N is likely picked
 # soon: describe it first. Mostly old pool memes the other tiers never reach. Then memes posted
 # to the channels since CROSSPOST_BACKFILL_SINCE, newest first: training rows for the v2 tags.

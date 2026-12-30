@@ -196,31 +196,6 @@ async def get_users_with_language(
     return await fetch_all(text(select_query).bindparams(language_code=language_code))
 
 
-async def get_users_inactive_since_days(days: int) -> list[int]:
-    """Users who have not been active for at least ``days`` days.
-
-    Excludes waitlist and anyone already marked blocked. Bound ``days`` so the
-    interval cannot come from a string-concatenated query.
-    """
-    if days < 1:
-        raise ValueError("days must be >= 1")
-    rows = await fetch_all(
-        text(
-            """
-            SELECT id AS user_id
-            FROM "user"
-            WHERE blocked_bot_at IS NULL
-              AND type NOT IN ('waitlist', 'blocked_bot')
-              AND last_active_at IS NOT NULL
-              AND last_active_at < NOW() - (:days * INTERVAL '1 day')
-            ORDER BY last_active_at DESC
-            """
-        ),
-        {"days": days},
-    )
-    return [row["user_id"] for row in rows]
-
-
 async def get_all_non_blocked_users() -> list[dict]:
     """Get all users with their bot content language (from user_language table).
 

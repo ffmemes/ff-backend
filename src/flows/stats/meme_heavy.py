@@ -23,10 +23,6 @@ async def calculate_meme_stats_heavy() -> None:
 
     await meme.calculate_meme_share_weight()
 
-    # channel_invited_count: bot starts from channel crosspost links (sc_% deep links).
-    # Separate from invited_count which only counts in-bot shares (s_% links).
-    await meme.calculate_channel_invited_count()
-
     # lr_smoothed + engagement_score: user baselines need each rater's whole
     # history, so this is one pass over user_meme_reaction (~1 min).
     await meme.calculate_meme_scores()

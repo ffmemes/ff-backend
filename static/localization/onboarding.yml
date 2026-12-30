@@ -40,36 +40,6 @@ onboarding.invitation_successful_alert:
     👏 {invited_user_name} बॉट में शामिल हुआ. +{reward_amount} 🍔
     बैलेंस: {balance} 🍔
 
-
-onboarding.invited_by_admin:
-  ru: |-
-    💎 Привет! Теперь и у тебя есть доступ. Быстрее жми /start
-  en: |-
-    💎 yoo! Welcome to Fast Food Memes bot. Click ➡️ /start
-  uk: |-
-    💎 Привіт! Тепер і у тебе є доступ. Швидше натискай ➡️ /start
-  es: |-
-    💎 ¡Hola! Ahora también tienes acceso. Haz clic en ➡️ /start
-  pt-br: |-
-    💎 Olá! Agora você também tem acesso. Clique em ➡️ /start
-  fr: |-
-    💎 Salut! Maintenant tu as aussi accès. Clique sur ➡️ /start
-  it: |-
-    💎 Ciao! Ora anche tu hai accesso. Clicca su ➡️ /start
-  de: |-
-    💎 Hallo! Jetzt hast du auch Zugang. Klicke auf ➡️ /start
-  uz: |-
-    💎 Salom! Endi sizga ham kirish berildi. ➡️ /start tugmasini bosing
-  fa: |-
-    💎 سلام! حالا شما هم دسترسی دارید. روی ➡️ /start کلیک کنید
-  ar: |-
-    💎 مرحبًا! الآن لديك أيضًا الوصول. انقر على ➡️ /start
-  tr: |-
-    💎 Merhaba! Artık senin de erişimin var. ➡️ /start'a tıkla
-  hi: |-
-    💎 नमस्ते! अब आपके पास भी पहुंच है। ➡️ /start पर क्लिक करें
-
-
 onboarding.pick_language:
   ru: |-
     Выбери язык мемов 👇

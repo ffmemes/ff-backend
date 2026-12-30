@@ -1,4 +1,3 @@
-import asyncio
 import logging
 from typing import Any
 
@@ -514,24 +513,3 @@ class CandidatesRetriever:
             raise ValueError(f"engine {engine} is not supported")
 
         return await self.engine_map[engine](user_id, limit, exclude_mem_ids, **kwargs)
-
-    async def get_candidates_dict(
-        self,
-        engines: list[str],
-        user_id: int,
-        limit: int = 10,
-        exclude_mem_ids: list[int] = [],
-    ) -> dict[str, list[dict[str, Any]]]:
-        tasks = {
-            engine: self.get_candidates(engine, user_id, limit, exclude_mem_ids)
-            for engine in engines
-        }
-        results = await asyncio.gather(*tasks.values(), return_exceptions=True)
-        out: dict[str, list[dict[str, Any]]] = {}
-        for engine, result in zip(engines, results):
-            if isinstance(result, BaseException):
-                logger.warning("engine %s failed for user %d", engine, user_id, exc_info=result)
-                out[engine] = []
-            else:
-                out[engine] = result
-        return out

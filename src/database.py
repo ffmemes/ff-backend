@@ -619,7 +619,7 @@ crossposting_decision_log = Table(
     ),
 )
 
-# Crosspost ranking model as data (src/crossposting/model.py); one active row per channel.
+# Crosspost ranking models as data; one active row per channel.
 crossposting_model = Table(
     "crossposting_model",
     metadata,
