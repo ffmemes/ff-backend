@@ -39,6 +39,10 @@ lint-check:
   docker compose exec app ruff check src/ tests/
   docker compose exec app ruff format --check src/ tests/
 
+# Fail on code-quality findings the base commit does not have; `just strict --debt`, `just strict --brief`.
+strict *args:
+  python3 scripts/strict.py {{args}}
+
 backup:
   docker compose exec app_db scripts/backup
 

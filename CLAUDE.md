@@ -45,7 +45,7 @@ just downgrade -1
 # Code quality — MUST run before every commit
 ruff check --fix src/ tests/
 ruff format src/ tests/
-# or: just lint
+python scripts/strict.py   # rules and fixes: docs/code-rules.md
 
 # Tests
 docker compose exec app pytest

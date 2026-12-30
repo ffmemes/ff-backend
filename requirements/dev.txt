@@ -1,5 +1,7 @@
 -r base.txt
 ruff==0.15.*
+mypy==2.5.*
+vulture==2.16.*
 pytest==9.2.*
 pytest-asyncio==1.4.*
 pytest-env==1.8.*

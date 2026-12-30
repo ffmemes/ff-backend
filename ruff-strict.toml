@@ -1,0 +1,33 @@
+extend = "pyproject.toml"
+preview = true
+extend-exclude = ["*.ipynb"]
+
+[lint]
+explicit-preview-rules = true
+select = ["ALL", "PLC2701", "PLR0914", "PLR1702"]
+ignore = [
+    "COM812", "ISC001", "E501",
+    "D", "DOC",
+    "ERA", "TD", "FIX",
+    "RUF001", "RUF002", "RUF003",
+    "EM", "TRY003", "TRY300",
+    "TC", "INP001", "CPY",
+    "S101", "S311", "SIM105", "RUF100", "PGH003", "PGH004",
+]
+
+[lint.per-file-ignores]
+"src/**" = ["ANN"]
+"src/tgbot/handlers/**" = ["ARG001"]
+"scripts/**" = ["T20", "S603", "S607"]
+"tests/**" = ["ANN", "ARG", "FBT", "PLC0415", "PLC2701", "PLR0913", "PLR0914", "PLR0915", "PLR2004", "S", "SLF001", "T20", "DTZ"]
+
+[lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[lint.flake8-tidy-imports.banned-api]
+"typing.cast".msg = "Give the value a real type where it is created."
+"typing.no_type_check".msg = "Fix the types."
+"os.environ".msg = "Read settings through src.config.settings."
+"os.getenv".msg = "Read settings through src.config.settings."
+"src.tgbot.service".msg = "Import from src.tgbot.repo.<module>."
+"src.tgbot.service.*".msg = "Import from src.tgbot.repo.<module>."
