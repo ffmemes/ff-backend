@@ -52,7 +52,7 @@ Cron definitions: `scripts/serve_flows.py`
 5. **Ad filter**: stop words + length > 200 chars (`src/storage/ads.py`)
 6. **Link cleanup**: removes @mentions / http / t.me from captions
 7. **Engagement filters (TG + VK)**: among latest 10 posts per source, promote top 5 by views; drop posts with views &lt; 30% of source median (when views &gt; 0)
-8. **Unload path**: `get_unloaded_tg_memes` / `get_unloaded_vk_memes` only `parsing_enabled`; retry `broken_content_link`, also with a stored file: Telegram refused it, so it is uploaded again
+8. **Unload path**: `get_unloaded_tg_memes` / `get_unloaded_vk_memes` only `parsing_enabled`; retry `broken_content_link`
 
 ## Status Progression
 

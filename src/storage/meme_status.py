@@ -67,13 +67,12 @@ async def move_source_memes(meme_source_id: int, old: MemeStatus, new: MemeStatu
     return result.rowcount
 
 
-async def retry_failed_downloads() -> None:
-    """Send memes without a stored file back to the upload queue, except Instagram ones."""
+async def retry_broken_memes() -> None:
+    """Give broken memes another try, except Instagram ones: their links never load again."""
     await execute(
         _move(
             MemeStatus.CREATED,
             meme.c.status == MemeStatus.BROKEN_CONTENT_LINK,
-            meme.c.telegram_file_id.is_(None),
             meme.c.meme_source_id == meme_source.c.id,
             meme_source.c.type != MemeSourceType.INSTAGRAM,
         )

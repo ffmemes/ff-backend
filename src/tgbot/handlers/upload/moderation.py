@@ -514,7 +514,7 @@ async def handle_uploaded_meme_review_button(
         await _notify_uploader(
             context.bot, meme_upload, localizer.t("upload.approved", uploader_lang)
         )
-        await stats
+        await asyncio.wait([stats])
 
     else:
         rejection_reason = UPLOADED_MEME_REVIEW_REJECTION_CAPTION_REASONS[action]

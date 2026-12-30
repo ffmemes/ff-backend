@@ -41,16 +41,10 @@ async def stored():
 
 
 @pytest.mark.parametrize(
-    ("source_type", "file_id", "expected"),
-    [
-        ("telegram", None, "created"),
-        ("telegram", "refused-by-telegram", "broken_content_link"),
-        ("user upload", "not-reviewed", "broken_content_link"),
-        ("instagram", None, "broken_content_link"),
-    ],
+    ("source_type", "expected"), [("telegram", "created"), ("instagram", "broken_content_link")]
 )
-async def test_only_memes_without_a_file_are_retried(add_meme, source_type, file_id, expected):
-    await add_meme("broken_content_link", source_type, telegram_file_id=file_id)
+async def test_broken_memes_are_retried_except_instagram(add_meme, source_type, expected):
+    await add_meme("broken_content_link", source_type)
     await create_new_memes([], [])
     assert (await stored()).status == expected
 

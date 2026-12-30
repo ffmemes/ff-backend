@@ -271,7 +271,8 @@ async def test_inline_ocr_duplicate_uses_dedup_resolver(monkeypatch):
     resolve_duplicate.assert_awaited_once_with(10002, 10000, reason="upload_ocr_text")
 
 
-async def test_approved_upload_goes_to_the_feed_and_pays_both(monkeypatch):
+@pytest.mark.parametrize("stats_error", [None, RuntimeError("stats are down")])
+async def test_approved_upload_goes_to_the_feed_and_pays_both(monkeypatch, stats_error):
     monkeypatch.setattr(moderation.settings, "UPLOADED_MEMES_REVIEW_CHAT_ID", "-100")
     update, message, query = _update(user_id=8, data="upload:42:review:approve")
     upload = {"id": 42, "user_id": 7, "message_id": 100}
@@ -280,7 +281,7 @@ async def test_approved_upload_goes_to_the_feed_and_pays_both(monkeypatch):
         "get_meme_id_by_upload_id": AsyncMock(return_value=99),
         "set_meme_status": AsyncMock(),
         "create_user_meme_reaction": AsyncMock(),
-        "calculate_meme_reactions_and_engagement": AsyncMock(),
+        "calculate_meme_reactions_and_engagement": AsyncMock(side_effect=stats_error),
         "pay_if_not_paid_with_alert": AsyncMock(),
         "_get_uploader_lang": AsyncMock(return_value="ru"),
         "_notify_uploader": AsyncMock(),

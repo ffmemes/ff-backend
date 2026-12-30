@@ -14,7 +14,7 @@ from src.database import (
     meme_source_candidate,
 )
 from src.storage.constants import MemeSourceType
-from src.storage.meme_status import retry_failed_downloads
+from src.storage.meme_status import retry_broken_memes
 from src.storage.parsers.schemas import (
     TgChannelPostParsingResult,
     VkGroupPostParsingResult,
@@ -554,4 +554,4 @@ async def create_new_memes(transformed_memes, memes_not_in_memes_table):
         )
         await execute(stmt)
 
-    await retry_failed_downloads()
+    await retry_broken_memes()

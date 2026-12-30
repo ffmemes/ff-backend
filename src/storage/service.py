@@ -291,8 +291,11 @@ async def update_meme(meme_id: int, **kwargs) -> dict[str, Any] | None:
 
 
 async def get_pending_memes(limit: int = 500) -> list[dict[str, Any]]:
+    """New memes to check and promote; user uploads are promoted only by a moderator."""
     select_query = (
         select(meme)
+        .join(meme_source, meme_source.c.id == meme.c.meme_source_id)
+        .where(meme_source.c.type != MemeSourceType.USER_UPLOAD)
         .where(meme.c.status == MemeStatus.CREATED)
         .where(meme.c.telegram_file_id.is_not(None))
         .order_by(meme.c.created_at.desc())
