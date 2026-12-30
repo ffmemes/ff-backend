@@ -181,6 +181,24 @@ async def test_excludes_memes_sent_long_ago(base_data, engine_name):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("engine_name", ALL_TESTABLE_ENGINES)
+async def test_memes_that_get_shared_go_first(base_data, engine_name):
+    async with engine.connect() as conn:
+        await conn.execute(text("UPDATE meme_stats SET engagement_score = 0.5"))
+        await conn.commit()
+        before = await retriever.get_candidates(engine_name, USER_ID, limit=50)
+        last = before[-1]["id"]
+        await conn.execute(
+            text("UPDATE meme_stats SET share_weight = 1.2 WHERE meme_id = :id"), {"id": last}
+        )
+        await conn.commit()
+
+    after = await retriever.get_candidates(engine_name, USER_ID, limit=50)
+    assert len(after) > 1
+    assert after[0]["id"] == last
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine_name", ALL_TESTABLE_ENGINES)
 async def test_has_correct_recommended_by(base_data, engine_name):
     results = await retriever.get_candidates(engine_name, USER_ID, limit=50)
     if len(results) == 0:
@@ -279,7 +297,7 @@ async def test_recently_liked_with_likes(base_data):
     recent = datetime.utcnow() - timedelta(hours=1)
     async with engine.connect() as conn:
         for uid in (10002, 10003):
-            for meme_id in (10002, 10003):
+            for meme_id in (10002, 10003, 10004):
                 await create_reaction(
                     conn,
                     user_id=uid,
@@ -296,9 +314,14 @@ async def test_recently_liked_with_likes(base_data):
             sent_at=recent - timedelta(days=400),
         )
         await conn.commit()
+        results = await retriever.get_candidates("recently_liked", USER_ID, limit=50)
+        assert [r["id"] for r in results] == [10004, 10002]
+
+        await conn.execute(text("UPDATE meme_stats SET share_weight = 1.2 WHERE meme_id = 10002"))
+        await conn.commit()
 
     results = await retriever.get_candidates("recently_liked", USER_ID, limit=50)
-    assert [r["id"] for r in results] == [10002]
+    assert [r["id"] for r in results] == [10002, 10004]
 
 
 @pytest.mark.asyncio

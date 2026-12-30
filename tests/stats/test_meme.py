@@ -22,6 +22,7 @@ from src.stats.meme import (
     calculate_meme_raw_impressions_stats,
     calculate_meme_reactions_and_engagement,
     calculate_meme_scores,
+    calculate_meme_share_weight,
 )
 
 
@@ -105,6 +106,7 @@ async def conn():
         yield conn
 
         await conn.execute(delete(meme_stats))
+        await conn.execute(delete(meme_raw_telegram))
         await conn.execute(delete(user_deep_link_log))
         await conn.execute(delete(user_meme_reaction))
         await conn.execute(delete(user_language))
@@ -186,6 +188,45 @@ async def test_incremental_stats_target_originals_of_recent_duplicates(conn: Asy
         select(meme_stats.c.meme_id, meme_stats.c.nlikes, meme_stats.c.ndislikes)
     )
     assert [(row["meme_id"], row["nlikes"], row["ndislikes"]) for row in rows] == [(1, 2, 0)]
+
+
+@pytest.mark.asyncio
+async def test_share_weight_counts_people_and_source_forwards(conn: AsyncConnection):
+    await conn.execute(insert(meme_stats), [{"meme_id": i} for i in range(1, 7)])
+    post = {"meme_source_id": 1, "url": "u", "date": datetime(2024, 1, 1), "views": 100}
+    await conn.execute(
+        insert(meme_raw_telegram),
+        [{"id": i, "post_id": i, "forwards": i * 5, **post} for i in range(1, 6)],
+    )
+    await conn.execute(
+        text("UPDATE meme SET status = 'duplicate', duplicate_of = 6 WHERE id = 5"),
+    )
+    await conn.execute(
+        insert(user_deep_link_log),
+        [
+            {"user_id": 1, "deep_link": "s_1_6"},  # own link
+            {"user_id": 1, "deep_link": "sc_6_tgchannelru"},
+            {"user_id": 2, "deep_link": "s_1_6"},
+            {"user_id": 2, "deep_link": "m_1_6"},
+            {"user_id": 3, "deep_link": "s_1_5"},  # copy of 6
+            {"user_id": 1, "deep_link": "pick_1_4_private"},
+            {"user_id": 1, "deep_link": "sent_1_4"},
+        ],
+    )
+    await conn.commit()
+
+    for _ in range(2):
+        await calculate_meme_share_weight()
+
+    rows = await fetch_all(select(meme_stats.c.meme_id, meme_stats.c.share_weight))
+    assert {r["meme_id"]: r["share_weight"] for r in rows} == {
+        1: 0.8,
+        2: 0.9,
+        3: 1.0,
+        4: 1.862,  # 1.1 * (1 + ln 2)
+        5: 1.0,
+        6: 2.099,  # 1 + ln 3
+    }
 
 
 @pytest.mark.asyncio

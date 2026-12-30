@@ -513,6 +513,7 @@ meme_stats = Table(
     Column("invited_count", Integer, nullable=False, server_default="0"),
     Column("lr_smoothed", Float, nullable=False, server_default="0"),
     Column("engagement_score", Float, nullable=False, server_default="0"),
+    Column("share_weight", Float, nullable=False, server_default="1"),
     Column(
         "updated_at",
         DateTime,

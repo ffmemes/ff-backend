@@ -152,6 +152,7 @@ async def best_uploaded_memes(
             * COALESCE((UMSS.nlikes + 1.) / (UMSS.nlikes + UMSS.ndislikes + 1.), 0.5)
             * {disliked_source_demote_sql()}
             * (MS.nlikes + 1.) / (MS.nlikes + MS.ndislikes + 1.)
+            * MS.share_weight
             NULLS LAST""",
         exclude_meme_ids=exclude_meme_ids,
     )
@@ -170,6 +171,7 @@ async def like_spread_and_recent_memes(
                 AND MS.raw_impr_rank = 0""",
         order_by=f"""-1
             * (MS.nlikes - MS.ndislikes) / (MS.nmemes_sent + 1.)
+            * MS.share_weight
             * {disliked_source_demote_sql()}""",
         exclude_meme_ids=exclude_meme_ids,
     )
@@ -190,7 +192,7 @@ async def _get_lr_smoothed_candidates(
     """
     Uses the following score to rank memes
 
-    score = Like Rate Smoothed * User-Source Like Rate
+    score = Like Rate Smoothed * User-Source Like Rate * Share Weight
 
     Args:
         min_sends: minimum nmemes_sent to filter for statistical confidence.
@@ -208,7 +210,8 @@ async def _get_lr_smoothed_candidates(
         order_by=f"""-1
             * COALESCE((UMSS.nlikes + 1.) / (UMSS.nlikes + UMSS.ndislikes + 1.), 0.5)
             * {disliked_source_demote_sql()}
-            * MS.lr_smoothed""",
+            * MS.lr_smoothed
+            * CASE WHEN MS.lr_smoothed > 0 THEN MS.share_weight ELSE 1 END""",
         exclude_meme_ids=exclude_meme_ids,
     )
     params = _build_params(user_id, limit, exclude_meme_ids, recommended_by=recommended_by)
@@ -268,7 +271,8 @@ async def get_es_ranked(
         order_by=f"""-1
             * COALESCE((UMSS.nlikes + 1.) / (UMSS.nlikes + UMSS.ndislikes + 1.), 0.5)
             * {disliked_source_demote_sql()}
-            * MS.engagement_score""",
+            * MS.engagement_score
+            * MS.share_weight""",
         exclude_meme_ids=exclude_meme_ids,
     )
     params = _build_params(user_id, limit, exclude_meme_ids, recommended_by="es_ranked")
@@ -296,7 +300,7 @@ async def goat(
             * MS.lr_smoothed
             * (MS.nlikes + MS.ndislikes)::float / (MS.nmemes_sent + 1)
             * CASE WHEN MS.sec_to_react BETWEEN 2 AND 10 THEN 1 ELSE 0.6 END
-            * CASE WHEN MS.invited_count > 0 THEN 1 ELSE 0.8 END
+            * MS.share_weight
             * CASE WHEN MS.raw_impr_rank < 1 THEN 1 ELSE 0.8 END
             * (MSS.nlikes + MSS.ndislikes)::float / (MSS.nmemes_sent_events + 1.)
             * (UMSS.nlikes + 1.)::float / (UMSS.nlikes + UMSS.ndislikes + 1.)
@@ -357,7 +361,10 @@ async def get_recently_liked(
             AND R.meme_id IS NULL
             {exclude_meme_ids_sql_filter(exclude_meme_ids)}
         -- Prefer non-disliked sources first (demote mult 1.0 before 0.15)
-        ORDER BY {disliked_source_demote_sql()} DESC, M.id DESC
+        ORDER BY
+            {disliked_source_demote_sql()} DESC
+            , COALESCE(MS.share_weight, 1) DESC
+            , M.id DESC
         LIMIT :limit
     """
     return await fetch_all(text(query), _build_params(user_id, limit, exclude_meme_ids))
