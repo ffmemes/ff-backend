@@ -155,8 +155,6 @@ SCORE_VERSION = {
     "v4qf": 11,
     "v2t": 12,
 }
-# ... when the active crossposting_model ranked the pick (decision_log.policy = model_topN_v1).
-MODEL_SCORE_VERSION = 10
 
 PRESELECT = {"tgchannelru": "v4q", "tgchannelen": "v2"}
 LIVE = {"tgchannelru": "v4q", "tgchannelen": "v2"}
