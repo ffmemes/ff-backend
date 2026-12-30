@@ -887,11 +887,19 @@ async def test_gate_on_missing_nsessions_treated_as_zero():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("nmemes_sent", "queue_length", "expected_limit"),
-    [(4, 4, None), (4, 3, 5), (29, 8, None), (30, 8, 15), (30, 9, None)],
+    ("nmemes_sent", "queue_length", "queue_age", "expected_limit"),
+    [
+        (4, 4, 60, None),
+        (4, 3, 60, 5),
+        (29, 8, 60, None),
+        (30, 8, 60, 15),
+        (30, 9, 60, None),
+        (4, 4, 3600, 5),
+        (30, 20, 3600, 15),
+    ],
 )
-async def test_new_users_refill_late_so_the_plan_sees_their_reactions(
-    nmemes_sent, queue_length, expected_limit
+async def test_queue_is_refilled_when_low_and_replaced_after_a_pause(
+    nmemes_sent, queue_length, queue_age, expected_limit
 ):
     queue = "src.recommendations.meme_queue"
     with (
@@ -903,6 +911,7 @@ async def test_new_users_refill_late_so_the_plan_sees_their_reactions(
             new_callable=AsyncMock,
             return_value=queue_length,
         ),
+        patch(f"{queue}.redis.get_meme_queue_age_by_key", AsyncMock(return_value=queue_age)),
         patch(f"{queue}.generate_recommendations", new_callable=AsyncMock) as generate,
     ):
         assert await check_queue(TEST_USER_ID)
@@ -910,7 +919,9 @@ async def test_new_users_refill_late_so_the_plan_sees_their_reactions(
     if expected_limit is None:
         generate.assert_not_awaited()
     else:
-        generate.assert_awaited_once_with(TEST_USER_ID, limit=expected_limit)
+        generate.assert_awaited_once_with(
+            TEST_USER_ID, limit=expected_limit, replace_queue=queue_age == 3600
+        )
 
 
 @pytest.mark.asyncio

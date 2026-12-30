@@ -117,6 +117,7 @@ ENGINES_INNER_JOIN_UMSS = [
 ]
 
 ALL_TESTABLE_ENGINES = ENGINES_LEFT_JOIN_UMSS + ENGINES_INNER_JOIN_UMSS
+COLD_START_ENGINES = ["cold_start_explore", "cold_start_adapt"]
 
 
 retriever = CandidatesRetriever()
@@ -152,6 +153,30 @@ async def test_excludes_recently_sent_unreacted_memes(base_data, engine_name):
     results = await retriever.get_candidates(engine_name, USER_ID, limit=50)
     result_ids = {r["id"] for r in results}
     assert 10012 not in result_ids, f"{engine_name} returned recently sent unreacted meme"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine_name", ALL_TESTABLE_ENGINES + COLD_START_ENGINES)
+async def test_excludes_memes_sent_long_ago(base_data, engine_name):
+    long_ago = datetime.utcnow() - timedelta(days=400)
+    async with engine.connect() as conn:  # good enough for the pickiest engines
+        await conn.execute(
+            text(
+                "UPDATE meme_stats SET engagement_score = 0.5, nlikes = 40, nmemes_sent = 60"
+                " WHERE meme_id BETWEEN 10001 AND 10012"
+            )
+        )
+        await conn.commit()
+    before = await retriever.get_candidates(engine_name, USER_ID, limit=50)
+    seen, *unseen = [r["id"] for r in before]
+    async with engine.connect() as conn:
+        await create_reaction(
+            conn, user_id=USER_ID, meme_id=seen, reaction_id=None, sent_at=long_ago
+        )
+        await conn.commit()
+
+    after = await retriever.get_candidates(engine_name, USER_ID, limit=50)
+    assert {r["id"] for r in after} == set(unseen)
 
 
 @pytest.mark.asyncio
@@ -216,7 +241,7 @@ async def test_best_uploaded_memes_only_from_user_upload_source(base_data):
 
 @pytest.mark.asyncio
 async def test_goat_returns_results_with_user_source_stats(base_data):
-    """User 10001 has user_meme_source_stats -> goat SCORES CTE resolves correctly."""
+    """User 10001 has user_meme_source_stats -> goat returns memes."""
     results = await retriever.get_candidates("goat", USER_ID, limit=50)
     assert len(results) > 0
     for r in results:
@@ -227,7 +252,7 @@ async def test_goat_returns_results_with_user_source_stats(base_data):
 
 @pytest.mark.asyncio
 async def test_goat_empty_without_user_source_stats(base_data):
-    """User 10004 has no user_meme_source_stats -> goat uses INNER JOIN -> empty."""
+    """User 10004 has no user_meme_source_stats -> goat is empty."""
     results = await retriever.get_candidates("goat", 10004, limit=50)
     assert len(results) == 0
 
@@ -238,19 +263,26 @@ async def test_recently_liked_with_likes(base_data):
     recent = datetime.utcnow() - timedelta(hours=1)
     async with engine.connect() as conn:
         for uid in (10002, 10003):
-            await create_reaction(
-                conn,
-                user_id=uid,
-                meme_id=10002,
-                reaction_id=1,
-                sent_at=recent,
-                reacted_at=recent + timedelta(seconds=3),
-            )
+            for meme_id in (10002, 10003):
+                await create_reaction(
+                    conn,
+                    user_id=uid,
+                    meme_id=meme_id,
+                    reaction_id=1,
+                    sent_at=recent,
+                    reacted_at=recent + timedelta(seconds=3),
+                )
+        await create_reaction(
+            conn,
+            user_id=USER_ID,
+            meme_id=10003,
+            reaction_id=None,
+            sent_at=recent - timedelta(days=400),
+        )
         await conn.commit()
 
     results = await retriever.get_candidates("recently_liked", USER_ID, limit=50)
-    assert len(results) > 0
-    assert any(r["id"] == 10002 for r in results)
+    assert [r["id"] for r in results] == [10002]
 
 
 @pytest.mark.asyncio

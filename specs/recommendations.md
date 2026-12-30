@@ -7,6 +7,7 @@ User reacts -> handle_reaction() -> update_user_meme_reaction()
     -> next_message() -> pop from Redis queue
     -> if queue low (<= 8) -> generate_recommendations(limit=15)
        new users (< 30 sent): queue <= 3, limit=5
+       last batch older than 30 minutes: the new batch replaces the queue
     -> select engines by user maturity -> asyncio.gather()
     -> blend() -> space_by_source() -> push to Redis LIST (TTL 1h)
     -> one row in recommendation_batch
@@ -28,7 +29,7 @@ Key files:
 | `text_light_lr_smoothed` | Same as `lr_smoothed`, but excludes OCR text above 30 words |
 | `like_spread_and_recent_memes` | High like rate + recent + reach diversity |
 | `recently_liked` | Memes from sources the user recently liked |
-| `goat` | All-time best memes by like rate (see [TODOS.md](../TODOS.md) for per-user recency filter) |
+| `goat` | All-time best memes by like rate |
 | `es_ranked` | Ranked by engagement_score (time-weighted, accounts for skips). See `experiment-2026-03-16-es-ranked` (archived) |
 | `cold_start_explore` | Broad exploration for new users (<30 memes) |
 | `cold_start_adapt` | Adapts to early reactions. See `experiment-2026-03-20-adaptive-cold-start` (archived) |
@@ -63,15 +64,6 @@ A source comes back only after `SOURCE_GAP = 3` memes from other sources. `space
 Realtime performance data is not stored in Postgres. Queue payloads stay backwards-compatible, with diagnostics carried out-of-band from Redis queue entries. A future Grafana/Prometheus adapter can attach at the diagnostics seam without changing recommendation behavior.
 
 ## Known Bugs
-
-### 1. SQL Injection (HIGH)
-All engines use f-string interpolation: `f"... user_id = {user_id} ..."`. Must parameterize. See [issues.md](issues.md).
-
-### 2. Dead code: generate_cold_start_recommendations()
-`meme_queue.py` — function exists but is never called. `generate_recommendations()` has its own cold-start path.
-
-### 3. Post-pop dedup is wasteful (LOW)
-`next_message.py` pops meme from queue, then checks DB if user already reacted. Up to 10 DB queries per meme delivery. Should filter at enqueue time.
 
 Resolved bugs (kept for history): random_seed=42 (fixed: per-user seed), Redis SET loses order (fixed: uses LIST now), queue threshold too low (fixed: threshold=8, batch=15).
 
