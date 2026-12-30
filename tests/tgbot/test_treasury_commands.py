@@ -33,6 +33,7 @@ async def test_kitchen_uses_russian_when_ru_enabled(monkeypatch) -> None:
         "кто-то нажал ссылку под мемом, которым ты поделился: "
         f"{PAYOUTS[TrxType.MEME_SHARED]} 🍔 раз в день" in caption
     )
+    assert "Потратить" not in caption  # nothing to spend burgers on yet
 
 
 @pytest.mark.asyncio

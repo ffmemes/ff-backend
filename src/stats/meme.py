@@ -391,7 +391,7 @@ async def calculate_meme_invited_count():
             WHERE
                 deep_link IS NOT NULL
                 AND deep_link LIKE ANY (ARRAY['m\\_%\\_%', 's\\_%\\_%'])
-                AND deep_link ~ '^[ms]_[0-9]+_[0-9]+$'
+                AND deep_link ~ '^[ms]_[0-9]{1,18}_[0-9]{1,9}$'
         ),
         AFFECTED_MEMES AS (
             SELECT M.id AS meme_id

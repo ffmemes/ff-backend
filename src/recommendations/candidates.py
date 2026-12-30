@@ -362,7 +362,9 @@ async def get_recently_liked(
         -- Prefer non-disliked sources first (demote mult 1.0 before 0.15)
         ORDER BY
             {disliked_source_demote_sql()} DESC
-            , COALESCE(MS.share_weight, 1) DESC
+            -- shared memes first, rarely forwarded ones last, the rest from the newest
+            , CASE WHEN MS.share_weight BETWEEN 1 AND 1.2 THEN 1
+                ELSE COALESCE(MS.share_weight, 1) END DESC
             , M.id DESC
         LIMIT :limit
     """

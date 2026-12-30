@@ -66,3 +66,22 @@ async def test_broken_callback_query_continues_the_feed() -> None:
 
     update.callback_query.answer.assert_awaited_once()
     handle_start.assert_awaited_once_with(update, context)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("known", [True, False])
+async def test_username_text_from_a_regular_user_continues_the_feed(monkeypatch, known):
+    from src.tgbot.exceptions import UserNotFound
+    from src.tgbot.handlers.admin import user_info
+
+    lookup = AsyncMock(return_value={"type": "user"})
+    if not known:
+        lookup.side_effect = UserNotFound(1)
+    handle_start = AsyncMock()
+    monkeypatch.setattr(user_info, "get_user_info", lookup)
+    monkeypatch.setattr(user_info, "handle_start", handle_start)
+    update, context = _private_message("@someone"), SimpleNamespace()
+
+    await user_info.handle_show_user_info(update, context)
+
+    handle_start.assert_awaited_once_with(update, context)

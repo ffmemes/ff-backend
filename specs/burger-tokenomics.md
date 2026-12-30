@@ -77,7 +77,7 @@ Code:
 
 ### `/kitchen`
 
-Private chat only. Explains how to earn and spend burgers. It also sends the
+Private chat only. Explains how to earn burgers. It also sends the
 current explainer video when `KITCHEN_EXPLAINER_VIDEO_FILE_ID` is configured.
 
 Localization rule: if `user_language` contains `ru`, show Russian copy. Otherwise

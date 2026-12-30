@@ -6,7 +6,9 @@ from telegram.ext import (
 
 from src.stats.user import calculate_inviter_stats, calculate_user_stats
 from src.tgbot.constants import UserType
+from src.tgbot.exceptions import UserNotFound
 from src.tgbot.handlers.admin.service import delete_user, get_user_by_tg_username
+from src.tgbot.handlers.start import handle_start
 from src.tgbot.handlers.stats.stats import get_user_stats_report
 from src.tgbot.handlers.treasury.service import get_user_balance
 from src.tgbot.user_info import get_user_info, update_user_info_cache
@@ -17,16 +19,18 @@ DELETE_USER_DATA_CONFIRMATION_CALLBACK = "user_delete_confirm"
 async def handle_show_user_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message is None:
         return
+    try:
+        user = await get_user_info(update.effective_user.id)
+        is_admin = user["type"] == UserType.ADMIN
+    except UserNotFound:
+        is_admin = False
+    if not is_admin:  # any other text continues the feed, this one too
+        return await handle_start(update, context)
+
     await context.bot.send_chat_action(
         chat_id=update.effective_user.id,
         action="typing",
     )
-
-    """Sends you the meme by it's id"""
-    user = await get_user_info(update.effective_user.id)
-    if user["type"] != UserType.ADMIN:
-        return
-
     username = update.message.text[1:].strip().lower()
     selected_user = await get_user_by_tg_username(username)
     if selected_user is None:

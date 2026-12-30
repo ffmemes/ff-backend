@@ -20,22 +20,26 @@ product changes shipped without a split. Add the result under the entry on its c
 - 0.8, 0.9, 1.0, 1.1 or 1.2 by the fifth of forwards per view, 1 when unknown (42% of sends: VK, uploads, posts younger than a day or two);
 - times 1 + ln(1 + people who pressed Share or came through the link): 1.7 for one person, 2.1 for two. A merged copy counts for its original.
 
-`recently_liked` had no score and gave the newest memes; it now gives the highest weight first, then the newest. The two cold start engines and retention pushes are not changed.
+`recently_liked` had no score and gave the newest memes. It now gives memes that somebody shared first, the two lowest fifths last, and the rest from the newest as before: new memes, VK and uploads have no forward count and must not lose their place. The two cold start engines and retention pushes are not changed.
 
 **Replayed on 24 active users** (top 15 of each engine): expected people per 1,000 sends 0.07 to 0.09 before, 0.18 to 0.41 after, 0.10 for `goat`; the engine's own score keeps 92 to 98%.
 
-**The price.** The newest memes wait for their forward count before `recently_liked` prefers them.
+**The price.** Memes without a forward count (VK, uploads, the newest posts) lose places to the top two fifths in the other engines. An author can lift an own upload by pressing Share once.
+
+**Fixed on the way.** A hand-typed link with a too long meme number stopped the hourly stats job until its row was deleted. Nobody had sent one yet.
 
 **Check on 2027-01-27**
 
 | Metric, 28 days, regular users | Before | Expected |
 |---|---|---|
-| Feed memes from the top fifth by forwards, of those with a known count | 20% | 40% or more |
+| Feed memes from the top fifth by forwards, of those with a known count | 20% | 30% or more |
 | Feed memes that had brought or been shared by someone | 0.9% | 4% or more |
-| Feed like rate, `python scripts/ff.py ab 2026-12-31` | same people before | not lower by more than 1 pp beyond the placebo |
+| Feed like rate, `python scripts/ff.py ab 2026-12-30 --days 28` | same people before | not lower by more than 1 pp beyond the placebo |
+| Like rate by engine: `lr_smoothed`, `recently_liked`, `best_uploaded_memes`, `like_spread_and_recent`, `es_ranked` | 50.9, 46.0, 45.8, 48.5, 50.4% | none lower by more than 2 pp |
+| Feed memes without a forward count | 42% | not below 30% |
 | People who came through a meme link | 17 (26 clicks) | more; 30 would be a clear sign, under 30 says nothing |
 
-If the like rate falls, bring `recently_liked` back to the newest first.
+The fresh queue and the return of `goat` (entry below) shipped the same evening, so the total like rate shows all three together. The rows by engine tell them apart: if one of these engines falls, take the weight out of that engine.
 
 ## 2026-12-30: only unseen memes are picked, a new session gets a fresh queue
 

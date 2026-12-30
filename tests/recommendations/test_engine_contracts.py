@@ -198,6 +198,17 @@ async def test_memes_that_get_shared_go_first(base_data, engine_name):
 
 
 @pytest.mark.asyncio
+async def test_share_weight_does_not_push_down_a_meme_with_a_negative_score(base_data):
+    async with engine.connect() as conn:
+        await conn.execute(text("UPDATE meme_stats SET lr_smoothed = -0.2"))
+        await conn.execute(text("UPDATE meme_stats SET share_weight = 2 WHERE meme_id = 10001"))
+        await conn.commit()
+
+    results = await retriever.get_candidates("lr_smoothed", USER_ID, limit=50)
+    assert results[0]["id"] == 10001
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("engine_name", ALL_TESTABLE_ENGINES)
 async def test_has_correct_recommended_by(base_data, engine_name):
     results = await retriever.get_candidates(engine_name, USER_ID, limit=50)
@@ -301,11 +312,20 @@ async def test_recently_liked_with_likes(base_data):
         results = await retriever.get_candidates("recently_liked", USER_ID, limit=50)
         assert [r["id"] for r in results] == [10004, 10002]
 
-        await conn.execute(text("UPDATE meme_stats SET share_weight = 1.2 WHERE meme_id = 10002"))
-        await conn.commit()
-
-    results = await retriever.get_candidates("recently_liked", USER_ID, limit=50)
-    assert [r["id"] for r in results] == [10002, 10004]
+        # 10002 is older: only a shared meme passes a newer one, a rarely forwarded one waits
+        for old, new, expected in (
+            (1.2, 1, [10004, 10002]),
+            (1.7, 1, [10002, 10004]),
+            (1, 0.9, [10002, 10004]),
+        ):
+            for meme_id, weight in ((10002, old), (10004, new)):
+                await conn.execute(
+                    text("UPDATE meme_stats SET share_weight = :w WHERE meme_id = :id"),
+                    {"w": weight, "id": meme_id},
+                )
+            await conn.commit()
+            results = await retriever.get_candidates("recently_liked", USER_ID, limit=50)
+            assert [r["id"] for r in results] == expected
 
 
 @pytest.mark.asyncio
