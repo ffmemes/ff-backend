@@ -4,6 +4,35 @@ What we saw, what we decided, how we will know it worked. Newest first.
 A/B tests live in [`experiments/`](../../experiments/README.md); this file is for
 product changes shipped without a split. Add the result under the entry on its check date.
 
+## 2026-12-30: only unseen memes are picked, a new session gets a fresh queue
+
+**Trigger.** Dan: a meme the person has already seen must not even get into the queue, and every new session should use what the last one taught us.
+
+**Observed** (production, 2026-12-27 to 12-30)
+
+- `goat`, the all-time best memes, looked back only 30 days for "already seen". 5,266 of its 5,519 queued memes were already seen and were thrown away when taken. The best memes of the bot were 402 of about 130k sends in a week, with a like rate of 61%.
+- Since the queue lives 48 hours (2026-12-23), 21% of the memes shown to regular users were picked more than an hour before.
+
+**Decided**
+
+1. `goat` uses the same filter as every other engine: no meme that was ever sent to this person. The query also got faster (20 to 70 ms on eight active users). Every engine now has a test with a meme sent 400 days ago.
+2. If the last batch is older than 30 minutes, the pause that splits sessions, the queue is replaced by a new batch. The first meme after a pause still comes from the old queue, so nobody waits; the new batch is picked while the person looks at it. If nothing new is found, the old queue stays.
+
+**The price.** `goat` can take up to 7 to 10% of the feed of active users instead of 0.3%, so the readouts of 2027-01-05 and 2027-01-06 below should use data up to 2026-12-30.
+
+**Check on 2027-01-13**
+
+| Metric | Before | Expected |
+|---|---|---|
+| Queued `goat` memes already seen | 95% | under 2% |
+| `goat` share of regular sends, like rate | 0.3%, 61% | 4% or more, at least 45% |
+| Shown memes picked over an hour before | 21% | under 5% |
+| Like rate of memes 2 to 9 of a session minus memes 10 to 40, same people (87 regular users, 7 days) | +2.2 ± 0.6 pp | not lower |
+| Regular-user feed like rate, `python scripts/ff.py ab 2026-12-30` | same people before | not lower by more than 1 pp beyond the placebo |
+| Taps over 800 ms after a pause of 1 to 48 hours | see 2027-01-06 | no change |
+
+If the like rate falls, lower the `goat` weight in `src/feed_turn/planner.py` first.
+
 ## 2026-12-30: the word "мемы" in the bot name
 
 **Trigger.** Fewer people find the bot by themselves: 239 a month without a link in the first half of 2025, 82 a month in September to December 2026. The Russian name was "Фаст Фуд Мемес", without the plain word "мемы".

@@ -275,3 +275,23 @@ async def test_generate_excludes_already_queued(queue_user):
     all_memes = await redis.get_all_memes_in_queue_by_key(queue_key)
     ids = [m["id"] for m in all_memes]
     assert len(ids) == len(set(ids)), "Queue contains duplicate IDs"
+
+
+@pytest.mark.asyncio
+async def test_replace_queue_drops_old_memes_only_when_there_are_new_ones(queue_user):
+    queue_key = redis.get_meme_queue_key(QUEUE_USER)
+    await redis.add_memes_to_queue_by_key(queue_key, [_meme(20001), _meme(20002)])
+    assert await redis.get_meme_queue_age_by_key(queue_key) == 0
+    await redis.redis_client.expire(queue_key, redis.MEME_QUEUE_TTL - 3600)
+    assert await redis.get_meme_queue_age_by_key(queue_key) == 3600
+
+    async def rebuild(candidates):
+        stub = _make_stub_retriever({"lr_smoothed": candidates, "best_uploaded_memes": []})
+        await generate_recommendations(
+            QUEUE_USER, limit=5, nmemes_sent=40, retriever=stub, replace_queue=True
+        )
+        return {m["id"] for m in await redis.get_all_memes_in_queue_by_key(queue_key)}
+
+    assert await rebuild([]) == {20001, 20002}
+    assert await rebuild([_meme(20002), _meme(20003)]) == {20002, 20003}
+    assert await redis.get_meme_queue_age_by_key(queue_key) == 0
