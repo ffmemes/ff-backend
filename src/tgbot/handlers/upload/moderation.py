@@ -26,15 +26,15 @@ from src.storage.deduplication import (
     find_duplicate_by_ocr_text,
     resolve_duplicate,
 )
-from src.storage.service import update_meme
+from src.storage.meme_status import set_meme_status
 from src.storage.upload import download_meme_content_from_tg, upload_meme_content_to_tg
 from src.storage.watermark import add_watermark_to_meme_content
 from src.tgbot.handlers.treasury.constants import TrxType
 from src.tgbot.handlers.treasury.payments import pay_if_not_paid_with_alert
 from src.tgbot.handlers.upload.constants import SUPPORTED_LANGUAGES
 from src.tgbot.handlers.upload.service import (
+    get_meme_id_by_upload_id,
     get_meme_raw_upload_by_id,
-    update_meme_by_upload_id,
 )
 from src.tgbot.service import get_tg_user_by_id
 from src.tgbot.user_info import get_user_info
@@ -255,7 +255,7 @@ async def _uploaded_meme_auto_review(
             contexts=observability_context,
             error=exc,
         )
-        await update_meme(meme["id"], status=MemeStatus.BROKEN_CONTENT_LINK)
+        await set_meme_status(meme["id"], MemeStatus.BROKEN_CONTENT_LINK)
         localization_key = (
             "upload.file_too_big"
             if failure_kind == "telegram_file_too_big"
@@ -306,10 +306,7 @@ async def _uploaded_meme_auto_review(
         return await _reject_duplicate_upload(bot, meme_upload, stored_duplicate, uploader_lang)
 
     logging.info(f"Updating meme {meme['id']} status to WAITING_REVIEW")
-    meme = await update_meme(
-        meme["id"],
-        status=MemeStatus.WAITING_REVIEW,
-    )
+    meme = await set_meme_status(meme["id"], MemeStatus.WAITING_REVIEW)
 
     # Inline OCR + trigram dedup. Auto-reject on duplicate, else fall through to manual review.
     meme, ocr_duplicate = await _deduplicate_upload_via_ocr(meme)
@@ -462,19 +459,18 @@ async def handle_uploaded_meme_review_button(
 
     await update.callback_query.answer()
 
-    meme = await update_meme_by_upload_id(
-        upload_id,
-        status=(MemeStatus.OK if _is_uploaded_meme_approve_action(action) else MemeStatus.REJECTED),
-    )
+    meme_id = await get_meme_id_by_upload_id(upload_id)
+    approved = _is_uploaded_meme_approve_action(action)
+    await set_meme_status(meme_id, MemeStatus.OK if approved else MemeStatus.REJECTED)
 
     await pay_if_not_paid_with_alert(
         context.bot,
         update.effective_user.id,
         TrxType.MEME_UPLOAD_REVIEWER,
-        external_id=str(meme["id"]),
+        external_id=str(meme_id),
     )
 
-    if _is_uploaded_meme_approve_action(action):
+    if approved:
         new_caption = prev_caption + "\n✅ Approved by {}".format(update.effective_user.name)
         if (
             update.callback_query.message.caption != new_caption
@@ -491,7 +487,7 @@ async def handle_uploaded_meme_review_button(
 
         await create_user_meme_reaction(  # author auto like for the uploaded meme
             meme_upload["user_id"],
-            meme["id"],
+            meme_id,
             "uploaded_meme",
             reaction_id=1,
             reacted_at=datetime.utcnow(),
@@ -499,25 +495,26 @@ async def handle_uploaded_meme_review_button(
 
         await create_user_meme_reaction(  # moderator auto like for the uploaded meme
             update.effective_user.id,
-            meme["id"],
+            meme_id,
             "uploaded_meme",
             reaction_id=1,
             reacted_at=datetime.utcnow(),
         )
 
-        asyncio.create_task(calculate_meme_reactions_and_engagement(meme_ids=[meme["id"]]))
+        stats = asyncio.create_task(calculate_meme_reactions_and_engagement(meme_ids=[meme_id]))
 
         await pay_if_not_paid_with_alert(
             context.bot,
             meme_upload["user_id"],
             TrxType.MEME_UPLOADER,
-            external_id=str(meme["id"]),
+            external_id=str(meme_id),
         )
 
         uploader_lang = await _get_uploader_lang(meme_upload["user_id"])
         await _notify_uploader(
             context.bot, meme_upload, localizer.t("upload.approved", uploader_lang)
         )
+        await asyncio.wait([stats])
 
     else:
         rejection_reason = UPLOADED_MEME_REVIEW_REJECTION_CAPTION_REASONS[action]

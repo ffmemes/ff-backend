@@ -60,14 +60,14 @@ async def test_uploader_hears_about_a_failed_telegram_download(error, text, fail
             "get_user_info",
             new=AsyncMock(return_value={"interface_lang": "en"}),
         ),
-        patch.object(moderation, "update_meme", new=AsyncMock()) as update_meme,
+        patch.object(moderation, "set_meme_status", new=AsyncMock()) as set_status,
         patch.object(moderation, "_notify_uploader", new=AsyncMock()) as notify,
         patch.object(moderation, "capture_handled_issue") as capture_issue,
         patch.object(moderation, "capture_handled_exception") as capture_exception,
     ):
         await uploaded_meme_auto_review(meme, meme_upload, AsyncMock())
 
-    update_meme.assert_awaited_once_with(12003, status=MemeStatus.BROKEN_CONTENT_LINK)
+    set_status.assert_awaited_once_with(12003, MemeStatus.BROKEN_CONTENT_LINK)
     notify.assert_awaited_once()
     assert text in notify.await_args.args[2]
     capture_issue.assert_called_once()

@@ -11,11 +11,11 @@ from src.storage.constants import MemeStatus, MemeType
 async def test_upload_meme_content_bad_request_captures_sentry_context(monkeypatch):
     telegram_error = BadRequest("Photo_invalid_dimensions")
     store_upload = AsyncMock(side_effect=telegram_error)
-    update_meme = AsyncMock()
+    set_status = AsyncMock()
     capture_failure = Mock()
 
     monkeypatch.setattr(upload, "_upload_meme_content_to_tg", store_upload)
-    monkeypatch.setattr(upload, "update_meme", update_meme)
+    monkeypatch.setattr(upload, "set_meme_status", set_status)
     monkeypatch.setattr(upload, "capture_telegram_storage_upload_failure", capture_failure)
     monkeypatch.setattr(upload.asyncio, "sleep", AsyncMock())
 
@@ -34,7 +34,7 @@ async def test_upload_meme_content_bad_request_captures_sentry_context(monkeypat
         meme_type=MemeType.IMAGE,
         content=b"image-bytes",
     )
-    update_meme.assert_awaited_once_with(101, status=MemeStatus.BROKEN_CONTENT_LINK)
+    set_status.assert_awaited_once_with(101, MemeStatus.BROKEN_CONTENT_LINK)
     capture_failure.assert_called_once_with(
         meme,
         reason="bad_request",

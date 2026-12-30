@@ -26,9 +26,8 @@ async def test_final_meme_pipeline_deduplicates_batch_before_ok_promotion(monkey
         calls.append(("dedup", meme["id"]))
         return DeduplicationResult(meme["id"])
 
-    async def fake_update_ready(meme_ids):
-        calls.append(("promote", meme_ids))
-        return [{"id": meme_ids[0]}]
+    async def fake_promote(meme_id):
+        calls.append(("promote", meme_id))
 
     async def fake_sweep():
         calls.append(("sweep",))
@@ -38,11 +37,11 @@ async def test_final_meme_pipeline_deduplicates_batch_before_ok_promotion(monkey
     monkeypatch.setattr(memes, "get_pending_memes", AsyncMock(return_value=pending_memes))
     monkeypatch.setattr(memes, "analyse_meme_caption", fake_analyse)
     monkeypatch.setattr(memes, "deduplicate_pending_meme", fake_deduplicate)
-    monkeypatch.setattr(memes, "update_meme_status_of_ready_memes", fake_update_ready)
+    monkeypatch.setattr(memes, "promote_if_ready", fake_promote)
     monkeypatch.setattr(memes, "sweep_file_id_duplicates", fake_sweep)
 
     await memes.final_meme_pipeline.fn()
 
     # The first copy is live before the second is compared with it.
-    order = [("dedup", 10001), ("promote", [10001]), ("dedup", 10002), ("promote", [10002])]
+    order = [("dedup", 10001), ("promote", 10001), ("dedup", 10002), ("promote", 10002)]
     assert [c for c in calls if c[0] in ("dedup", "promote", "sweep")] == [*order, ("sweep",)]

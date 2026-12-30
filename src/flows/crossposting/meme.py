@@ -15,8 +15,8 @@ from src.crossposting.service import (
 from src.flows.crossposting.stats_collector import refresh_crosspost_message_stats
 from src.flows.hooks import notify_telegram_on_failure
 from src.storage.constants import MemeStatus
+from src.storage.meme_status import set_meme_status
 from src.storage.schemas import MemeData
-from src.storage.service import update_meme
 from src.tgbot.bot import bot
 from src.tgbot.constants import (
     TELEGRAM_CHANNEL_EN_CHAT_ID,
@@ -241,7 +241,7 @@ async def post_meme_to_tgchannelen():
         caption_text=caption_text,
         score_version=decision["score_version"],
     )
-    await update_meme(next_meme.id, status=MemeStatus.PUBLISHED)
+    await set_meme_status(next_meme.id, MemeStatus.PUBLISHED)
     await _safe_refresh_crosspost_stats(Channel.TG_CHANNEL_EN, next_meme.id, msg.message_id, logger)
 
     uploader_user_id = await get_meme_uploader_user_id(next_meme.id)
@@ -302,7 +302,7 @@ async def post_meme_to_tgchannelru():
         caption_text=caption_text,
         score_version=decision["score_version"],
     )
-    await update_meme(next_meme.id, status=MemeStatus.PUBLISHED)
+    await set_meme_status(next_meme.id, MemeStatus.PUBLISHED)
     await _safe_refresh_crosspost_stats(Channel.TG_CHANNEL_RU, next_meme.id, msg.message_id, logger)
 
     uploader_user_id = await get_meme_uploader_user_id(next_meme.id)

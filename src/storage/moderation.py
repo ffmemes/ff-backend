@@ -21,8 +21,9 @@ Side-effects this module owns:
 from datetime import datetime
 from typing import Any
 
-from src.database import execute, fetch_one, meme, meme_source
+from src.database import fetch_one, meme_source
 from src.storage.constants import MemeSourceStatus, MemeSourceType, MemeStatus
+from src.storage.meme_status import move_source_memes
 
 
 class MemeSourceNotFoundError(LookupError):
@@ -31,26 +32,6 @@ class MemeSourceNotFoundError(LookupError):
 
 async def get_source(meme_source_id: int) -> dict[str, Any] | None:
     return await fetch_one(meme_source.select().where(meme_source.c.id == meme_source_id))
-
-
-async def _snooze_memes(meme_source_id: int) -> int:
-    result = await execute(
-        meme.update()
-        .where(meme.c.meme_source_id == meme_source_id)
-        .where(meme.c.status == MemeStatus.OK)
-        .values(status=MemeStatus.SNOOZED)
-    )
-    return result.rowcount
-
-
-async def _unsnooze_memes(meme_source_id: int) -> int:
-    result = await execute(
-        meme.update()
-        .where(meme.c.meme_source_id == meme_source_id)
-        .where(meme.c.status == MemeStatus.SNOOZED)
-        .values(status=MemeStatus.OK)
-    )
-    return result.rowcount
 
 
 def _audit_entry(moderator_id: str, changed: dict[str, Any]) -> dict[str, Any]:
@@ -122,9 +103,9 @@ async def advance_meme_source(
         status_enum is MemeSourceStatus.PARSING_ENABLED
         and before_status == MemeSourceStatus.SNOOZED.value
     ):
-        unsnoozed_count = await _unsnooze_memes(meme_source_id)
+        unsnoozed_count = await move_source_memes(meme_source_id, MemeStatus.SNOOZED, MemeStatus.OK)
     elif status_enum is MemeSourceStatus.SNOOZED:
-        snoozed_count = await _snooze_memes(meme_source_id)
+        snoozed_count = await move_source_memes(meme_source_id, MemeStatus.OK, MemeStatus.SNOOZED)
 
     changed: dict[str, Any] = {}
     values: dict[str, Any] = {"updated_at": datetime.utcnow()}

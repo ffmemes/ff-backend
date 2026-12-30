@@ -8,8 +8,8 @@ from telegram.error import BadRequest, Forbidden, NetworkError, TimedOut
 from src.recommendations import meme_queue
 from src.recommendations.service import create_user_meme_reaction
 from src.storage.constants import MemeStatus
+from src.storage.meme_status import set_meme_status
 from src.storage.schemas import MemeData
-from src.storage.service import update_meme
 from src.tgbot.constants import Reaction
 from src.tgbot.logs import log
 from src.tgbot.senders.alerts import send_queue_preparing_alert
@@ -170,7 +170,7 @@ async def _replace_previous_message(
 
 
 async def _disable_broken_meme(meme: MemeData, error: BadRequest) -> None:
-    await update_meme(meme.id, status=MemeStatus.BROKEN_CONTENT_LINK)
+    await set_meme_status(meme.id, MemeStatus.BROKEN_CONTENT_LINK)
     await log(f"meme {meme.id} is disabled now because of: {error.__class__.__name__}: {error}")
 
 

@@ -66,6 +66,7 @@ created (initial ETL)
 ```
 
 Only `status='ok'` memes are served to users.
+Only `src/storage/meme_status.py` changes a status. `auto_snooze_stale_sources` still does it in its own SQL.
 
 ## Repost Detection Gap
 

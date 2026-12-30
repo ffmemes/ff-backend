@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from telegram import Message
 
@@ -116,16 +116,17 @@ async def create_meme_from_meme_raw_upload(
     return await fetch_one(query)
 
 
-async def update_meme_by_upload_id(upload_id: int, **kwargs) -> dict[str, Any]:
-    query = (
-        meme.update()
-        .where(meme.c.raw_meme_id == upload_id)
-        .where(meme.c.meme_source_id == meme_source.c.id)
-        .where(meme_source.c.type == MemeSourceType.USER_UPLOAD)
-        .values(**kwargs)
-        .returning(meme)
+async def get_meme_id_by_upload_id(upload_id: int) -> int:
+    """Return the id of the meme made from this user upload."""
+    row = await fetch_one(
+        select(meme.c.id)
+        .join(meme_source)
+        .where(meme.c.raw_meme_id == upload_id, meme_source.c.type == MemeSourceType.USER_UPLOAD)
     )
-    return await fetch_one(query)
+    if row is None:
+        raise LookupError(f"Upload {upload_id} has no meme")
+    meme_id: int = row["id"]
+    return meme_id
 
 
 async def count_24h_uploaded_not_approved_memes(user_id: int) -> int:

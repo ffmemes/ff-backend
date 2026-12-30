@@ -5,9 +5,10 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from src.database import engine, meme
+from src.database import engine
 from src.redis import redis_client
 from src.storage.constants import MemeStatus, MemeType
+from src.storage.meme_status import move_locked_meme
 from src.tgbot.service import get_meme_by_id, get_meme_source_by_id, get_meme_stats
 
 # Cap for optional base64 embedding so agents don't pull multi‑MB videos into JSON.
@@ -114,13 +115,7 @@ async def switch_meme(meme_id: int, on: bool, reason: str) -> bool:
     if on and not await redis_client.exists(marker):
         return False
     async with engine.begin() as conn:
-        changed = await conn.scalar(
-            meme.update()
-            .where(meme.c.id == meme_id, meme.c.status == old)
-            .values(status=new)
-            .returning(meme.c.id)
-        )
-        if changed is None:
+        if not await move_locked_meme(conn, meme_id, new, {old}):
             return False
         if not on:  # before the commit: no marker, no change
             await redis_client.set(marker, reason, ex=SWITCHED_OFF_TTL_SECONDS)

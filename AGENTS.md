@@ -15,7 +15,7 @@
 ## Automated parsing & Prefect storage flows
 - The Prefect flows in [`src/flows/storage/memes.py`](src/flows/storage/memes.py) orchestrate ingestion from automated sources:
   - `tg_meme_pipeline` and `vk_meme_pipeline` ETL raw posts, download media, watermark images, push them into the storage bot chat, and hand off to `final_meme_pipeline`.
-  - `final_meme_pipeline` performs duplicate checks, normalizes captions, and promotes records by calling `update_meme_status_of_ready_memes`.
+  - `final_meme_pipeline` performs duplicate checks, normalizes captions, and promotes records by calling `promote_if_ready`.
   - **Instagram pipeline is removed.** `meme_raw_ig` may still exist for historical rows; do not reintroduce `ig_meme_pipeline` without a product decision.
 - Legacy Modal OCR has been removed. The active image analysis system is **Describe Memes** (see below).
 

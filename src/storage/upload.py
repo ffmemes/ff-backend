@@ -16,10 +16,8 @@ from src.observability.sentry import (
 from src.storage.constants import MemeStatus, MemeType
 from src.storage.deduplication import find_duplicate_by_file_id
 from src.storage.deduplication.image_hash import dhash
+from src.storage.meme_status import set_meme_status
 from src.storage.parsers.constants import USER_AGENT
-from src.storage.service import (
-    update_meme,
-)
 from src.tgbot.bot import bot
 
 logger = logging.getLogger(__name__)
@@ -137,19 +135,16 @@ async def _upload_meme_content_to_tg(
             meme_id,
             duplicate_of,
         )
-        meme = await update_meme(
-            meme_id=meme_id,
+        meme = await set_meme_status(
+            meme_id,
+            MemeStatus.DUPLICATE,
             telegram_file_id=file_id,
-            status=MemeStatus.DUPLICATE,
             duplicate_of=duplicate_of,
             image_hash=image_hash,
         )
     else:
-        meme = await update_meme(
-            meme_id=meme_id,
-            telegram_file_id=file_id,
-            status=MemeStatus.CREATED,
-            image_hash=image_hash,
+        meme = await set_meme_status(
+            meme_id, MemeStatus.CREATED, telegram_file_id=file_id, image_hash=image_hash
         )
 
     return meme
@@ -213,7 +208,7 @@ async def upload_meme_content_to_tg(
                 error=e,
                 observability_context=observability_context,
             )
-            await update_meme(meme["id"], status=MemeStatus.BROKEN_CONTENT_LINK)
+            await set_meme_status(meme["id"], MemeStatus.BROKEN_CONTENT_LINK)
             return None
 
         await asyncio.sleep(3)  # flood control
@@ -235,5 +230,5 @@ async def upload_meme_content_to_tg(
         content_size=content_size,
         observability_context=observability_context,
     )
-    await update_meme(meme["id"], status=MemeStatus.BROKEN_CONTENT_LINK)
+    await set_meme_status(meme["id"], MemeStatus.BROKEN_CONTENT_LINK)
     return None
