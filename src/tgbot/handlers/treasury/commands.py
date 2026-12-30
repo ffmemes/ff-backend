@@ -64,7 +64,7 @@ KITCHEN_EXPLAINER_VIDEO_FILE_ID = (
 # command: /kitchen
 # shows all possible ways to earn / to mine 🍔
 async def handle_show_kitchen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Show current burger earning and spending rules."""
+    """Show how to earn burgers."""
     is_ru = await _user_has_russian_enabled(update.effective_user.id)
     if is_ru:
         text = f"""
@@ -84,12 +84,6 @@ async def handle_show_kitchen(update: Update, context: ContextTypes.DEFAULT_TYPE
     🥉: {PAYOUTS[TrxType.UPLOADER_TOP_WEEKLY_3]} 🍔
     4: {PAYOUTS[TrxType.UPLOADER_TOP_WEEKLY_4]} 🍔
     5: {PAYOUTS[TrxType.UPLOADER_TOP_WEEKLY_5]} 🍔
-
-▪ активность в чатах во время раздач: {PAYOUTS[TrxType.ACTIVE_IN_CHAT]} 🍔
-
-Потратить:
-▪ ответ бота в чате: {PAYOUTS[TrxType.BOT_REPLY_PAYMENT] * -1} 🍔
-▪ перевести бургеры другому: ответь на его сообщение +число, например +10
 
 /leaderboard /balance /lang /chat /nickname
         """
@@ -111,12 +105,6 @@ How to get more burgers:
     🥉: {PAYOUTS[TrxType.UPLOADER_TOP_WEEKLY_3]} 🍔
     4: {PAYOUTS[TrxType.UPLOADER_TOP_WEEKLY_4]} 🍔
     5: {PAYOUTS[TrxType.UPLOADER_TOP_WEEKLY_5]} 🍔
-
-▪ chat activity during reward drops: {PAYOUTS[TrxType.ACTIVE_IN_CHAT]} 🍔
-
-Spend:
-▪ bot reply in chat: {PAYOUTS[TrxType.BOT_REPLY_PAYMENT] * -1} 🍔
-▪ send burgers to someone: reply to their message with +number, for example +10
 
 /leaderboard /balance /lang /chat /nickname
         """  # noqa
