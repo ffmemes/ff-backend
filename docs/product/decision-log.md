@@ -4,6 +4,43 @@ What we saw, what we decided, how we will know it worked. Newest first.
 A/B tests live in [`experiments/`](../../experiments/README.md); this file is for
 product changes shipped without a split. Add the result under the entry on its check date.
 
+## 2026-12-30: memes that people send to friends go first
+
+**Trigger.** Dan: show the memes a person is most likely to send to someone. The more different people a meme brought back to the bot, new or not, the higher it ranks. Pressing Share is a strong sign too. We have few signals, so none is filtered out.
+
+**Observed** (production, sends of the feed without `low_sent_pool`)
+
+- A meme that had already brought one person through its share link brought the next ones about ten times more often: 0.85 against 0.063 people per 1,000 sends (split at 2026-07-01), 0.62 against 0.066 (split at 2025-10-01).
+- Forwards per view of the original post predict it as well: 0.03 people per 1,000 sends in the lowest two fifths, 0.13 in the highest.
+- It costs no likes. Same people, same engine: memes that brought someone +0.1 pp (1,998 answers since October), the top fifth by forwards +1.4 pp, the lowest fifth -3.1 pp.
+- Links under the posts of our own channels do not predict sharing inside the bot (2 people in 21,000 sends), so they are not in the weight.
+
+**Decided.** `meme_stats.share_weight`, recomputed every hour, multiplies the score of every feed engine:
+
+- 0.8, 0.9, 1.0, 1.1 or 1.2 by the fifth of forwards per view, 1 when unknown (42% of sends: VK, uploads, posts younger than a day or two);
+- times 1 + ln(1 + people who pressed Share or came through the link): 1.7 for one person, 2.1 for two. A merged copy counts for its original.
+
+`recently_liked` had no score and gave the newest memes. It now gives memes that somebody shared first, the two lowest fifths last, and the rest from the newest as before: new memes, VK and uploads have no forward count and must not lose their place. The two cold start engines and retention pushes are not changed.
+
+**Replayed on 24 active users** (top 15 of each engine): expected people per 1,000 sends 0.07 to 0.09 before, 0.18 to 0.41 after, 0.10 for `goat`; the engine's own score keeps 92 to 98%.
+
+**The price.** Memes without a forward count (VK, uploads, the newest posts) lose places to the top two fifths in the other engines. An author can lift an own upload by pressing Share once.
+
+**Fixed on the way.** A hand-typed link with a too long meme number stopped the hourly stats job until its row was deleted. Nobody had sent one yet.
+
+**Check on 2027-01-27**
+
+| Metric, 28 days, regular users | Before | Expected |
+|---|---|---|
+| Feed memes from the top fifth by forwards, of those with a known count | 20% | 30% or more |
+| Feed memes that had brought or been shared by someone | 0.9% | 4% or more |
+| Feed like rate, `python scripts/ff.py ab 2026-12-30 --days 28` | same people before | not lower by more than 1 pp beyond the placebo |
+| Like rate by engine: `lr_smoothed`, `recently_liked`, `best_uploaded_memes`, `like_spread_and_recent`, `es_ranked` | 50.9, 46.0, 45.8, 48.5, 50.4% | none lower by more than 2 pp |
+| Feed memes without a forward count | 42% | not below 30% |
+| People who came through a meme link | 17 (26 clicks) | more; 30 would be a clear sign, under 30 says nothing |
+
+The fresh queue and the return of `goat` (entry below) shipped the same evening, so the total like rate shows all three together. The rows by engine tell them apart: if one of these engines falls, take the weight out of that engine.
+
 ## 2026-12-30: only unseen memes are picked, a new session gets a fresh queue
 
 **Trigger.** Dan: a meme the person has already seen must not even get into the queue, and every new session should use what the last one taught us.

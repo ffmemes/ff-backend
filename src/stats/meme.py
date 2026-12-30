@@ -391,7 +391,7 @@ async def calculate_meme_invited_count():
             WHERE
                 deep_link IS NOT NULL
                 AND deep_link LIKE ANY (ARRAY['m\\_%\\_%', 's\\_%\\_%'])
-                AND deep_link ~ '^[ms]_[0-9]+_[0-9]+$'
+                AND deep_link ~ '^[ms]_[0-9]{1,18}_[0-9]{1,9}$'
         ),
         AFFECTED_MEMES AS (
             SELECT M.id AS meme_id
@@ -432,3 +432,55 @@ async def calculate_meme_invited_count():
             invited_count = EXCLUDED.invited_count
     """
     await execute(text(insert_query))
+
+
+async def calculate_meme_share_weight() -> None:
+    """How likely a meme is to be sent to a friend; feed engines multiply their score by it.
+
+    forward rate of the source post: 0.8 (lowest fifth) to 1.2 (highest), 1 when unknown
+    * 1 + ln(1 + people who pressed Share or came through the meme's share link)
+    """
+    query = r"""
+        WITH PEOPLE AS (
+            SELECT
+                COALESCE(M.duplicate_of, M.id) AS meme_id,
+                COUNT(DISTINCT L.user_id) AS people
+            FROM user_deep_link_log L
+            INNER JOIN meme M
+                ON M.id = CAST(SPLIT_PART(L.deep_link, '_', 3) AS INTEGER)
+            WHERE (
+                    L.deep_link ~ '^[ms]_[0-9]{1,18}_[0-9]{1,9}$'
+                    AND SPLIT_PART(L.deep_link, '_', 2) <> L.user_id::text
+                )
+                OR L.deep_link ~ '^(pick|sent)_[0-9]{1,18}_[0-9]{1,9}(_|$)'
+            GROUP BY 1
+        ),
+        FORWARDS AS (
+            SELECT
+                M.id AS meme_id,
+                0.7 + 0.1 * NTILE(5) OVER (ORDER BY T.forwards::float / T.views, M.id) AS factor
+            FROM meme M
+            INNER JOIN meme_source S
+                ON S.id = M.meme_source_id
+                AND S.type = 'telegram'
+            INNER JOIN meme_raw_telegram T
+                ON T.id = M.raw_meme_id
+            WHERE M.status = 'ok'
+                AND T.forwards IS NOT NULL
+                AND T.views > 0
+        ),
+        WEIGHTS AS (
+            SELECT
+                meme_id,
+                ROUND(COALESCE(factor, 1) * (1 + LN(1 + COALESCE(people, 0))::numeric), 3)::float
+                    AS share_weight
+            FROM FORWARDS
+            FULL JOIN PEOPLE USING (meme_id)
+        )
+        UPDATE meme_stats MS
+        SET share_weight = W.share_weight
+        FROM WEIGHTS W
+        WHERE MS.meme_id = W.meme_id
+            AND MS.share_weight <> W.share_weight
+    """
+    await execute(text(query))

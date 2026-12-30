@@ -181,6 +181,35 @@ async def test_excludes_memes_sent_long_ago(base_data, engine_name):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("engine_name", ALL_TESTABLE_ENGINES)
+async def test_memes_that_get_shared_go_first(base_data, engine_name):
+    async with engine.connect() as conn:
+        await conn.execute(text("UPDATE meme_stats SET engagement_score = 0.5"))
+        await conn.commit()
+        before = await retriever.get_candidates(engine_name, USER_ID, limit=50)
+        last = before[-1]["id"]
+        await conn.execute(
+            text("UPDATE meme_stats SET share_weight = 1.2 WHERE meme_id = :id"), {"id": last}
+        )
+        await conn.commit()
+
+    after = await retriever.get_candidates(engine_name, USER_ID, limit=50)
+    assert len(after) > 1
+    assert after[0]["id"] == last
+
+
+@pytest.mark.asyncio
+async def test_share_weight_does_not_push_down_a_meme_with_a_negative_score(base_data):
+    async with engine.connect() as conn:
+        await conn.execute(text("UPDATE meme_stats SET lr_smoothed = -0.2"))
+        await conn.execute(text("UPDATE meme_stats SET share_weight = 2 WHERE meme_id = 10001"))
+        await conn.commit()
+
+    results = await retriever.get_candidates("lr_smoothed", USER_ID, limit=50)
+    assert results[0]["id"] == 10001
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine_name", ALL_TESTABLE_ENGINES)
 async def test_has_correct_recommended_by(base_data, engine_name):
     results = await retriever.get_candidates(engine_name, USER_ID, limit=50)
     if len(results) == 0:
@@ -263,7 +292,7 @@ async def test_recently_liked_with_likes(base_data):
     recent = datetime.utcnow() - timedelta(hours=1)
     async with engine.connect() as conn:
         for uid in (10002, 10003):
-            for meme_id in (10002, 10003):
+            for meme_id in (10002, 10003, 10004):
                 await create_reaction(
                     conn,
                     user_id=uid,
@@ -280,9 +309,23 @@ async def test_recently_liked_with_likes(base_data):
             sent_at=recent - timedelta(days=400),
         )
         await conn.commit()
+        results = await retriever.get_candidates("recently_liked", USER_ID, limit=50)
+        assert [r["id"] for r in results] == [10004, 10002]
 
-    results = await retriever.get_candidates("recently_liked", USER_ID, limit=50)
-    assert [r["id"] for r in results] == [10002]
+        # 10002 is older: only a shared meme passes a newer one, a rarely forwarded one waits
+        for old, new, expected in (
+            (1.2, 1, [10004, 10002]),
+            (1.7, 1, [10002, 10004]),
+            (1, 0.9, [10002, 10004]),
+        ):
+            for meme_id, weight in ((10002, old), (10004, new)):
+                await conn.execute(
+                    text("UPDATE meme_stats SET share_weight = :w WHERE meme_id = :id"),
+                    {"w": weight, "id": meme_id},
+                )
+            await conn.commit()
+            results = await retriever.get_candidates("recently_liked", USER_ID, limit=50)
+            assert [r["id"] for r in results] == expected
 
 
 @pytest.mark.asyncio

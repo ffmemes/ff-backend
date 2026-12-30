@@ -73,6 +73,7 @@ Current signals:
 - `user_language` (language match filter)
 - `user_meme_source_stats` (per-user source affinity = user-source like rate)
 - `meme_stats.lr_smoothed` (global smoothed like rate)
+- `meme_stats.share_weight` (people who shared the meme or came through its link, forwards per view of the source post); multiplies the score of every engine except cold start
 
 Gaps:
 - No fine-grained meme-level personalization (topic, humor style)
