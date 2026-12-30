@@ -563,7 +563,6 @@ async def create_new_memes(transformed_memes, memes_not_in_memes_table):
             SET status = 'created'
             FROM meme_source
             WHERE meme.status = 'broken_content_link'
-              AND meme.telegram_file_id IS NULL
               AND meme_source.id = meme.meme_source_id
               AND meme_source.type != 'instagram'
             """
