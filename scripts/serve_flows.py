@@ -173,7 +173,7 @@ if __name__ == "__main__":
             name="Collect Young Channel Stats",
             schedules=[CronSchedule(cron="30 * * * *", timezone=LON)],
         ),
-        # ── Channel digest to the owner (nightly model refit stopped 2026-12-11) ──
+        # ── Channel digest to the owner ──
         send_channel_digest.to_deployment(
             name="Channel digest",
             schedules=[CronSchedule(cron="0 9 * * *", timezone=MSK)],
