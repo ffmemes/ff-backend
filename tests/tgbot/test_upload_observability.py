@@ -1,7 +1,7 @@
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from telegram.error import BadRequest
+from telegram.error import BadRequest, TimedOut
 
 from src.storage.constants import MemeStatus, MemeType
 from src.tgbot.handlers.upload import moderation
@@ -33,8 +33,14 @@ async def test_uploaded_meme_auto_review_captures_unhandled_failure():
 
 
 @pytest.mark.asyncio
-async def test_uploaded_meme_auto_review_handles_oversized_telegram_download():
-    error = BadRequest("File is too big")
+@pytest.mark.parametrize(
+    ("error", "text", "failure_kind"),
+    [
+        (BadRequest("File is too big"), "too big", "telegram_file_too_big"),
+        (TimedOut(), "Just try again", "telegram_download_failed"),
+    ],
+)
+async def test_uploader_hears_about_a_failed_telegram_download(error, text, failure_kind):
     meme = {"id": 12003, "type": MemeType.IMAGE, "telegram_file_id": "raw-file-id"}
     meme_upload = {
         "id": 12002,
@@ -63,7 +69,7 @@ async def test_uploaded_meme_auto_review_handles_oversized_telegram_download():
 
     update_meme.assert_awaited_once_with(12003, status=MemeStatus.BROKEN_CONTENT_LINK)
     notify.assert_awaited_once()
-    assert "too big" in notify.await_args.args[2]
+    assert text in notify.await_args.args[2]
     capture_issue.assert_called_once()
-    assert capture_issue.call_args.kwargs["tags"]["ff.failure_kind"] == "telegram_file_too_big"
+    assert capture_issue.call_args.kwargs["tags"]["ff.failure_kind"] == failure_kind
     capture_exception.assert_not_called()
