@@ -57,7 +57,7 @@ Design, assignment, frozen decision rules, confounds.
 - YYYY-MM-DD: started (deploy sha / PR).
 ```
 
-## Open (11)
+## Open (12)
 
 | check_on | track | experiment | status | primary metric | hypothesis |
 | --- | --- | --- | --- | --- | --- |
@@ -69,6 +69,7 @@ Design, assignment, frozen decision rules, confounds.
 | 2027-02-01 | T8 | [dormant_push_exploration_v1](2026-11-21-dormant-push-exploration.md) | running | first assigned person's callback on the accepted selected meme within 24h of assignment (ITT) | Uniform exploration among up to three HQ candidates increases the chance of a button press within 24 hours of the existing one-week push |
 | 2027-02-02 | T4 | [source_voting_weekly_v1](2026-12-16-source-voting-weekly.md) | running | like rate outside low_sent_pool of sources voted in after 2026-12-21, against other sources over the same 30 days | One source poll a week instead of one a day raises votes per poll and brings voted-in sources back to the feed's like rate |
 | 2027-02-10 | T7 | [crosspost_en_tech_duel_v1](2026-12-31-crosspost-en-tech-duel.md) | running | mean ln(1+f24) per EN post, arm B minus arm A; arms alternate by slot within each day (first arm by date parity) | In our EN channel a tech / programming / AI joke picked by the formula gets >= +0.12 more ln(1+f24) than the formula's unrestricted pick |
+| 4 weeks after the name is set | T6 | [inflow_ru_bot_name_v1](2026-12-31-inflow-ru-bot-name.md) | proposed | organic signups with a ru app per week, and their ratio to organic signups with any other app language (concurrent control: the name is shown only to ru apps) | A Russian bot name for Russian-language Telegram ("Смешные мемы · Fast Food Memes") makes the bot findable by "мемы" and raises organic Russian-app signups by at least 50% against other organic signups |
 | - | T7 | [crosspost_fewer_posts_v1](2026-12-30-crosspost-fewer-posts.md) | proposed | mean ln(1+f24) per RU post in the three shared slots, 3-post days minus 5-post days | With 3 posts a day instead of 5 each post of our RU channel gets at least +0.15 more ln(1+f24), because posts stop competing for the same readers |
 | - | T7 | [crosspost_source_breakout_v1](2026-12-29-crosspost-source-breakout.md) | proposed | mean ln(1+f24) per RU post, arm B minus arm A; arms alternate by slot within each day | A meme that is being forwarded right now in its source gets >= +0.09 more ln(1+f24) in our RU channel than the current pick |
 | - | T3 | [text_similarity_rerank_v1](2026-12-23-text-similarity-rerank.md) | proposed | like rate of re-ranked sends minus the other half of the same batch, within user | Putting memes whose description is close to what the user liked first raises the like rate of re-ranked sends by at least 1 pp for users with 200+ taps |
