@@ -1,13 +1,10 @@
-"""
-Weekly burger economy report for @fastfoodmemes channel.
-
-Posts a Sunday 14:00 MSK summary of burger transactions to the channel.
-Scheduled via Prefect cron in serve_flows.py.
-"""
+"""Sunday post of the burger economy to the RU channel."""
 
 from html import escape
+from typing import TypedDict
 
 from prefect import flow, get_run_logger
+from pydantic import TypeAdapter
 from sqlalchemy import text
 from telegram.constants import ParseMode
 
@@ -17,42 +14,38 @@ from src.tgbot.bot import bot
 from src.tgbot.constants import TELEGRAM_CHANNEL_RU_CHAT_ID
 
 
-async def _get_weekly_burger_stats() -> dict:
-    """Query treasury_trx for weekly aggregates."""
+class Earner(TypedDict):
+    user_id: int
+    nickname: str | None
+    earned: int
 
-    total_minted = await fetch_one(
+
+class BurgerStats(TypedDict):
+    minted: int
+    spent: int
+    active_earners: int
+    total_supply: int
+    top_earners: list[Earner]
+
+
+_STATS = TypeAdapter(BurgerStats)
+
+
+async def _get_weekly_burger_stats() -> BurgerStats:
+    totals = await fetch_one(
         text(
             """
-            SELECT COALESCE(SUM(amount), 0) as total
-            FROM treasury_trx
-            WHERE amount > 0
-              AND created_at > now() - interval '7 days'
+            WITH week AS (
+                SELECT * FROM treasury_trx WHERE created_at > now() - interval '7 days'
+            )
+            SELECT
+                (SELECT COALESCE(SUM(amount), 0) FROM week WHERE amount > 0) AS minted,
+                (SELECT COALESCE(SUM(ABS(amount)), 0) FROM week WHERE amount < 0) AS spent,
+                (SELECT COUNT(DISTINCT user_id) FROM week WHERE amount > 0) AS active_earners,
+                (SELECT COALESCE(SUM(amount), 0) FROM treasury_trx) AS total_supply
         """
         )
     )
-
-    total_spent = await fetch_one(
-        text(
-            """
-            SELECT COALESCE(SUM(ABS(amount)), 0) as total
-            FROM treasury_trx
-            WHERE amount < 0
-              AND created_at > now() - interval '7 days'
-        """
-        )
-    )
-
-    active_earners = await fetch_one(
-        text(
-            """
-            SELECT COUNT(DISTINCT user_id) as count
-            FROM treasury_trx
-            WHERE amount > 0
-              AND created_at > now() - interval '7 days'
-        """
-        )
-    )
-
     top_earners = await fetch_all(
         text(
             """
@@ -71,27 +64,10 @@ async def _get_weekly_burger_stats() -> dict:
         """
         )
     )
-
-    total_supply = await fetch_one(
-        text(
-            """
-            SELECT COALESCE(SUM(amount), 0) as total
-            FROM treasury_trx
-        """
-        )
-    )
-
-    return {
-        "minted": total_minted["total"] if total_minted else 0,
-        "spent": abs(total_spent["total"]) if total_spent else 0,
-        "active_earners": active_earners["count"] if active_earners else 0,
-        "top_earners": top_earners or [],
-        "total_supply": total_supply["total"] if total_supply else 0,
-    }
+    return _STATS.validate_python({**(totals or {}), "top_earners": top_earners})
 
 
-def _format_report(stats: dict) -> str:
-    """Format burger stats as a Russian-language channel post."""
+def _format_report(stats: BurgerStats) -> str:
     lines = [
         "🍔 <b>Бургерномика за неделю</b>",
         "",
@@ -106,8 +82,8 @@ def _format_report(stats: dict) -> str:
         lines.append("Топ-5 бургермагнатов:")
         medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣"]
         for i, earner in enumerate(stats["top_earners"]):
-            earned = int(earner["earned"])
-            nickname = (earner.get("nickname") or "").strip()
+            earned = earner["earned"]
+            nickname = (earner["nickname"] or "").strip()
             public_name = escape(nickname) if nickname else "без /nickname"
             lines.append(f"{medals[i]} {public_name}: +{earned:,} 🍔".replace(",", " "))
 
@@ -125,21 +101,18 @@ def _format_report(stats: dict) -> str:
     timeout_seconds=120,
     on_failure=[notify_telegram_on_failure],
 )
-async def post_weekly_burger_report():
-    """Post weekly burger economy snapshot to @fastfoodmemes channel."""
+async def post_weekly_burger_report() -> int:
     logger = get_run_logger()
 
     stats = await _get_weekly_burger_stats()
-    logger.info(f"Weekly burger stats: minted={stats['minted']}, spent={stats['spent']}")
-
-    text = _format_report(stats)
+    logger.info("Weekly burger stats: minted=%s, spent=%s", stats["minted"], stats["spent"])
 
     msg = await bot.send_message(
         chat_id=TELEGRAM_CHANNEL_RU_CHAT_ID,
-        text=text,
+        text=_format_report(stats),
         parse_mode=ParseMode.HTML,
         disable_web_page_preview=True,
     )
 
-    logger.info(f"Posted weekly burger report: msg_id={msg.message_id}")
+    logger.info("Posted weekly burger report: msg_id=%s", msg.message_id)
     return msg.message_id

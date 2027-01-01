@@ -24,12 +24,7 @@ def test_format_report_includes_public_nicknames() -> None:
 @pytest.mark.asyncio
 async def test_weekly_burger_stats_queries_top_earner_nicknames(monkeypatch) -> None:
     async def fake_fetch_one(statement):
-        sql = str(statement)
-        if "SUM(ABS(amount))" in sql:
-            return {"total": 23}
-        if "COUNT(DISTINCT user_id)" in sql:
-            return {"count": 457}
-        return {"total": 5978}
+        return {"minted": 5978, "spent": 23, "active_earners": 457, "total_supply": 5978}
 
     async def fake_fetch_all(statement):
         sql = str(statement)
