@@ -8,3 +8,4 @@ link the operational source of truth.
 | [ADR-0003](0003-prepared-source-etl-guard.md) | Accepted | Prepared sources must not enter ETL until `parsing_enabled`. |
 | [ADR-0015](0015-crosspost-scores.md) | Accepted | Only the scores that pick a channel post are computed and logged. |
 | [ADR-0016](0016-channel-stats-reads.md) | Accepted | One read per source post, one Telethon session. |
+| [ADR-0017](0017-ghost-user-monitor.md) | Accepted | A new user with no meme after a minute is an alert. |
