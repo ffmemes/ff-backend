@@ -12,3 +12,5 @@ link the operational source of truth.
 | [ADR-0020](0020-settings-pool-and-inline-share.md) | Accepted | Why pool pre-ping is off and how the inline share switch works. |
 | [ADR-0021](0021-batch-stats.md) | Accepted | How batch stats are split, scored and kept cheap. |
 | [ADR-0025](0025-feed-hot-path-numbers.md) | Accepted | Why the feed hot path has these retries, thresholds and limits. |
+| [ADR-0035](0035-start-side-effects.md) | Accepted | What every `/start` does before it branches. |
+| [ADR-0036](0036-table-notes.md) | Accepted | What the tables hold that their columns cannot say. |

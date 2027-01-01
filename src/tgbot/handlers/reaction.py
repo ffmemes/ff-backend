@@ -63,11 +63,13 @@ async def handle_reaction(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 async def _remove_buttons_unless_replaced(
     skipped: MaybeInaccessibleMessage | None, shown: Message | None
 ) -> None:
-    """After a popup or an empty queue the skipped meme stays in the chat."""
+    """After a popup or an empty queue the skipped meme stays in the chat. BadRequest: a rejected
+    edit became a new message and the skipped one is already deleted.
+    """
     if not isinstance(skipped, Message) or skipped.reply_markup is None:
         return
     if shown is not None and shown.message_id == skipped.message_id:
         return
     keyboard = remove_buttons_with_callback(skipped.reply_markup.to_dict())
-    with suppress(BadRequest):  # already deleted when a rejected edit became a new message
+    with suppress(BadRequest):
         await skipped.edit_reply_markup(InlineKeyboardMarkup.de_json(keyboard))
