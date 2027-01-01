@@ -1,44 +1,33 @@
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from operator import attrgetter
 
 from sqlalchemy import case, text
 
-from src.database import execute, fetch_all, fetch_one, meme
+from src.database import execute, fetch_all_as, meme
 from src.flows.storage.openrouter_vision import BOOL_TAGS, Described
 from src.storage.deduplication import OCR_WATERMARK_PATTERN
 
-KNOWN_LANGUAGES = {
-    "ru",
-    "en",
-    "uk",
-    "es",
-    "fa",
-    "pl",
-    "hi",
-    "am",
-    "de",
-    "fr",
-    "pt-br",
-    "ar",
-    "uz",
-}
-
+LANGUAGES = {"ru", "en", "uk", "es", "fa", "pl", "hi", "am", "de", "fr", "pt-br", "ar", "uz"}
 LOCAL_AUDIENCE_LANGUAGES = {"fa", "hi", "am"}
-
-MEME_FORMATS = {
-    "single_caption",
-    "multi_panel",
-    "tweet_screenshot",
-    "chat_screenshot",
-    "photo_no_text",
-    "drawing_comic",
-    "other",
+CHOICE_TAGS = {
+    "format": (
+        "single_caption",
+        "multi_panel",
+        "tweet_screenshot",
+        "chat_screenshot",
+        "photo_no_text",
+        "drawing_comic",
+        "other",
+    ),
+    "valence": ("positive", "negative", "neutral"),
 }
-
 TAGS_VERSION = 2
-VALENCES = {"positive", "negative", "neutral"}
 V2_TAGS = {*BOOL_TAGS, "vulgarity", "valence"}
+RECENT_WINDOW_DAYS = 7
+RECENT_DELIVERY_SCAN_MINIMUM = 500
+CROSSPOST_CANDIDATE_DAYS = 3
 
 
 @dataclass(slots=True)
@@ -47,55 +36,21 @@ class QueuedMeme:
     telegram_file_id: str
     ocr_result: dict[str, object] | None
     status: str | None
-    language_code: str | None = None
     image_b64: str | None = None
 
 
-def is_tag_backfill(existing_ocr: dict[str, object]) -> bool:
-    """Already described (description key present, even ""): only the v2 tags may be added."""
-    return existing_ocr.get("description") is not None
+@dataclass(slots=True, kw_only=True)
+class TierMeme(QueuedMeme):
+    tier: int
+    queue_time: datetime
 
 
-def _content_tags(result: dict[str, object]) -> dict[str, object]:
-    """format, relatable, politics_news and the v2 shareability tags; invalid → None."""
-    fmt = result.get("format")
-    fmt = fmt.strip().lower() if isinstance(fmt, str) else None
-    valence = result.get("valence")
-    valence = valence.strip().lower() if isinstance(valence, str) else None
-    vulgarity = result.get("vulgarity")
-    tags: dict[str, object] = {
-        "format": fmt if fmt in MEME_FORMATS else None,
-        "valence": valence if valence in VALENCES else None,
-        # bool is an int subclass: True must not pass as vulgarity 1
-        "vulgarity": vulgarity if type(vulgarity) is int and 0 <= vulgarity <= 2 else None,
-    }
-    for key in ("relatable", "politics_news", *BOOL_TAGS):
-        value = result.get(key)
-        tags[key] = value if isinstance(value, bool) else None
-    return tags
-
-
-RECENT_WINDOW_DAYS = 7
-RECENT_DELIVERY_SCAN_MINIMUM = 500
-
-
-def _describe_queue_limits(limit: int) -> dict[str, int]:
-    """Each queue tier's share of the batch, 5:2:1:1."""
-    oldest = limit // 9
-    remaining = limit - oldest
-    recent_served = (remaining * 5) // 8
-    recent_uploads = (remaining * 2) // 8
-    fresh = remaining - recent_served - recent_uploads
-    return {
-        "recent_served": recent_served,
-        "recent_uploads": recent_uploads,
-        "fresh": fresh,
-        "oldest": oldest,
-    }
-
-
-def _text_or_empty(value: object) -> str:
-    return value if isinstance(value, str) else ""
+def _describe_queue_shares(limit: int) -> tuple[int, int, int, int]:
+    """Uploads, just sent, fresh and the backlog share the batch 2:5:1:1."""
+    backlog = limit // 9
+    recent = limit - backlog
+    uploads, served = recent * 2 // 8, recent * 5 // 8
+    return uploads, served, recent - uploads - served, backlog
 
 
 async def get_memes_to_describe(limit: int = 30) -> list[QueuedMeme]:
@@ -103,173 +58,89 @@ async def get_memes_to_describe(limit: int = 30) -> list[QueuedMeme]:
 
     A tier's unused slots go to the next one. `published` counts like `ok`.
     """
-    limits = _describe_queue_limits(limit)
-    recent_delivery_scan_limit = max(
-        RECENT_DELIVERY_SCAN_MINIMUM,
-        limits["recent_served"] * 100,
-    )
+    uploads, served, fresh, backlog = _describe_queue_shares(limit)
     query = text(
         """
         WITH pending AS NOT MATERIALIZED (
             SELECT
-                id, telegram_file_id, ocr_result, status, language_code,
-                created_at, meme_source_id
-            FROM meme
-            WHERE type = 'image'
-                AND status IN ('ok', 'published')
-                AND telegram_file_id IS NOT NULL
-                AND (ocr_result IS NULL OR ocr_result->>'description' IS NULL)
-                AND COALESCE((ocr_result->>'describe_failures')::int, 0) < 3
-        ),
-        recent_uploads AS MATERIALIZED (
-            SELECT
-                M.id, M.telegram_file_id, M.ocr_result, M.status, M.language_code,
-                M.created_at AS queue_time,
-                0 AS queue_priority
-            FROM pending M
-            INNER JOIN meme_source SRC ON SRC.id = M.meme_source_id
-            WHERE SRC.type = 'user upload'
-                AND M.created_at >= now() - (:recent_window_days * INTERVAL '1 day')
-            ORDER BY M.created_at DESC
-            LIMIT :recent_uploads_limit
-        ),
-        recent_delivery_events AS MATERIALIZED (
-            SELECT R.meme_id, R.sent_at
-            FROM user_meme_reaction R
-            WHERE R.sent_at >= now() - (:recent_window_days * INTERVAL '1 day')
-            ORDER BY R.sent_at DESC
-            LIMIT :recent_delivery_scan_limit
-        ),
-        recent_served AS MATERIALIZED (
-            SELECT DISTINCT ON (meme_id) meme_id, sent_at AS last_sent_at
-            FROM recent_delivery_events
-            ORDER BY meme_id, sent_at DESC
-        ),
-        served_pending AS NOT MATERIALIZED (
-            SELECT
-                M.id, M.telegram_file_id, M.ocr_result, M.status, M.language_code,
-                RS.last_sent_at AS queue_time,
-                1 AS queue_priority
-            FROM recent_served RS
-            INNER JOIN pending M ON M.id = RS.meme_id
-            WHERE NOT EXISTS (SELECT 1 FROM recent_uploads U WHERE U.id = M.id)
-        ),
-        fresh_pending AS NOT MATERIALIZED (
-            SELECT
-                M.id, M.telegram_file_id, M.ocr_result, M.status, M.language_code,
-                M.created_at AS queue_time,
-                2 AS queue_priority
-            FROM pending M
+                M.id, M.telegram_file_id, M.ocr_result, M.status, M.created_at,
+                M.created_at >= now() - (:recent_window_days * INTERVAL '1 day') AS is_recent,
+                SRC.type IS NOT DISTINCT FROM 'user upload' AS is_upload
+            FROM meme M
             LEFT JOIN meme_source SRC ON SRC.id = M.meme_source_id
-            WHERE M.created_at >= now() - (:recent_window_days * INTERVAL '1 day')
-                AND SRC.type IS DISTINCT FROM 'user upload'
-                AND NOT EXISTS (SELECT 1 FROM recent_uploads U WHERE U.id = M.id)
+            WHERE M.type = 'image'
+                AND M.status IN ('ok', 'published')
+                AND M.telegram_file_id IS NOT NULL
+                AND (M.ocr_result IS NULL OR M.ocr_result->>'description' IS NULL)
+                AND COALESCE((M.ocr_result->>'describe_failures')::int, 0) < 3
         ),
-        selected_recent_served AS MATERIALIZED (
-            SELECT *
-            FROM served_pending
-            ORDER BY queue_time DESC
-            LIMIT (
-                :recent_served_limit
-                + :recent_uploads_limit
-                - (SELECT COUNT(*) FROM recent_uploads)
-            )
-        ),
-        selected_fresh AS MATERIALIZED (
-            SELECT *
-            FROM fresh_pending M
-            WHERE NOT EXISTS (SELECT 1 FROM selected_recent_served S WHERE S.id = M.id)
-                AND NOT EXISTS (SELECT 1 FROM recent_served RS WHERE RS.meme_id = M.id)
-            ORDER BY queue_time DESC
-            LIMIT (
-                :fresh_limit
-                + GREATEST(
-                    0,
-                    :recent_served_limit
-                    + :recent_uploads_limit
-                    - (SELECT COUNT(*) FROM recent_uploads)
-                    - (SELECT COUNT(*) FROM selected_recent_served)
-                )
-            )
-        ),
-        selected_oldest AS MATERIALIZED (
-            SELECT
-                M.id, M.telegram_file_id, M.ocr_result, M.status, M.language_code,
-                M.created_at AS queue_time,
-                3 AS queue_priority
-            FROM pending M
-            WHERE M.created_at < now() - (:recent_window_days * INTERVAL '1 day')
-                AND NOT EXISTS (SELECT 1 FROM recent_uploads U WHERE U.id = M.id)
-                AND NOT EXISTS (SELECT 1 FROM selected_recent_served S WHERE S.id = M.id)
-                AND NOT EXISTS (SELECT 1 FROM selected_fresh F WHERE F.id = M.id)
-            ORDER BY (M.status = 'published') DESC, M.created_at ASC
-            LIMIT (
-                :oldest_limit
-                + GREATEST(
-                    0,
-                    :recent_served_limit
-                    + :recent_uploads_limit
-                    + :fresh_limit
-                    - (SELECT COUNT(*) FROM recent_uploads)
-                    - (SELECT COUNT(*) FROM selected_recent_served)
-                    - (SELECT COUNT(*) FROM selected_fresh)
-                )
-            )
-        ),
-        selected_active_backfill AS MATERIALIZED (
-            SELECT *
+        delivered AS MATERIALIZED (
+            SELECT meme_id, MAX(sent_at) AS sent_at
             FROM (
-                SELECT *
-                FROM served_pending M
-                WHERE NOT EXISTS (SELECT 1 FROM selected_recent_served S WHERE S.id = M.id)
-                    AND NOT EXISTS (SELECT 1 FROM selected_fresh F WHERE F.id = M.id)
-                    AND NOT EXISTS (SELECT 1 FROM selected_oldest O WHERE O.id = M.id)
-                UNION ALL
-                SELECT *
-                FROM fresh_pending M
-                WHERE NOT EXISTS (SELECT 1 FROM recent_served RS WHERE RS.meme_id = M.id)
-                    AND NOT EXISTS (SELECT 1 FROM selected_recent_served S WHERE S.id = M.id)
-                    AND NOT EXISTS (SELECT 1 FROM selected_fresh F WHERE F.id = M.id)
-                    AND NOT EXISTS (SELECT 1 FROM selected_oldest O WHERE O.id = M.id)
-            ) active_candidates
-            ORDER BY queue_priority, queue_time DESC
-            LIMIT (
-                :limit
-                - (SELECT COUNT(*) FROM recent_uploads)
-                - (SELECT COUNT(*) FROM selected_recent_served)
-                - (SELECT COUNT(*) FROM selected_fresh)
-                - (SELECT COUNT(*) FROM selected_oldest)
-            )
+                SELECT meme_id, sent_at
+                FROM user_meme_reaction
+                WHERE sent_at >= now() - (:recent_window_days * INTERVAL '1 day')
+                ORDER BY sent_at DESC
+                LIMIT :recent_delivery_scan_limit
+            ) events
+            GROUP BY meme_id
         )
-        SELECT id, telegram_file_id, ocr_result, status, language_code
+        SELECT *
         FROM (
-            SELECT * FROM recent_uploads
+            (
+                SELECT 0 AS tier, created_at AS queue_time, id, telegram_file_id, ocr_result, status
+                FROM pending
+                WHERE is_recent AND is_upload
+                ORDER BY queue_time DESC
+                LIMIT :limit
+            )
             UNION ALL
-            SELECT * FROM selected_recent_served
+            (
+                SELECT 1, D.sent_at AS queue_time, id, telegram_file_id, ocr_result, status
+                FROM delivered D
+                INNER JOIN pending ON id = D.meme_id
+                ORDER BY queue_time DESC
+                LIMIT :limit
+            )
             UNION ALL
-            SELECT * FROM selected_fresh
+            (
+                SELECT 2, created_at AS queue_time, id, telegram_file_id, ocr_result, status
+                FROM pending
+                WHERE is_recent AND NOT is_upload
+                    AND NOT EXISTS (SELECT 1 FROM delivered D WHERE D.meme_id = id)
+                ORDER BY queue_time DESC
+                LIMIT :limit
+            )
             UNION ALL
-            SELECT * FROM selected_oldest
-            UNION ALL
-            SELECT * FROM selected_active_backfill
-        ) queued
-        ORDER BY queue_priority, queue_time DESC
+            (
+                SELECT 3, created_at AS queue_time, id, telegram_file_id, ocr_result, status
+                FROM pending
+                WHERE NOT is_recent
+                ORDER BY (status = 'published') DESC, queue_time
+                LIMIT :limit
+            )
+        ) tiers
+        ORDER BY
+            tier,
+            (tier = 3 AND status = 'published') DESC,
+            CASE WHEN tier = 3 THEN queue_time END,
+            queue_time DESC
     """
     ).bindparams(
         limit=limit,
         recent_window_days=RECENT_WINDOW_DAYS,
-        recent_delivery_scan_limit=recent_delivery_scan_limit,
-        recent_served_limit=limits["recent_served"],
-        recent_uploads_limit=limits["recent_uploads"],
-        fresh_limit=limits["fresh"],
-        oldest_limit=limits["oldest"],
+        recent_delivery_scan_limit=max(RECENT_DELIVERY_SCAN_MINIMUM, served * 100),
     )
-
-    return [QueuedMeme(**row) for row in await fetch_all(query)]
-
-
-CROSSPOST_CANDIDATE_DAYS = 3
-CROSSPOST_BACKFILL_SINCE = datetime(2026, 4, 1)  # naive, like crossposting.created_at
+    rows = await fetch_all_as(query, {}, row=TierMeme)
+    chosen: dict[int, TierMeme] = {}
+    quota = 0
+    for tiers, share in (({0}, uploads), ({1}, served), ({2}, fresh), ({3}, backlog), ({1, 2}, 0)):
+        quota += share
+        for row in rows:
+            if row.tier in tiers and len(chosen) < quota:
+                chosen.setdefault(row.id, row)
+    newest_first = sorted(chosen.values(), key=attrgetter("queue_time"), reverse=True)
+    return sorted(newest_first, key=attrgetter("tier"))
 
 
 async def get_crosspost_candidates_to_describe(limit: int) -> list[QueuedMeme]:
@@ -277,115 +148,114 @@ async def get_crosspost_candidates_to_describe(limit: int) -> list[QueuedMeme]:
     description or the v2 tags."""
     query = text(
         """
-        WITH cands AS (
-            SELECT (c->>'meme_id')::int AS meme_id, MIN((c->>'policy_rank')::int) AS best_rank
-            FROM crossposting_decision_log d
-            CROSS JOIN LATERAL jsonb_array_elements(d.candidates) c
-            WHERE d.decided_at >= now() - (:days * INTERVAL '1 day')
-              AND NOT COALESCE((c->>'pool_sample')::boolean, false)
-            GROUP BY 1
-        ),
-        posted AS (
-            SELECT meme_id, MAX(created_at) AS posted_at
-            FROM crossposting
-            WHERE created_at >= :since
-            GROUP BY 1
-        ),
-        queue AS (
-            SELECT COALESCE(C.meme_id, P.meme_id) AS meme_id, C.best_rank, P.posted_at
-            FROM cands C
-            FULL JOIN posted P ON P.meme_id = C.meme_id
+        WITH queue AS (
+            SELECT meme_id, MIN(policy_rank) AS best_rank, MAX(posted_at) AS posted_at
+            FROM (
+                SELECT
+                    (c->>'meme_id')::int AS meme_id,
+                    (c->>'policy_rank')::int AS policy_rank,
+                    NULL AS posted_at
+                FROM crossposting_decision_log d
+                CROSS JOIN LATERAL jsonb_array_elements(d.candidates) c
+                WHERE d.decided_at >= now() - (:days * INTERVAL '1 day')
+                    AND NOT COALESCE((c->>'pool_sample')::boolean, false)
+                UNION ALL
+                SELECT meme_id, NULL, created_at
+                FROM crossposting
+                WHERE created_at >= '2026-04-01'
+            ) wanted
+            GROUP BY meme_id
         )
-        SELECT M.id, M.telegram_file_id, M.ocr_result, M.status, M.language_code
+        SELECT M.id, M.telegram_file_id, M.ocr_result, M.status
         FROM queue Q
         INNER JOIN meme M ON M.id = Q.meme_id
         WHERE M.type = 'image'
             AND M.status IN ('ok', 'published')
             AND M.telegram_file_id IS NOT NULL
             AND (
-                M.ocr_result IS NULL
-                OR M.ocr_result->>'description' IS NULL
+                M.ocr_result->>'description' IS NULL
                 OR M.ocr_result->>'tags_version' IS NULL
             )
             AND COALESCE((M.ocr_result->>'describe_failures')::int, 0) < 3
         ORDER BY Q.best_rank NULLS LAST, Q.posted_at DESC NULLS LAST, M.id
         LIMIT :limit
     """
-    ).bindparams(limit=limit, days=CROSSPOST_CANDIDATE_DAYS, since=CROSSPOST_BACKFILL_SINCE)
-    return [QueuedMeme(**row) for row in await fetch_all(query)]
+    ).bindparams(limit=limit, days=CROSSPOST_CANDIDATE_DAYS)
+    return await fetch_all_as(query, {}, row=QueuedMeme)
+
+
+def is_tag_backfill(existing_ocr: dict[str, object]) -> bool:
+    """Already described (description key present, even ""): only the v2 tags may be added."""
+    return existing_ocr.get("description") is not None
 
 
 async def increment_describe_failures(
-    meme_id: int,
-    existing_ocr: dict[str, object],
-    reason: str,
+    meme_id: int, existing_ocr: dict[str, object], reason: str
 ) -> None:
     """Three counted failures take a permanently broken meme out of the queue."""
     previous = existing_ocr.get("describe_failures")
     failures = (previous if isinstance(previous, int) else 0) + 1
-    merged = {**existing_ocr, "describe_failures": failures, "last_failure_reason": reason}
-    update_query = meme.update().where(meme.c.id == meme_id).values(ocr_result=merged)
-    await execute(update_query)
+    ocr_result = {**existing_ocr, "describe_failures": failures, "last_failure_reason": reason}
+    await execute(meme.update().where(meme.c.id == meme_id).values(ocr_result=ocr_result))
+
+
+def _text(answer: dict[str, object], key: str) -> str:
+    value = answer.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def _content_tags(answer: dict[str, object]) -> dict[str, object]:
+    """An invalid or missing tag is stored as None."""
+    vulgarity = answer.get("vulgarity")
+    tags: dict[str, object] = {
+        "vulgarity": vulgarity if type(vulgarity) is int and vulgarity in {0, 1, 2} else None
+    }
+    for key, choices in CHOICE_TAGS.items():
+        choice = _text(answer, key).strip().lower()
+        tags[key] = choice if choice in choices else None
+    for key in ("relatable", "politics_news", *BOOL_TAGS):
+        flag = answer.get(key)
+        tags[key] = flag if isinstance(flag, bool) else None
+    return tags
 
 
 async def save_meme_description(
-    meme_id: int,
-    existing_ocr: dict[str, object],
-    described: Described,
+    meme_id: int, existing_ocr: dict[str, object], described: Described
 ) -> dict[str, object]:
-    result = described.fields
-    tags = _content_tags(result)
-    has_v2 = any(tags[k] is not None for k in V2_TAGS)
+    answer = described.fields
+    tags = _content_tags(answer)
+    has_v2 = any(tags[key] is not None for key in V2_TAGS)
+    update = meme.update().where(meme.c.id == meme_id)
     if is_tag_backfill(existing_ocr):
-        # Add only the v2 tags, so the text, description, language, format and relatable
-        # that live models and the score read stay as they were.
         if not has_v2:
             await increment_describe_failures(meme_id, existing_ocr, "no v2 tags")
             return existing_ocr
         merged = {
             **existing_ocr,
-            **{k: v for k, v in tags.items() if k in V2_TAGS},
+            **{key: tags[key] for key in V2_TAGS},
             "tags_version": TAGS_VERSION,
             "tags_model": described.model,
         }
-        await execute(meme.update().where(meme.c.id == meme_id).values(ocr_result=merged))
+        await execute(update.values(ocr_result=merged))
         return merged
 
-    ocr_text = _text_or_empty(result.get("ocr_text"))
-    description = _text_or_empty(result.get("description"))
-    language = _text_or_empty(result.get("language"))
-    # Models often answer "en" for text-free images; no text means no language.
-    # The stored image carries our watermark, which is not meme text.
-    has_text = re.sub(OCR_WATERMARK_PATTERN, "", ocr_text, flags=re.IGNORECASE).strip()
-    language_code = language.strip().lower() if has_text else "none"
-
+    raw = {key: _text(answer, key) for key in ("ocr_text", "description", "language")}
+    meme_text = re.sub(OCR_WATERMARK_PATTERN, "", raw["ocr_text"], flags=re.IGNORECASE).strip()
+    language = raw["language"].strip().lower() if meme_text else "none"
     merged = {
         **existing_ocr,
         "model": described.model,
-        "calculated_at": datetime.now(timezone.utc).isoformat(),
-        "raw_result": {
-            "ocr_text": ocr_text,
-            "description": description,
-            "language": language,
-        },
-        "description": description,
-        # Meme text language (ISO 639-1) or "none". Older rows lack this key.
-        "language": language_code,
+        "calculated_at": datetime.now(UTC).isoformat(),
+        "raw_result": raw,
+        "description": raw["description"],
+        "language": language,
+        "text": existing_ocr.get("text") or raw["ocr_text"],
         **tags,
     }
-    if has_v2:  # else the crosspost tier queues it again for the tags only
+    if has_v2:
         merged["tags_version"] = TAGS_VERSION
-
-    if not existing_ocr.get("text"):
-        merged["text"] = ocr_text
-
-    update_kwargs: dict[str, object] = {"ocr_result": merged}
-    if language_code in KNOWN_LANGUAGES:
-        update_kwargs["language_code"] = case(
-            (meme.c.language_code.in_(LOCAL_AUDIENCE_LANGUAGES), meme.c.language_code),
-            else_=language_code,
-        )
-
-    update_query = meme.update().where(meme.c.id == meme_id).values(**update_kwargs).returning(meme)
-    await fetch_one(update_query)
+    if language in LANGUAGES:
+        is_local = meme.c.language_code.in_(LOCAL_AUDIENCE_LANGUAGES)
+        update = update.values(language_code=case((is_local, meme.c.language_code), else_=language))
+    await execute(update.values(ocr_result=merged))
     return merged

@@ -66,6 +66,9 @@ separate account without promising that platform capacity or rate limits double.
   never reset; its per-request ceiling is the aggregate distinct-account budget.
   Per-account counters use
   `openrouter:free_requests:{account_hash}:YYYY-MM-DD`.
+  Both counters stay: when an account drops out or a health check fails, the shared one still
+  remembers what was spent today. The run's share is checked between memes, so one meme's
+  fallback chain can overshoot it by a few attempts.
 - Free-model RPM: stay below 20 rpm; code spaces meme attempts by at least 3.5 seconds.
 - Circuit breaker: Prefect pauses the deployment after repeated failures.
 
@@ -73,10 +76,7 @@ separate account without promising that platform capacity or rate limits double.
 
 `VISION_MODELS` must contain only OpenRouter model IDs ending in `:free`.
 
-The client enforces this twice:
-
-- import-time validation via `_validate_free_vision_models`;
-- per-request validation before `POST /chat/completions`.
+The client checks every model ID before `POST /chat/completions`, and a test checks the list.
 
 If Redis quota accounting fails, the client fails closed and does not call OpenRouter.
 

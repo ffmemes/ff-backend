@@ -2,17 +2,15 @@
 against the migrated schema."""
 
 import datetime as dt
-import importlib.util
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
-spec = importlib.util.spec_from_file_location(
-    "ff", Path(__file__).resolve().parents[2] / "scripts" / "ff.py"
-)
-ff = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ff)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+
+import ff  # noqa: E402
 
 
 def test_split_and_read_only_guard():
@@ -78,10 +76,10 @@ def test_decision_log_checks():
         "**Result 2027-01-06:** z\n## B\n**Check.** 2027-01-11: y\n## C\nno check\n"
     )
     assert ff.decision_checks(text) == [
-        {"title": "A", "check_on": "2027-01-06", "has_result": True},
-        {"title": "A", "check_on": "2027-02-17", "has_result": False},
-        {"title": "B", "check_on": "2027-01-11", "has_result": False},
-        {"title": "C", "check_on": None, "has_result": False},
+        ("A", "2027-01-06", True),
+        ("A", "2027-02-17", False),
+        ("B", "2027-01-11", False),
+        ("C", "", False),
     ]
 
 
