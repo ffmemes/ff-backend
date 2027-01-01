@@ -13,6 +13,7 @@ from src.config import app_configs, settings
 from src.observability.sentry import before_send, before_send_log
 from src.tgbot import app as tgbot_app
 from src.tgbot.router import router as tgbot_router
+from src.tgbot.telegram_retry import telegram_call_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +22,12 @@ logger = logging.getLogger(__name__)
 async def lifespan(_application: FastAPI) -> AsyncGenerator:
     # Startup
     tgbot_app.application = tgbot_app.setup_application(settings.ENVIRONMENT.is_deployed)
-    await tgbot_app.application.initialize()
+    await telegram_call_with_retry(
+        tgbot_app.application.initialize,
+        action="startup",
+        attempts=6,
+        initial_delay=1,
+    )
 
     # flush all redis keys on startup for debug
     # await redis.redis_client.flushall()
