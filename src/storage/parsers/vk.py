@@ -12,14 +12,6 @@ logger = logging.getLogger(__name__)
 
 
 class VkGroupScraper(Scraper):
-    """
-    Parses source for memes
-    :param source_link: Vk group link
-    :return: List with posts
-    """
-
-    name = "vk-group"
-
     def __init__(self, source_link, **kwargs):
         super().__init__(**kwargs)
         self.source_link = source_link
@@ -49,7 +41,7 @@ class VkGroupScraper(Scraper):
                 break
             posts.extend(r["response"]["items"])
             offset += len(r["response"]["items"])
-            await asyncio.sleep(5)  # to not to DDOS VK
+            await asyncio.sleep(5)
             if not r["response"]["items"]:
                 break
 
@@ -86,12 +78,10 @@ class VkGroupScraper(Scraper):
 
     async def get_post_details(self, post: dict) -> VkGroupPostParsingResult | None:
         if post["marked_as_ads"] or "attachments" not in post:
-            # ignoring ads & text-only publications
             return
         if set(["photo"]) != set(
             post["attachments"][i]["type"] for i in range(len(post["attachments"]))
         ):
-            # work only with photos for now
             return
 
         if post["text"] and len(post["text"]) >= 200:

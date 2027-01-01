@@ -16,17 +16,17 @@ class MemeType(str, Enum):
 class MemeSourceType(str, Enum):
     TELEGRAM = "telegram"
     VK = "vk"
-    REDDIT = "reddit"  # not parsed, kept for legacy/forward-compat with DB strings
+    REDDIT = "reddit"
     INSTAGRAM = "instagram"
-    TWITTER = "twitter"  # not parsed, kept for legacy/forward-compat with DB strings
-    TIKTOK = "tiktok"  # not parsed, kept for legacy/forward-compat with DB strings
+    TWITTER = "twitter"
+    TIKTOK = "tiktok"
     USER_UPLOAD = "user upload"
 
 
 class MemeSourceStatus(str, Enum):
     IN_MODERATION = "in_moderation"
     PARSING_ENABLED = "parsing_enabled"
-    PARSING_DISABLED = "parsing_disabled"  # kept for legacy/forward-compat with DB strings
+    PARSING_DISABLED = "parsing_disabled"
     SNOOZED = "snoozed"
 
 
@@ -36,11 +36,11 @@ class MemeStatus(str, Enum):
     DUPLICATE = "duplicate"
     AD = "ad"
     BROKEN_CONTENT_LINK = "broken_content_link"
-    EXPIRED_CONTENT_LINK = "expired_content_link"  # pipeline didn't process before CDN URL expired
+    EXPIRED_CONTENT_LINK = "expired_content_link"
 
-    PUBLISHED = "published"  # meme was cross-posted to a channel
+    PUBLISHED = "published"
 
     WAITING_REVIEW = "waiting_review"
     REJECTED = "rejected"
 
-    SNOOZED = "snoozed"  # we don't want to show the memes from this meme_source
+    SNOOZED = "snoozed"

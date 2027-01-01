@@ -31,15 +31,9 @@ class ScraperException(Exception):
 
 
 class Scraper:
-    """Base class for Scraper"""
-
     def __init__(self, *, retries=3):
         self._retries = retries
         self._client = httpx.AsyncClient(follow_redirects=True)
-
-    def get_items(self):
-        """Base method for getting items from source"""
-        pass
 
     async def _request(self, url: str, headers: dict = None, method="GET"):
         errors = []
@@ -66,7 +60,7 @@ class Scraper:
             except httpx.InvalidURL as exc:
                 logger.error(exc)
             if attempt < self._retries:
-                sleep_time = 1.0 * 2**attempt  # exponential backoff
+                sleep_time = 1.0 * 2**attempt
                 logger.info(f"Waiting {sleep_time:.0f} seconds")
                 await asyncio.sleep(sleep_time)
         msg = f"{self._retries + 1} requests to {url} failed, giving up."

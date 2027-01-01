@@ -55,8 +55,6 @@ async def resolve_duplicate_if_current_status(
     """The same, but only while the dupe has one of the expected statuses (None: any)."""
 
     async def _resolve(conn: AsyncConnection) -> DuplicateResolution | None:
-        # Dedup runs infrequently. One transaction lock also covers file-id and
-        # upload merges, preventing two workers from creating opposite links.
         await conn.execute(text("SELECT pg_advisory_xact_lock(1179012429, 1)"))
         locked = text("SELECT status, meme_source_id FROM meme WHERE id = :meme_id FOR UPDATE")
         current = (await conn.execute(locked, {"meme_id": dupe_id})).first()
@@ -67,8 +65,6 @@ async def resolve_duplicate_if_current_status(
 
         canonical_original_id = await _canonical_original_id(conn, original_id)
         if dupe_id == canonical_original_id:
-            # A stale candidate may already have been merged into this meme.
-            # Never turn an original into its own duplicate or move/delete its history.
             if allowed_dupe_statuses is not None:
                 return None
             return DuplicateResolution(dupe_id, canonical_original_id, reason, 0, 0, 0, 0)
@@ -81,8 +77,6 @@ async def resolve_duplicate_if_current_status(
         if prefer_canonical:
             if original.status not in {"ok", "published"}:
                 return None
-            # Two approved copies: preserve published identity, otherwise the
-            # oldest ID. Unreviewed uploads keep their existing directional policy.
             if (current.status != "published", dupe_id) < (
                 original.status != "published",
                 canonical_original_id,
@@ -120,13 +114,6 @@ async def resolve_duplicate_if_current_status(
             ),
             {"dupe_id": resolved_dupe_id, "original_id": canonical_original_id},
         )
-        # No inline meme_stats refresh for the original: the full-user-history
-        # recompute scanned every reaction of every user who ever touched the
-        # original (millions of rows per merge). The scheduled
-        # "Calculate meme_stats" flow recounts the original within its
-        # lookback_hours window via meme.duplicate_of + meme.updated_at, and
-        # the hourly heavy flow rescores every meme. Until then the original
-        # keeps its pre-merge stats row.
         await refresh_user_meme_source_stats_on_connection(
             conn,
             user_ids=affected_user_ids,
