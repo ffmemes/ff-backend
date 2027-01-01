@@ -1,15 +1,27 @@
-import logging
+from datetime import datetime
+from typing import TypedDict
 
 from sqlalchemy import text
 
-from src.database import execute, fetch_all
+from src.database import execute, fetch_all_as
 
-logger = logging.getLogger(__name__)
 
-LOW_SENT_POOL_SKIP_RATE_ALERT_THRESHOLD = 0.5
-LOW_SENT_POOL_SKIP_RATE_ALERT_MIN_SENDS = 10
-LOW_SENT_POOL_SKIP_RATE_ALERT_LOOKBACK_DAYS = 7
-LOW_SENT_POOL_SKIP_RATE_ALERT_LIMIT = 20
+class LowSentPoolAlert(TypedDict):
+    meme_id: int
+    meme_status: str
+    meme_source_id: int
+    source_type: str
+    source_status: str
+    source_url: str
+    sends: int
+    likes: int
+    skips: int
+    explicit_reactions: int
+    last_sent_at: datetime
+    published_age_days: float
+    like_rate: float
+    skip_rate: float
+    already_rejected_or_snoozed: bool
 
 
 async def calculate_meme_reactions_and_engagement(
@@ -204,11 +216,8 @@ async def calculate_meme_scores(
 
 
 async def get_low_sent_pool_skip_rate_alerts(
-    skip_rate_threshold: float = LOW_SENT_POOL_SKIP_RATE_ALERT_THRESHOLD,
-    min_sends: int = LOW_SENT_POOL_SKIP_RATE_ALERT_MIN_SENDS,
-    lookback_days: int = LOW_SENT_POOL_SKIP_RATE_ALERT_LOOKBACK_DAYS,
-    limit: int = LOW_SENT_POOL_SKIP_RATE_ALERT_LIMIT,
-) -> list[dict]:
+    skip_rate_threshold: float, min_sends: int, lookback_days: int, limit: int
+) -> list[LowSentPoolAlert]:
     """Shadow guardrail: reads reactions, changes no status or eligibility."""
     query = """
         WITH LOW_SENT_REACTIONS AS (
@@ -218,7 +227,6 @@ async def get_low_sent_pool_skip_rate_alerts(
                 COUNT(*) FILTER (WHERE R.reaction_id = 1) AS likes,
                 COUNT(*) FILTER (WHERE R.reaction_id = 2) AS skips,
                 COUNT(*) FILTER (WHERE R.reaction_id IS NOT NULL) AS explicit_reactions,
-                MIN(R.sent_at) AS first_sent_at,
                 MAX(R.sent_at) AS last_sent_at
             FROM user_meme_reaction R
             WHERE R.recommended_by = 'low_sent_pool'
@@ -229,7 +237,6 @@ async def get_low_sent_pool_skip_rate_alerts(
             M.id AS meme_id,
             M.status AS meme_status,
             M.meme_source_id,
-            M.published_at,
             MS.type AS source_type,
             MS.status AS source_status,
             CASE
@@ -243,7 +250,6 @@ async def get_low_sent_pool_skip_rate_alerts(
             LSR.likes,
             LSR.skips,
             LSR.explicit_reactions,
-            LSR.first_sent_at,
             LSR.last_sent_at,
             EXTRACT(EPOCH FROM (NOW() - M.published_at)) / 86400.0 AS published_age_days,
             (LSR.likes::float / NULLIF(LSR.explicit_reactions, 0)) AS like_rate,
@@ -271,7 +277,7 @@ async def get_low_sent_pool_skip_rate_alerts(
             meme_id ASC
         LIMIT :limit
     """
-    return await fetch_all(
+    return await fetch_all_as(
         text(query),
         {
             "skip_rate_threshold": skip_rate_threshold,
@@ -279,6 +285,7 @@ async def get_low_sent_pool_skip_rate_alerts(
             "lookback_days": lookback_days,
             "limit": limit,
         },
+        row=LowSentPoolAlert,
     )
 
 

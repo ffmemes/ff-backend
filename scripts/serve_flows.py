@@ -46,13 +46,14 @@ from src.flows.rewards.uploaded_memes import (
     reward_en_users_for_weekly_top_uploaded_memes,
     reward_ru_users_for_weekly_top_uploaded_memes,
 )
-from src.flows.stats.meme import alert_low_sent_pool_skip_rate, calculate_meme_stats
-from src.flows.stats.meme_heavy import calculate_meme_stats_heavy
-from src.flows.stats.meme_source import calculate_meme_source_stats
-
-# Stats
-from src.flows.stats.user import calculate_user_stats
-from src.flows.stats.user_meme_source import calculate_user_meme_source_stats
+from src.flows.stats.batch import (
+    calculate_meme_source_stats,
+    calculate_meme_stats,
+    calculate_meme_stats_heavy,
+    calculate_user_meme_source_stats,
+    calculate_user_stats,
+)
+from src.flows.stats.low_sent_pool_alert import alert_low_sent_pool_skip_rate
 
 # Storage
 from src.flows.storage.describe_memes import describe_memes_flow
