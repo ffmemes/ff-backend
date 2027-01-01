@@ -22,10 +22,8 @@ from src.observability.sentry import (
 from src.recommendations.service import create_user_meme_reaction
 from src.stats.meme import calculate_meme_reactions_and_engagement
 from src.storage.constants import MemeStatus, MemeType
-from src.storage.deduplication import (
-    find_duplicate_by_ocr_text,
-    resolve_duplicate,
-)
+from src.storage.deduplication.finder import find_duplicate_by_ocr_text
+from src.storage.deduplication.resolver import resolve_duplicate
 from src.storage.meme_status import set_meme_status
 from src.storage.upload import download_meme_content_from_tg, upload_meme_content_to_tg
 from src.storage.watermark import add_watermark_to_meme_content

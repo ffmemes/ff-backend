@@ -9,7 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from src.database import engine, fetch_one, meme, meme_raw_telegram, meme_source
 from src.storage.constants import MemeSourceStatus, MemeSourceType, MemeStatus
-from src.storage.service import auto_snooze_stale_sources, maybe_auto_snooze_source
+from src.storage.moderation import maybe_auto_snooze_source
+from src.storage.service import auto_snooze_stale_sources
 from tests.factories import (
     TEST_ID_START,
     cleanup_test_data,

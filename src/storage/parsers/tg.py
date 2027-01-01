@@ -17,14 +17,6 @@ _TRAILING_NUM_PATTERN = re.compile(r"[\d.]+[KM]?$")
 
 
 class TelegramChannelScraper(Scraper):
-    """
-    Parses source for memes
-    :param tg_username: Telegram channel username
-    :return: List with posts
-    """
-
-    name = "telegram-channel"
-
     def __init__(self, tg_username: str, **kwargs):
         super().__init__(**kwargs)
         self._name = tg_username
@@ -48,7 +40,7 @@ class TelegramChannelScraper(Scraper):
         next_page_url = ""
         raw_posts, posts = [], []
         if num_of_posts:
-            total_posts = num_of_posts  # get only needed posts, not all
+            total_posts = num_of_posts
         else:
             total_posts = int(
                 soup.find("a", attrs={"class": "tgme_widget_message_date"}, href=True)[
@@ -213,7 +205,6 @@ class TelegramChannelScraper(Scraper):
         views_span = post.find("span", class_="tgme_widget_message_views")
         views = 0 if views_span is None else _parse_num(views_span.text)
 
-        # Telegram omits the block when a post has no reactions (or they are disabled).
         reactions = None
         if reactions_div := post.find("div", class_="tgme_widget_message_reactions"):
             try:
@@ -222,7 +213,6 @@ class TelegramChannelScraper(Scraper):
                     for span in reactions_div.find_all("span", class_="tgme_reaction")
                 )
             except (AttributeError, ValueError):
-                # Unknown markup must never drop the post itself.
                 logger.warning("Unparsed reactions block in %s", url)
 
         return TgChannelPostParsingResult(

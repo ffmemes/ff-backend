@@ -18,12 +18,23 @@ Side-effects this module owns:
 - Triggering the platform parser when a source flips to `parsing_enabled`.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
-from src.database import fetch_one, meme_source
+from sqlalchemy import select, text
+
+from src.database import fetch_all, fetch_one, meme_source, meme_source_stats
 from src.storage.constants import MemeSourceStatus, MemeSourceType, MemeStatus
 from src.storage.meme_status import move_source_memes
+from src.storage.service import update_meme_source
+
+EMPTY_PARSES_LIMIT = 3
+MIN_RATED_REACTIONS = 100
+MIN_LIKE_RATE = 0.10
+MIN_AD_SAMPLE = 10
+EXTREME_AD_RATE = 0.80
+HIGH_AD_SAMPLE = 30
+HIGH_AD_RATE = 0.30
 
 
 class MemeSourceNotFoundError(LookupError):
@@ -158,3 +169,80 @@ async def advance_meme_source(
         "unsnoozed_count": unsnoozed_count,
         "parsed": parsed_triggered,
     }
+
+
+def _snooze_reason(
+    empty_parses: int,
+    likes: int,
+    dislikes: int,
+    ads: float,
+    processed: int,
+) -> str | None:
+    if empty_parses >= EMPTY_PARSES_LIMIT:
+        return "no_posts_3x"
+    reactions = likes + dislikes
+    if reactions >= MIN_RATED_REACTIONS and likes / reactions < MIN_LIKE_RATE:
+        return "low_like_rate"
+    if processed < MIN_AD_SAMPLE:
+        return None
+    if ads / processed >= EXTREME_AD_RATE:
+        return "extreme_ad_rate"
+    if processed >= HIGH_AD_SAMPLE and ads / processed > HIGH_AD_RATE:
+        return "high_ad_rate"
+    return None
+
+
+async def maybe_auto_snooze_source(meme_source_id: int, new_posts_count: int) -> str | None:
+    """After a parse attempt: snooze a bad source and return why (ADR-0010)."""
+    source = await get_source(meme_source_id)
+    if source is None or source["status"] != MemeSourceStatus.PARSING_ENABLED.value:
+        return None
+
+    data = source["data"] or {}
+    empty_parses = data.get("consecutive_empty_parses", 0) + 1 if new_posts_count == 0 else 0
+    updated = {**data, "consecutive_empty_parses": empty_parses}
+
+    stats = await fetch_one(
+        select(meme_source_stats.c.nlikes, meme_source_stats.c.ndislikes).where(
+            meme_source_stats.c.meme_source_id == meme_source_id
+        )
+    )
+    [week] = await fetch_all(
+        text(
+            """
+            SELECT
+                COUNT(*) FILTER (WHERE status = 'ad')::float AS n_ads,
+                COUNT(*) FILTER (
+                    WHERE status NOT IN (
+                        'created',
+                        'broken_content_link',
+                        'expired_content_link',
+                        'rejected',
+                        'waiting_review',
+                        'snoozed'
+                    )
+                ) AS n_processed
+            FROM meme
+            WHERE meme_source_id = :sid
+              AND created_at > NOW() - INTERVAL '7 days'
+            """
+        ),
+        {"sid": meme_source_id},
+    )
+    reason = _snooze_reason(
+        empty_parses,
+        stats["nlikes"] if stats else 0,
+        stats["ndislikes"] if stats else 0,
+        week["n_ads"],
+        week["n_processed"],
+    )
+    if reason is not None:
+        snoozed_at = datetime.now(UTC).replace(tzinfo=None).isoformat()
+        await update_meme_source(
+            meme_source_id,
+            status=MemeSourceStatus.SNOOZED.value,
+            data={**updated, "snoozed_reason": reason, "snoozed_at": snoozed_at},
+        )
+    elif updated != data:
+        await update_meme_source(meme_source_id, data=updated)
+    return reason

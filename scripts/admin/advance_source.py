@@ -1,26 +1,9 @@
-"""Non-interactive CLI to advance a `meme_source` through moderation.
-
-Use case: agent runtimes (CTO, QA) need to clear sources stuck in
-`in_moderation` without driving the Telegram bot UI as a real user. The
-bot moderator path requires a human Telegram identity; this CLI does not.
-
-Run from inside the prod app container so it shares the same DB env vars
-as the FastAPI service:
-
-    docker compose exec app python -m scripts.admin.advance_source \\
-        --id 21848 --language ru --status parsing_enabled \\
-        --moderator-id agent:cto
-
-Acceptance for FFM-1154: clears sources 21848 (nourlnews) and 21849
-(kozakrichala) at language=ru, status=parsing_enabled, then post raw
-post / total meme / ok meme counts back to FFM-1114.
-"""
+"""Move a `meme_source` through moderation without the bot (docs/source-moderation-cli.md)."""
 
 import argparse
 import asyncio
 import json
 import sys
-from typing import Any
 
 from src.storage.constants import MemeSourceStatus
 from src.storage.moderation import (
@@ -45,15 +28,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--language",
         dest="language_code",
-        type=str,
-        default=None,
         help="ISO language code (e.g. ru, en). Skips if omitted.",
     )
     parser.add_argument(
         "--status",
         dest="status",
-        type=str,
-        default=None,
         choices=[s.value for s in MemeSourceStatus],
         help=("New status. Use parsing_enabled to clear in_moderation. Skips if omitted."),
     )
@@ -71,7 +50,6 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-trigger-parse",
         dest="trigger_parse",
         action="store_false",
-        default=True,
         help=("Skip kicking off the platform parser after flipping status to parsing_enabled."),
     )
     parser.add_argument(
@@ -83,24 +61,13 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _serialize(value: Any) -> Any:
-    """Coerce DB rows / datetime to JSON-friendly primitives."""
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, list):
-        return [_serialize(v) for v in value]
-    if isinstance(value, dict):
-        return {k: _serialize(v) for k, v in value.items()}
-    return str(value)
-
-
 async def _run(args: argparse.Namespace) -> int:
     if args.show_only:
         src = await get_source(args.meme_source_id)
         if src is None:
             print(json.dumps({"ok": False, "error": "not_found", "id": args.meme_source_id}))
             return 1
-        print(json.dumps({"ok": True, "source": _serialize(dict(src))}, indent=2))
+        print(json.dumps({"ok": True, "source": dict(src)}, indent=2, default=str))
         return 0
 
     if args.language_code is None and args.status is None:

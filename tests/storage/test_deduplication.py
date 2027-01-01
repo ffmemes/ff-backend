@@ -18,15 +18,14 @@ from src.database import (
 )
 from src.stats.meme import calculate_meme_reactions_and_engagement, calculate_meme_scores
 from src.storage.constants import MemeStatus
-from src.storage.deduplication import (
-    deduplicate_described_meme,
-    deduplicate_pending_meme,
+from src.storage.deduplication.finder import (
     find_duplicate_by_file_id,
     find_duplicate_by_ocr_text,
     ocr_text_from_meme,
-    resolve_duplicate,
-    sweep_file_id_duplicates,
 )
+from src.storage.deduplication.policies import deduplicate_described_meme, deduplicate_pending_meme
+from src.storage.deduplication.resolver import resolve_duplicate
+from src.storage.deduplication.sweep import sweep_file_id_duplicates
 from tests.factories import (
     cleanup_test_data,
     create_meme,

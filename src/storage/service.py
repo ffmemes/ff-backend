@@ -1,4 +1,3 @@
-from datetime import datetime
 from typing import Any
 
 from sqlalchemy import nulls_first, select, text
@@ -8,7 +7,6 @@ from src.database import (
     fetch_one,
     meme,
     meme_source,
-    meme_source_stats,
 )
 from src.storage.constants import (
     MemeSourceStatus,
@@ -20,9 +18,6 @@ STALE_SOURCE_SNOOZE_AFTER_DAYS = 7
 
 
 async def get_telegram_sources_to_parse(limit=25) -> list[dict[str, Any]]:
-    # Quality-weighted selection: best sources parse first.
-    # Sources with no stats get neutral score (0.5) so they still parse.
-    # NULLS FIRST on parsed_at ensures never-parsed sources get priority.
     query = f"""
         SELECT ms.*
         FROM meme_source ms
@@ -66,13 +61,7 @@ async def auto_snooze_stale_sources(
     limit: int = 50,
     meme_source_ids: list[int] | None = None,
 ) -> list[dict[str, Any]]:
-    """
-    Snooze parsing-enabled sources that have produced no raw posts for a full stale window.
-
-    This catches sources that no longer reach maybe_auto_snooze_source because the
-    parser is gone, disabled, or failing before parsed_at can advance. The 7-day
-    floor keeps one quiet day from snoozing a valid low-volume source.
-    """
+    """Snooze sources with no raw posts for a full window, e.g. when their parser fails."""
     query = text(
         """
         WITH raw_activity AS (
@@ -165,124 +154,6 @@ async def auto_snooze_stale_sources(
             "meme_source_ids": meme_source_ids or [],
         },
     )
-
-
-async def maybe_auto_snooze_source(
-    meme_source_id: int,
-    new_posts_count: int,
-) -> str | None:
-    """
-    Check auto-snooze criteria after a parse attempt.
-    Snoozes the source if any criterion is met:
-      1. 3 consecutive parse attempts returned 0 posts.
-      2. like_rate < 10% with at least 100 total reactions.
-      3a. ad_rate >= 80% over rolling 7d window with >= 10 processed memes
-          (early-kill for extreme pumpers).
-      3b. ad_rate > 30% over rolling 7d window with >= 30 processed memes.
-    Returns the snooze reason string if snoozed, None otherwise.
-    """
-    source = await fetch_one(select(meme_source).where(meme_source.c.id == meme_source_id))
-    if not source or source["status"] != MemeSourceStatus.PARSING_ENABLED.value:
-        return None
-
-    current_data = source["data"] or {}
-    now_iso = datetime.utcnow().isoformat()
-
-    # Track consecutive empty parses
-    if new_posts_count == 0:
-        consecutive = current_data.get("consecutive_empty_parses", 0) + 1
-    else:
-        consecutive = 0
-
-    updated_data = {**current_data, "consecutive_empty_parses": consecutive}
-
-    # Criterion 1: 3+ consecutive empty parses
-    if consecutive >= 3:
-        await update_meme_source(
-            meme_source_id,
-            status=MemeSourceStatus.SNOOZED.value,
-            data={**updated_data, "snoozed_reason": "no_posts_3x", "snoozed_at": now_iso},
-        )
-        return "no_posts_3x"
-
-    # Criterion 2: like_rate < 10% (min 100 reactions for a meaningful sample)
-    stats = await fetch_one(
-        select(meme_source_stats).where(meme_source_stats.c.meme_source_id == meme_source_id)
-    )
-    if stats is not None:
-        total = stats["nlikes"] + stats["ndislikes"]
-        if total >= 100 and stats["nlikes"] / total < 0.10:
-            await update_meme_source(
-                meme_source_id,
-                status=MemeSourceStatus.SNOOZED.value,
-                data={
-                    **updated_data,
-                    "snoozed_reason": "low_like_rate",
-                    "snoozed_at": now_iso,
-                },
-            )
-            return "low_like_rate"
-
-    # Criterion 3: rolling 7d ad_rate > 30% (min 30 processed memes for sample).
-    # n_processed = "memes the source actually delivered" — excludes pipeline failures
-    # and pre-pipeline states. Includes 'published' so cross-posted ok memes still count
-    # (otherwise high-quality sources would shrink the denominator and false-positive snooze).
-    ad_stats = await fetch_one(
-        text(
-            """
-            SELECT
-                COUNT(*) FILTER (WHERE status = 'ad')::float AS n_ads,
-                COUNT(*) FILTER (
-                    WHERE status NOT IN (
-                        'created',
-                        'broken_content_link',
-                        'expired_content_link',
-                        'rejected',
-                        'waiting_review',
-                        'snoozed'
-                    )
-                ) AS n_processed
-            FROM meme
-            WHERE meme_source_id = :sid
-              AND created_at > NOW() - INTERVAL '7 days'
-            """
-        ),
-        {"sid": meme_source_id},
-    )
-    if ad_stats and ad_stats["n_processed"] >= 10:
-        ad_rate = ad_stats["n_ads"] / ad_stats["n_processed"]
-        # Criterion 3a: pure-pumper early-kill. A 100%-ad source has no legitimate
-        # signal regardless of volume; the 30-meme floor only protects against
-        # noise, which doesn't apply at >=80% ad_rate.
-        if ad_rate >= 0.80:
-            await update_meme_source(
-                meme_source_id,
-                status=MemeSourceStatus.SNOOZED.value,
-                data={
-                    **updated_data,
-                    "snoozed_reason": "extreme_ad_rate",
-                    "snoozed_at": now_iso,
-                },
-            )
-            return "extreme_ad_rate"
-        # Criterion 3b: standard high-ad-rate gate.
-        if ad_stats["n_processed"] >= 30 and ad_rate > 0.30:
-            await update_meme_source(
-                meme_source_id,
-                status=MemeSourceStatus.SNOOZED.value,
-                data={
-                    **updated_data,
-                    "snoozed_reason": "high_ad_rate",
-                    "snoozed_at": now_iso,
-                },
-            )
-            return "high_ad_rate"
-
-    # No snooze: persist updated counter if it changed
-    if updated_data != current_data:
-        await update_meme_source(meme_source_id, data=updated_data)
-
-    return None
 
 
 async def update_meme(meme_id: int, **kwargs) -> dict[str, Any] | None:

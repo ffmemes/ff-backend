@@ -27,6 +27,11 @@ from src.storage.source_voting import (
     POLL_STATUS_PASSED,
     VOTE_ADD_SOURCE,
     VOTE_SKIP_SOURCE,
+    PollClosed,
+    PollNotClosed,
+    VoteCounts,
+    VoteRecorded,
+    VoteRefused,
     advance_daily_source_cycle,
     close_source_candidate_poll,
     create_source_candidate_poll,
@@ -200,10 +205,10 @@ async def test_source_candidate_vote_is_unique_and_mutable(conn: AsyncConnection
         chat_id=TELEGRAM_MODERATOR_CHAT_ID,
     )
 
-    assert first["counts"] == {"yes": 1, "no": 0, "total": 1}
-    assert second["counts"] == {"yes": 1, "no": 1, "total": 2}
-    assert changed["status"] == "changed"
-    assert changed["counts"] == {"yes": 0, "no": 2, "total": 2}
+    assert first.counts == VoteCounts(1, 0)
+    assert second.counts == VoteCounts(1, 1)
+    assert changed.changed
+    assert changed.counts == VoteCounts(0, 2)
 
 
 @pytest.mark.asyncio
@@ -254,9 +259,11 @@ async def test_source_candidate_vote_does_not_early_reject_on_sixth_skip_racing_
         close_source_candidate_poll(poll["id"], now=now),
     )
 
-    assert sixth_skip["status"] == "recorded"
-    assert first_add["status"] == "recorded"
-    assert close_attempt["status"] == "not_due"
+    assert isinstance(sixth_skip, VoteRecorded)
+    assert not sixth_skip.changed
+    assert isinstance(first_add, VoteRecorded)
+    assert not first_add.changed
+    assert close_attempt == PollNotClosed("not_due")
     votes = await fetch_all(
         select(meme_source_candidate_vote.c.vote).where(
             meme_source_candidate_vote.c.poll_id == poll["id"]
@@ -298,7 +305,7 @@ async def test_source_candidate_vote_rejects_poll_outside_moderator_chat(
         vote=VOTE_ADD_SOURCE,
         chat_id=wrong_chat_id,
     )
-    assert result["status"] == "wrong_chat"
+    assert result == VoteRefused("wrong_chat")
 
 
 @pytest.mark.asyncio
@@ -341,8 +348,7 @@ async def test_close_passed_poll_enables_prepared_source_without_reparsing(
     ) as process_cached:
         result = await close_source_candidate_poll(poll["id"], now=datetime.utcnow())
 
-    assert result["status"] == POLL_STATUS_PASSED
-    assert result["counts"] == {"yes": 2, "no": 1, "total": 3}
+    assert result == PollClosed(POLL_STATUS_PASSED, VoteCounts(2, 1))
     process_cached.assert_awaited_once_with(prepared["source"]["id"])
 
     source = await fetch_one(
@@ -369,7 +375,8 @@ async def test_post_new_source_candidate_poll_retries_prepared_candidate_after_s
                 RuntimeError("telegram is temporarily unavailable"),
                 SimpleNamespace(message_id=555),
             ]
-        )
+        ),
+        pin_chat_message=AsyncMock(),
     )
 
     with patch(
@@ -399,7 +406,10 @@ async def test_daily_source_cycle_resumes_existing_draft_poll(conn: AsyncConnect
         chat_id=TELEGRAM_MODERATOR_CHAT_ID,
         now=datetime.utcnow(),
     )
-    bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=556)))
+    bot = SimpleNamespace(
+        send_message=AsyncMock(return_value=SimpleNamespace(message_id=556)),
+        pin_chat_message=AsyncMock(),
+    )
 
     result = await advance_daily_source_cycle(bot, now=datetime.utcnow())
 

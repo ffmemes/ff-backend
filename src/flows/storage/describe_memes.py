@@ -58,7 +58,7 @@ from src.flows.storage.openrouter_vision import (
     run_attempt_cap,
 )
 from src.redis import redis_client
-from src.storage.deduplication import deduplicate_described_meme
+from src.storage.deduplication.policies import deduplicate_described_meme
 from src.storage.upload import download_meme_content_from_tg
 from src.tgbot.logs import log as admin_log
 

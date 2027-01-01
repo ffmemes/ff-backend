@@ -45,7 +45,7 @@ async def stored():
 )
 async def test_broken_memes_are_retried_except_instagram(add_meme, source_type, expected):
     await add_meme("broken_content_link", source_type)
-    await create_new_memes([], [])
+    await create_new_memes([])
     assert (await stored()).status == expected
 
 
