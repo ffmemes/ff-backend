@@ -1,4 +1,3 @@
-from dataclasses import dataclass
 from html import escape
 
 from telegram import InlineKeyboardMarkup
@@ -11,16 +10,10 @@ from src.tgbot.senders.utils import get_random_emoji
 from src.tgbot.sharing import get_meme_share_button_text, get_meme_share_link
 
 
-@dataclass(frozen=True, slots=True)
-class PreparedMemeDelivery:
-    caption: str
-    reply_markup: InlineKeyboardMarkup
-
-
 def prepare_meme_delivery(
     *, user_id: int, meme: MemeData, user_info: UserInfo, reaction_context: str | None = None
-) -> PreparedMemeDelivery:
-    """The one place that decides what a meme looks like in a private chat."""
+) -> tuple[str, InlineKeyboardMarkup]:
+    """What a meme looks like in a private chat: its caption and buttons."""
     lang = user_info["interface_lang"]
     reply_markup = meme_reaction_keyboard(
         meme.id, user_id, get_meme_share_button_text(lang), lang, reaction_context
@@ -30,4 +23,4 @@ def prepare_meme_delivery(
     caption += f'\n\n{get_random_emoji()} <i><a href="{link}">Fast Food Memes</a></i>'
     if UserType(user_info["type"]).is_moderator:
         caption += f" #{meme.id}"
-    return PreparedMemeDelivery(caption, reply_markup)
+    return caption, reply_markup

@@ -7,7 +7,6 @@ from telegram.error import BadRequest, NetworkError
 from src.storage.constants import MemeType
 from src.storage.schemas import MemeData
 from src.tgbot.senders import next_message
-from src.tgbot.senders.delivery import PreparedMemeDelivery
 
 
 def _meme() -> MemeData:
@@ -19,11 +18,8 @@ def _meme() -> MemeData:
     )
 
 
-def _prepared_delivery() -> PreparedMemeDelivery:
-    return PreparedMemeDelivery(
-        caption="<b>caption</b>",
-        reply_markup=object(),  # type: ignore[arg-type]
-    )
+def _prepared_delivery() -> tuple[str, object]:
+    return "<b>caption</b>", object()
 
 
 @pytest.mark.asyncio

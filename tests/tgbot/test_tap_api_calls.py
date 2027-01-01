@@ -15,7 +15,6 @@ from src.storage.schemas import MemeData
 from src.tgbot.handlers import reaction
 from src.tgbot.router import tgbot_webhook_events
 from src.tgbot.senders import next_message
-from src.tgbot.senders.delivery import PreparedMemeDelivery
 from src.tgbot.senders.meme import get_input_media
 from src.tgbot.utils import is_skip_callback
 
@@ -86,7 +85,7 @@ async def _tap(
     meme = MemeData(id=2, type=MemeType.IMAGE, telegram_file_id="new", caption=None)
     monkeypatch.setattr(next_message, "get_next_meme_for_user", AsyncMock(return_value=meme))
     keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("next", callback_data="r:2:2")]])
-    prepared = PreparedMemeDelivery("<b>caption</b>", keyboard)
+    prepared = ("<b>caption</b>", keyboard)
     monkeypatch.setattr(next_message, "prepare_meme_delivery", Mock(return_value=prepared))
 
     request = RecordingRequest(rejected)

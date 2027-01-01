@@ -32,9 +32,6 @@ async def get_popup_to_send(user_id: int, user_info: UserInfo) -> Popup | None:
 
 async def send_popup(user_id: int, popup: Popup) -> None:
     await bot.send_message(
-        chat_id=user_id,
-        text=popup.text,
-        parse_mode=ParseMode.HTML,
-        reply_markup=popup.reply_markup,
+        chat_id=user_id, text=popup.text, parse_mode=ParseMode.HTML, reply_markup=popup.reply_markup
     )
     await create_user_popup_log(user_id, popup.id)

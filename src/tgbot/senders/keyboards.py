@@ -4,9 +4,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from src import localizer
 from src.storage.constants import MemeSourceStatus
-from src.tgbot.buttons import (
-    select_random_inline_keyboard_button_style,
-)
+from src.tgbot.buttons import select_random_inline_keyboard_button_style
 from src.tgbot.constants import (
     MEME_BUTTON_CALLBACK_DATA_PATTERN,
     MEME_SOURCE_SET_LANG_PATTERN,
@@ -51,15 +49,14 @@ def meme_reaction_keyboard(
     return InlineKeyboardMarkup([[share], reactions])
 
 
+def _button(label: str, pattern: str, **values: int | str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(label, callback_data=pattern.format(**values))
+
+
 def meme_source_language_selection_keyboard(meme_source_id: int) -> InlineKeyboardMarkup:
     buttons = [
-        InlineKeyboardButton(
-            lang_code,
-            callback_data=MEME_SOURCE_SET_LANG_PATTERN.format(
-                meme_source_id=meme_source_id, lang_code=lang_code
-            ),
-        )
-        for lang_code in SOURCE_LANGUAGES
+        _button(code, MEME_SOURCE_SET_LANG_PATTERN, meme_source_id=meme_source_id, lang_code=code)
+        for code in SOURCE_LANGUAGES
     ]
     return InlineKeyboardMarkup([buttons[:4], buttons[4:]])
 
@@ -69,11 +66,11 @@ def meme_source_change_status_keyboard(
 ) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup.from_column(
         [
-            InlineKeyboardButton(
+            _button(
                 localizer.t(f"moderator.meme_source.action.{status.value}", lang),
-                callback_data=MEME_SOURCE_SET_STATUS_PATTERN.format(
-                    meme_source_id=meme_source_id, status=status.value
-                ),
+                MEME_SOURCE_SET_STATUS_PATTERN,
+                meme_source_id=meme_source_id,
+                status=status.value,
             )
             for status in MemeSourceStatus
             if status.value != current_status
@@ -84,11 +81,8 @@ def meme_source_change_status_keyboard(
 def source_candidate_actions_keyboard(candidate_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup.from_row(
         [
-            InlineKeyboardButton(
-                label,
-                callback_data=SOURCE_CANDIDATE_ACTION_PATTERN.format(
-                    candidate_id=candidate_id, action=action
-                ),
+            _button(
+                label, SOURCE_CANDIDATE_ACTION_PATTERN, candidate_id=candidate_id, action=action
             )
             for label, action in (("✅ Promote", "promote"), ("🗑 Dismiss", "dismiss"))
         ]
@@ -104,12 +98,7 @@ def source_candidate_vote_keyboard(
     }
     return InlineKeyboardMarkup.from_row(
         [
-            InlineKeyboardButton(
-                label,
-                callback_data=SOURCE_CANDIDATE_VOTE_PATTERN.format(
-                    poll_id=poll_id, vote=vote.value
-                ),
-            )
+            _button(label, SOURCE_CANDIDATE_VOTE_PATTERN, poll_id=poll_id, vote=vote.value)
             for vote, label in labels.items()
         ]
     )

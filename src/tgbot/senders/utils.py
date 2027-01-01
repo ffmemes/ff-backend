@@ -14,9 +14,7 @@ def get_random_emoji() -> str:
 
 
 async def send_or_edit(
-    prev_update: Update,
-    text: str,
-    reply_markup: InlineKeyboardMarkup,
+    prev_update: Update, text: str, reply_markup: InlineKeyboardMarkup
 ) -> Message:
     if prev_update.callback_query is not None:
         return await prev_update.callback_query.message.edit_text(
@@ -25,7 +23,6 @@ async def send_or_edit(
             parse_mode=ParseMode.HTML,
             disable_web_page_preview=True,
         )
-
     return await prev_update.effective_message.reply_text(
         text=text,
         reply_markup=reply_markup,
