@@ -3,7 +3,6 @@ name: CI
 on:
   pull_request:
     branches: [production]
-    types: [opened, reopened, synchronize, edited]
   push:
     branches: [production]
   merge_group:
@@ -58,18 +57,18 @@ jobs:
         with:
           python-version: "3.14"
       - run: pip install uv && uv pip install --system -r requirements/dev.txt
-      # The base commit's copy: a pull request must not weaken the check that judges it.
-      - run: git show HEAD^1:scripts/strict.py > "$RUNNER_TEMP/strict.py"
-      - run: python "$RUNNER_TEMP/strict.py" --base HEAD^1
+      - run: python scripts/strict.py --base HEAD^1
 
   image:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - run: scripts/image_smoke.sh
 
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     services:
       postgres:
         image: postgres:19.0

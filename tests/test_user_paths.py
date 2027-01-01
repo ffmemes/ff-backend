@@ -17,7 +17,7 @@ from src.config import settings
 from src.database import engine, meme, meme_source, treasury_trx, user, user_meme_reaction
 from src.flows.broadcasts import meme as broadcast_meme
 from src.main import app, lifespan
-from src.redis import redis_client
+from src.redis import get_meme_queue_key, redis_client
 from src.tgbot import app as tgbot_app
 from src.tgbot.bot import bot
 from tests.factories import (
@@ -101,10 +101,9 @@ class FakeTelegram(BaseRequest):
         message = self.shown[str(params["chat_id"]), params["message_id"]]
         message["reply_markup"] = params.get("reply_markup")
         if new := params.get("media"):
-            kind = {"photo": "photo", "video": "video", "animation": "animation"}[new["type"]]
             for old in SENT_MEDIA.values():
                 message.pop(old, None)
-            message[kind] = _media(kind, new["media"])
+            message[new["type"]] = _media(new["type"], new["media"])
         return message
 
     def sent_to(self, chat_id: int | str) -> list[tuple[str, dict]]:
@@ -167,6 +166,7 @@ async def telegram(monkeypatch, conn):
     fake, sleep = FakeTelegram(), asyncio.sleep
     for client in (tgbot_app.application.bot, bot):
         monkeypatch.setattr(client, "_request", (fake, fake))
+    monkeypatch.setattr(tgbot_app.application.bot, "_rate_limiter", None)
     monkeypatch.setattr(asyncio, "sleep", lambda _seconds: sleep(0))
     monkeypatch.setattr(broadcast_meme, "get_run_logger", logging.getLogger)
     await redis_client.flushdb()
@@ -231,7 +231,7 @@ async def test_reader_gets_a_new_meme_after_every_tap(conn, telegram, person):
     await reader.start()
     taps = [1, 2, 1, 1, 2, 1, 2, 1]
     for reaction_id in taps:
-        assert await redis_client.llen(f"meme_queue:{READER}") > 0
+        assert await redis_client.llen(get_meme_queue_key(READER)) > 0
         await reader.tap(f":{reaction_id}")
 
     files = _shown_memes(telegram, READER, types)
@@ -246,7 +246,7 @@ async def test_reader_never_sees_a_queued_meme_twice(conn, telegram, person):
     reader = person(READER)
     await reader.start()
     [first] = _shown_memes(telegram, READER, types)
-    queue = f"meme_queue:{READER}"
+    queue = get_meme_queue_key(READER)
     seen = {
         "id": int(first.removeprefix("file-")),
         "type": types[first],

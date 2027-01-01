@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Builds the production image, migrates an empty database with it, starts the API and the Prefect
-# runner, and fails if either does not come up. Needs only Docker.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -28,7 +26,7 @@ wait_for() {
     exit 1
 }
 
-docker build -q -f Dockerfile.prod -t "$name" .
+docker build -f Dockerfile.prod -t "$name" .
 docker network create "$name" >/dev/null
 docker run -d --name "$name-pg" --network "$name" --tmpfs /var/lib/postgresql \
     -e POSTGRES_PASSWORD=postgres postgres:19.0 >/dev/null
