@@ -53,7 +53,6 @@ PAYOUTS = {
     TrxType.CHANNEL_AUDIENCE_GIVEAWAY: 10,
 }
 
-# TODO: localize
 TRX_TYPE_DESCRIPTIONS = {
     TrxType.MEME_UPLOADER: "uploading a meme",
     TrxType.USER_INVITER: "inviting a friend",

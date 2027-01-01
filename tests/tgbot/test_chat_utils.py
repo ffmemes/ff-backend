@@ -17,11 +17,8 @@ async def test_reply_and_delete_falls_back_when_reply_message_is_missing():
 
     await _reply_and_delete(message, "temporary warning", sleep_sec=0)
 
-    assert message.reply_text.await_args_list[0].kwargs == {"reply_markup": None}
-    assert message.reply_text.await_args_list[1].kwargs == {
-        "reply_markup": None,
-        "do_quote": False,
-    }
+    assert message.reply_text.await_args_list[0].kwargs == {}
+    assert message.reply_text.await_args_list[1].kwargs == {"do_quote": False}
     sent_message.delete.assert_awaited_once()
     message.delete.assert_awaited_once()
 

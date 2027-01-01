@@ -1,7 +1,3 @@
-"""
-Additional layer of control for treasury payments
-"""
-
 import asyncio
 import logging
 
@@ -45,7 +41,6 @@ async def pay_if_not_paid_with_alert(
     type: TrxType,
     external_id: str,
 ) -> int | None:
-    # TODO: atomic?
     res = await pay_if_not_paid(user_id, type, external_id)
     if res:
         try:
@@ -65,7 +60,6 @@ async def pay_if_not_paid_with_alert(
         else:
             user_name = msg.chat.effective_name
 
-        # ruff: noqa
         asyncio.create_task(
             log(f"💳 {user_name}/{user_id}: +{PAYOUTS[type]} 🍔 for {TRX_TYPE_DESCRIPTIONS[type]}")  # noqa: E501
         )
