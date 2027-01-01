@@ -3,13 +3,8 @@ import random
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from src import localizer
-from src.storage.constants import (
-    MemeSourceStatus,
-)
-from src.tgbot.buttons import (
-    select_random_inline_keyboard_button_style,
-    styled_inline_keyboard_button,
-)
+from src.storage.constants import MemeSourceStatus
+from src.tgbot.buttons import select_random_inline_keyboard_button_style
 from src.tgbot.constants import (
     MEME_BUTTON_CALLBACK_DATA_PATTERN,
     MEME_SOURCE_SET_LANG_PATTERN,
@@ -20,149 +15,90 @@ from src.tgbot.constants import (
 )
 from src.tgbot.sharing import build_meme_share_button
 
-# IDEA: use sometimes another emoji pair like 🤣/🤮
-
 HEART_EMOJI = ["❤️", "♥️", "💙", "💜", "💛", "🧡", "💚", "🩵"]
+SOURCE_LANGUAGES = ("ru", "uk", "en", "es", "fr", "de", "fa")
 
 
 def meme_reaction_keyboard(
     meme_id: int,
     user_id: int,
-    referral_button_text: str,
-    share_button: bool = False,
-    interface_lang: str | None = None,
+    share_button_text: str,
+    interface_lang: str | None,
     reaction_context: str | None = None,
-):
-    like = random.choice(HEART_EMOJI)
-    dislike = "⏬"
-    # like, dislike = "👍", "👎"
-
-    def reaction_callback(reaction_id: int) -> str:
-        callback_data = MEME_BUTTON_CALLBACK_DATA_PATTERN.format(
-            meme_id=meme_id,
-            reaction_id=reaction_id,
-        )
-        if reaction_context:
-            callback_data += f":{reaction_context}"
-        return callback_data
-
-    keyboard = []
-    if share_button:
-        keyboard.append(
-            [
-                build_meme_share_button(
-                    meme_id=meme_id,
-                    user_id=user_id,
-                    text=referral_button_text,
-                    interface_lang=interface_lang,
-                    style=select_random_inline_keyboard_button_style(),
-                )
-            ]
-        )
-
-    keyboard.append(
-        [
-            styled_inline_keyboard_button(
-                like,
-                callback_data=reaction_callback(Reaction.LIKE.value),
-                style=select_random_inline_keyboard_button_style(),
-            ),
-            styled_inline_keyboard_button(
-                dislike,
-                callback_data=reaction_callback(Reaction.DISLIKE.value),
-                style=select_random_inline_keyboard_button_style(),
-            ),
-        ]
+) -> InlineKeyboardMarkup:
+    share = build_meme_share_button(
+        meme_id=meme_id,
+        user_id=user_id,
+        text=share_button_text,
+        interface_lang=interface_lang,
+        style=select_random_inline_keyboard_button_style(),
     )
-    return InlineKeyboardMarkup(keyboard)
+    suffix = f":{reaction_context}" if reaction_context else ""
+    labels = {Reaction.LIKE: random.choice(HEART_EMOJI), Reaction.DISLIKE: "⏬"}
+    reactions = [
+        InlineKeyboardButton(
+            label,
+            callback_data=MEME_BUTTON_CALLBACK_DATA_PATTERN.format(
+                meme_id=meme_id, reaction_id=reaction.value
+            )
+            + suffix,
+            style=select_random_inline_keyboard_button_style(),
+        )
+        for reaction, label in labels.items()
+    ]
+    return InlineKeyboardMarkup([[share], reactions])
 
 
-def meme_source_language_selection_keyboard(meme_source_id: int):
-    # TODO: get languages from some shared consts
-    languages = ["ru", "uk", "en", "es", "fr", "de", "fa"]
-    per_row = 4
-    rows = [languages[i : i + per_row] for i in range(0, len(languages), per_row)]
-    return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton(
-                    f"{lang_code}",
-                    callback_data=MEME_SOURCE_SET_LANG_PATTERN.format(
-                        meme_source_id=meme_source_id, lang_code=lang_code
-                    ),
-                )
-                for lang_code in row
-            ]
-            for row in rows
-        ]
-    )
+def _button(label: str, pattern: str, **values: int | str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(label, callback_data=pattern.format(**values))
+
+
+def meme_source_language_selection_keyboard(meme_source_id: int) -> InlineKeyboardMarkup:
+    buttons = [
+        _button(code, MEME_SOURCE_SET_LANG_PATTERN, meme_source_id=meme_source_id, lang_code=code)
+        for code in SOURCE_LANGUAGES
+    ]
+    return InlineKeyboardMarkup([buttons[:4], buttons[4:]])
 
 
 def meme_source_change_status_keyboard(
-    meme_source_id: int,
-    current_status: MemeSourceStatus | str | None = None,
-    lang: str | None = "ru",
-):
-    return InlineKeyboardMarkup(
+    meme_source_id: int, current_status: str, lang: str | None
+) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup.from_column(
         [
-            [
-                InlineKeyboardButton(
-                    localizer.t(f"moderator.meme_source.action.{status.value}", lang),
-                    callback_data=MEME_SOURCE_SET_STATUS_PATTERN.format(
-                        meme_source_id=meme_source_id,
-                        status=status.value,
-                    ),
-                )
-            ]
+            _button(
+                localizer.t(f"moderator.meme_source.action.{status.value}", lang),
+                MEME_SOURCE_SET_STATUS_PATTERN,
+                meme_source_id=meme_source_id,
+                status=status.value,
+            )
             for status in MemeSourceStatus
-            if status != current_status
+            if status.value != current_status
         ]
     )
 
 
 def source_candidate_actions_keyboard(candidate_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
+    return InlineKeyboardMarkup.from_row(
         [
-            [
-                InlineKeyboardButton(
-                    "✅ Promote",
-                    callback_data=SOURCE_CANDIDATE_ACTION_PATTERN.format(
-                        candidate_id=candidate_id, action="promote"
-                    ),
-                ),
-                InlineKeyboardButton(
-                    "🗑 Dismiss",
-                    callback_data=SOURCE_CANDIDATE_ACTION_PATTERN.format(
-                        candidate_id=candidate_id, action="dismiss"
-                    ),
-                ),
-            ]
+            _button(
+                label, SOURCE_CANDIDATE_ACTION_PATTERN, candidate_id=candidate_id, action=action
+            )
+            for label, action in (("✅ Promote", "promote"), ("🗑 Dismiss", "dismiss"))
         ]
     )
 
 
 def source_candidate_vote_keyboard(
-    poll_id: int,
-    yes_count: int = 0,
-    no_count: int = 0,
+    poll_id: int, yes_count: int = 0, no_count: int = 0
 ) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
+    labels = {
+        Reaction.LIKE: f"✅ Добавить {yes_count}",
+        Reaction.DISLIKE: f"❌ Пропустить {no_count}",
+    }
+    return InlineKeyboardMarkup.from_row(
         [
-            [
-                InlineKeyboardButton(
-                    f"✅ Добавить {yes_count}",
-                    callback_data=SOURCE_CANDIDATE_VOTE_PATTERN.format(
-                        poll_id=poll_id,
-                        vote=Reaction.LIKE.value,
-                    ),
-                ),
-                InlineKeyboardButton(
-                    f"❌ Пропустить {no_count}",
-                    callback_data=SOURCE_CANDIDATE_VOTE_PATTERN.format(
-                        poll_id=poll_id,
-                        vote=Reaction.DISLIKE.value,
-                    ),
-                ),
-            ]
+            _button(label, SOURCE_CANDIDATE_VOTE_PATTERN, poll_id=poll_id, vote=vote.value)
+            for vote, label in labels.items()
         ]
     )

@@ -1,7 +1,6 @@
 import bs4
-import pytest
 
-from src.storage.parsers.tg import TelegramChannelScraper
+from src.storage.parsers.tg import parse_post
 
 # Markup trimmed from a real t.me/s/<channel> page (2026-10-31).
 POST_HTML = """
@@ -27,20 +26,18 @@ REACTIONS_HTML = (
 )
 
 
-async def _parse(reactions_html: str):
+def _parse(reactions_html: str):
     html = POST_HTML.format(post_id=42, reactions=reactions_html)
     post = bs4.BeautifulSoup(html, "lxml").find("div", class_="tgme_widget_message")
-    return await TelegramChannelScraper("chan").get_post_details(post)
+    return parse_post(post)
 
 
-@pytest.mark.asyncio
-async def test_reactions_summed_with_abbreviations():
-    result = await _parse(REACTIONS_HTML)
+def test_reactions_summed_with_abbreviations():
+    result = _parse(REACTIONS_HTML)
     assert result.views == 12_300
     assert result.reactions == 12 + 1200 + 9570 + 7
 
 
-@pytest.mark.asyncio
-async def test_no_reactions_block_is_none():
-    result = await _parse("")
+def test_no_reactions_block_is_none():
+    result = _parse("")
     assert result.reactions is None

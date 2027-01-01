@@ -12,7 +12,7 @@ check_on:
 decided: 2026-12-29
 result: November 22 precision sample 50/50 true duplicates, 0 unknown. Registered point threshold 48/50 passed. Merging is on since 2026-12-29, same language and same type only, never with two different captions.
 learning: An exact 64-bit hash is a safe merge key within one language; across languages it merges translations.
-code: src/storage/deduplication/image_hash.py, meme.image_hash, scripts/admin/backfill_image_hash.py
+code: src/storage/deduplication.py, meme.image_hash, scripts/admin/backfill_image_hash.py
 readout: docs/analyst/phash-shadow.sql
 ---
 

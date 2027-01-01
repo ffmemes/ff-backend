@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from tests.factories import TEST_ID_START, cleanup_test_data, create_user
 
 from src.database import engine, fetch_one, meme_source, meme_source_candidate
-from src.tgbot.service import promote_source_candidate
+from src.tgbot.repo.meme_sources import promote_source_candidate
 
 TOCTOU_URL = "https://t.me/ffm940_toctou_candidate"
 ALREADY_DISMISSED_URL = "https://t.me/ffm940_dismissed_candidate"

@@ -8,6 +8,7 @@ from sqlalchemy.dialects import postgresql
 
 from src.database import crossposting, crossposting_decision_log, engine, meme
 from src.flows.storage import describe_memes_repository as repository
+from src.flows.storage.openrouter_vision import Described
 from tests.factories import (
     cleanup_test_data,
     create_meme,
@@ -15,6 +16,10 @@ from tests.factories import (
     create_reaction,
     create_user,
 )
+
+
+def _described(fields):
+    return Described("m:free", fields)
 
 
 @pytest_asyncio.fixture()
@@ -37,60 +42,24 @@ async def describe_queue_data():
         await cleanup_test_data(conn)
 
 
-def test_describe_queue_limits_reserve_recent_delivery_majority_and_fairness():
-    assert repository._describe_queue_limits(9) == {
-        "recent_served": 5,
-        "recent_uploads": 2,
-        "fresh": 1,
-        "oldest": 1,
-    }
-    assert repository._describe_queue_limits(30) == {
-        "recent_served": 16,
-        "recent_uploads": 6,
-        "fresh": 5,
-        "oldest": 3,
-    }
+def test_describe_queue_shares_reserve_recent_delivery_majority_and_fairness():
+    assert repository._describe_queue_shares(9) == (2, 5, 1, 1)
+    assert repository._describe_queue_shares(30) == (6, 16, 5, 3)
 
 
 @pytest.mark.asyncio
-async def test_get_memes_to_describe_uses_bounded_recent_delivery_tiers(monkeypatch):
-    fetch_all = AsyncMock(return_value=[])
-    monkeypatch.setattr(repository, "fetch_all", fetch_all)
+@pytest.mark.parametrize(("limit", "scanned"), [(9, 500), (18, 1000)])
+async def test_get_memes_to_describe_scans_a_bounded_number_of_deliveries(
+    monkeypatch, limit, scanned
+):
+    fetch_all_as = AsyncMock(return_value=[])
+    monkeypatch.setattr(repository, "fetch_all_as", fetch_all_as)
 
-    assert await repository.get_memes_to_describe(limit=9) == []
+    assert await repository.get_memes_to_describe(limit=limit) == []
 
-    query = fetch_all.await_args.args[0]
-    compiled = query.compile(dialect=postgresql.dialect())
-    sql = str(compiled)
-    params = compiled.params
-
-    assert "meme_stats" not in sql.lower()
-    assert "nlikes" not in sql.lower()
-    assert "recent_delivery_events" in sql
-    assert "LIMIT %(recent_delivery_scan_limit)s" in sql
-    assert "ORDER BY R.sent_at DESC" in sql
-    assert "NOT EXISTS (SELECT 1 FROM recent_uploads" in sql
-    assert "NOT EXISTS (SELECT 1 FROM selected_recent_served" in sql
-    assert "selected_active_backfill" in sql
-    assert params["recent_delivery_scan_limit"] == 500
-    assert params["recent_served_limit"] == 5
-    assert params["recent_uploads_limit"] == 2
-    assert params["fresh_limit"] == 1
-    assert params["oldest_limit"] == 1
-
-
-@pytest.mark.asyncio
-async def test_get_memes_to_describe_reassigns_unused_tier_capacity(monkeypatch):
-    fetch_all = AsyncMock(return_value=[])
-    monkeypatch.setattr(repository, "fetch_all", fetch_all)
-
-    await repository.get_memes_to_describe(limit=9)
-
-    sql = str(fetch_all.await_args.args[0].compile(dialect=postgresql.dialect()))
-    assert "- (SELECT COUNT(*) FROM recent_uploads)" in sql
-    assert "- (SELECT COUNT(*) FROM selected_recent_served)" in sql
-    assert "- (SELECT COUNT(*) FROM selected_fresh)" in sql
-    assert "- (SELECT COUNT(*) FROM selected_oldest)" in sql
+    query = fetch_all_as.await_args.args[0].compile(dialect=postgresql.dialect())
+    assert "LIMIT %(recent_delivery_scan_limit)s" in str(query)
+    assert query.params["recent_delivery_scan_limit"] == scanned
 
 
 @pytest.mark.asyncio
@@ -141,14 +110,14 @@ async def test_get_memes_to_describe_reserves_tiers_and_excludes_upload_overlap(
 
     selected = await repository.get_memes_to_describe(limit=9)
 
-    assert [row["id"] for row in selected] == [
+    assert [row.id for row in selected] == [
         120011,
         120010,
         *recent_served_ids,
         120030,
         120031,
     ]
-    assert len({row["id"] for row in selected}) == 9
+    assert len({row.id for row in selected}) == 9
 
 
 @pytest.mark.asyncio
@@ -186,7 +155,7 @@ async def test_get_memes_to_describe_reassigns_empty_upload_and_delivery_slots(
 
     selected = await repository.get_memes_to_describe(limit=9)
 
-    assert [row["id"] for row in selected] == [
+    assert [row.id for row in selected] == [
         *recent_served_ids,
         *fresh_ids,
         120060,
@@ -217,7 +186,7 @@ async def test_get_memes_to_describe_backfills_an_empty_oldest_tier(describe_que
 
     selected = await repository.get_memes_to_describe(limit=9)
 
-    assert [row["id"] for row in selected] == [*recent_served_ids, 120080]
+    assert [row.id for row in selected] == [*recent_served_ids, 120080]
 
 
 @pytest.mark.asyncio
@@ -237,7 +206,7 @@ async def test_get_memes_to_describe_serves_published_backlog_first(describe_que
 
     selected = await repository.get_memes_to_describe(limit=1)
 
-    assert [row["id"] for row in selected] == [120091]
+    assert [row.id for row in selected] == [120091]
 
 
 @pytest.mark.asyncio
@@ -293,7 +262,7 @@ async def test_get_crosspost_candidates_to_describe_ranks_top_n_then_posted_back
 
     try:
         selected = await repository.get_crosspost_candidates_to_describe(limit=20)
-        assert [row["id"] for row in selected] == [
+        assert [row.id for row in selected] == [
             120102,
             120101,
             120106,
@@ -321,17 +290,15 @@ async def test_get_crosspost_candidates_to_describe_ranks_top_n_then_posted_back
 )
 @pytest.mark.asyncio
 async def test_save_meme_description_normalizes_missing_or_non_string_fields(monkeypatch, result):
-    fetch_one = AsyncMock(return_value={})
-    monkeypatch.setattr(repository, "fetch_one", fetch_one)
-    result["__model"] = "test-model:free"
-
+    execute = AsyncMock()
+    monkeypatch.setattr(repository, "execute", execute)
     merged = await repository.save_meme_description(
         42,
         {},
-        result,
+        Described("test-model:free", result),
     )
 
-    update_query = fetch_one.await_args.args[0]
+    update_query = execute.await_args.args[0]
     update_params = update_query.compile(dialect=postgresql.dialect()).params
 
     assert isinstance(merged["text"], str)
@@ -343,21 +310,19 @@ async def test_save_meme_description_normalizes_missing_or_non_string_fields(mon
 
 @pytest.mark.asyncio
 async def test_save_meme_description_normalizes_known_string_language(monkeypatch):
-    fetch_one = AsyncMock(return_value={})
-    monkeypatch.setattr(repository, "fetch_one", fetch_one)
+    execute = AsyncMock()
+    monkeypatch.setattr(repository, "execute", execute)
 
     await repository.save_meme_description(
         42,
         {},
-        {
-            "ocr_text": "visible text",
-            "description": "a meme",
-            "language": " RU ",
-            "__model": "test-model:free",
-        },
+        Described(
+            "test-model:free",
+            {"ocr_text": "visible text", "description": "a meme", "language": " RU "},
+        ),
     )
 
-    update_query = fetch_one.await_args.args[0]
+    update_query = execute.await_args.args[0]
     update_params = update_query.compile(dialect=postgresql.dialect()).params
 
     assert "ru" in update_params.values()
@@ -376,7 +341,7 @@ async def test_detected_language_never_moves_local_audience_memes(
         await conn.commit()
 
     merged = await repository.save_meme_description(
-        120130, {}, {"ocr_text": "Nov 1381", "description": "d", "language": "en"}
+        120130, {}, _described({"ocr_text": "Nov 1381", "description": "d", "language": "en"})
     )
 
     async with engine.connect() as conn:
@@ -390,16 +355,16 @@ async def test_detected_language_never_moves_local_audience_memes(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("ocr_text", [" ", "@ffmemesbot"])
 async def test_save_meme_description_marks_text_free_meme_language_none(monkeypatch, ocr_text):
-    fetch_one = AsyncMock(return_value={})
-    monkeypatch.setattr(repository, "fetch_one", fetch_one)
+    execute = AsyncMock()
+    monkeypatch.setattr(repository, "execute", execute)
 
     merged = await repository.save_meme_description(
         42,
         {},
-        {"ocr_text": ocr_text, "description": "a cat", "language": "en", "__model": "m:free"},
+        _described({"ocr_text": ocr_text, "description": "a cat", "language": "en"}),
     )
 
-    update_params = fetch_one.await_args.args[0].compile(dialect=postgresql.dialect()).params
+    update_params = execute.await_args.args[0].compile(dialect=postgresql.dialect()).params
     assert merged["language"] == "none"
     assert "language_code" not in update_params
 
@@ -417,10 +382,10 @@ async def test_save_meme_description_marks_text_free_meme_language_none(monkeypa
     ],
 )
 async def test_save_meme_description_stores_content_tags(monkeypatch, tags, expected):
-    monkeypatch.setattr(repository, "fetch_one", AsyncMock(return_value={}))
+    monkeypatch.setattr(repository, "execute", AsyncMock())
 
     merged = await repository.save_meme_description(
-        42, {}, {"ocr_text": "t", "description": "d", "language": "ru", **tags}
+        42, {}, _described({"ocr_text": "t", "description": "d", "language": "ru", **tags})
     )
 
     assert (merged["format"], merged["relatable"], merged["politics_news"]) == expected
@@ -428,7 +393,7 @@ async def test_save_meme_description_stores_content_tags(monkeypatch, tags, expe
 
 @pytest.mark.asyncio
 async def test_save_meme_description_stores_v2_shareability_tags(monkeypatch):
-    monkeypatch.setattr(repository, "fetch_one", AsyncMock(return_value={}))
+    monkeypatch.setattr(repository, "execute", AsyncMock())
     tags = {
         "addressable": True,
         "needs_context": False,
@@ -442,7 +407,7 @@ async def test_save_meme_description_stores_v2_shareability_tags(monkeypatch):
     }
 
     merged = await repository.save_meme_description(
-        42, {}, {"ocr_text": "t", "description": "d", "language": "ru", **tags}
+        42, {}, _described({"ocr_text": "t", "description": "d", "language": "ru", **tags})
     )
 
     assert merged["tags_version"] == 2
@@ -450,7 +415,7 @@ async def test_save_meme_description_stores_v2_shareability_tags(monkeypatch):
     assert merged["vulgarity"] == 2 and merged["addressable"] is True
     for bad in (True, 3, -1, "1"):
         out = await repository.save_meme_description(
-            42, {}, {"ocr_text": "t", "description": "d", "vulgarity": bad}
+            42, {}, _described({"ocr_text": "t", "description": "d", "vulgarity": bad})
         )
         assert out["vulgarity"] is None
 
@@ -477,10 +442,11 @@ async def test_tag_backfill_writes_only_v2_tags_to_db(describe_queue_data):
         "relatable": True,
         "addressable": True,
         "vulgarity": 0,
-        "__model": "new-model:free",
     }
 
-    merged = await repository.save_meme_description(120120, existing, result)
+    merged = await repository.save_meme_description(
+        120120, existing, Described("new-model:free", result)
+    )
 
     async with engine.connect() as conn:
         stored = (
@@ -498,7 +464,7 @@ async def test_tag_backfill_without_v2_tags_counts_a_failure(monkeypatch):
     monkeypatch.setattr(repository, "execute", execute)
     existing = {"text": "t", "description": "d"}
 
-    merged = await repository.save_meme_description(42, existing, {"ocr_text": "t"})
+    merged = await repository.save_meme_description(42, existing, _described({"ocr_text": "t"}))
 
     assert merged == existing
     stored = execute.await_args.args[0].compile().params["ocr_result"]
@@ -507,8 +473,10 @@ async def test_tag_backfill_without_v2_tags_counts_a_failure(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_first_describe_without_v2_tags_is_not_stamped(monkeypatch):
-    monkeypatch.setattr(repository, "fetch_one", AsyncMock(return_value={}))
+    monkeypatch.setattr(repository, "execute", AsyncMock())
 
-    merged = await repository.save_meme_description(42, {}, {"ocr_text": "t", "description": "d"})
+    merged = await repository.save_meme_description(
+        42, {}, _described({"ocr_text": "t", "description": "d"})
+    )
 
     assert merged["description"] == "d" and "tags_version" not in merged

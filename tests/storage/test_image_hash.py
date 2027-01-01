@@ -3,11 +3,12 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from PIL import Image, ImageDraw
+from telegram import PhotoSize, Video
 
 from src.database import engine
 from src.storage import upload
 from src.storage.constants import MemeStatus, MemeType
-from src.storage.deduplication.image_hash import dhash
+from src.storage.deduplication import dhash
 from tests.factories import cleanup_test_data, create_meme, create_meme_source
 
 
@@ -43,10 +44,12 @@ async def test_upload_stores_image_hash(monkeypatch):
         await create_meme(conn, id=10002, meme_source_id=10001, status="created")
         await conn.commit()
 
-    bot = Mock(send_photo=AsyncMock(return_value=Mock(photo=[Mock(file_id="newer")])))
+    bot = Mock(
+        send_photo=AsyncMock(return_value=Mock(photo=[Mock(spec=PhotoSize, file_id="newer")]))
+    )
     monkeypatch.setattr(upload, "bot", bot)
     try:
-        result = await upload._upload_meme_content_to_tg(10002, MemeType.IMAGE, content)
+        result = await upload.upload_meme_content_to_tg(10002, MemeType.IMAGE, content)
         assert (result["image_hash"], result["status"]) == (dhash(content), MemeStatus.CREATED)
     finally:
         async with engine.connect() as conn:
@@ -55,6 +58,6 @@ async def test_upload_stores_image_hash(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_hash_failure_does_not_break_upload():
-    video = Mock(thumbnail=None)
-    assert await upload._image_hash(1, MemeType.VIDEO, b"", video) is None
-    assert await upload._image_hash(1, MemeType.IMAGE, b"not-an-image", None) is None
+    video = Mock(spec=Video, thumbnail=None)
+    assert await upload._image_hash(b"", video) is None
+    assert await upload._image_hash(b"not-an-image", Mock(spec=PhotoSize)) is None

@@ -1,10 +1,13 @@
+import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from src.flows.storage import describe_memes
-from src.flows.storage.openrouter_vision import run_attempt_cap
+from src.flows.storage.describe_memes_repository import QueuedMeme
+from src.flows.storage.openrouter_vision import MemeFailed, StopBatch, TryAgain, run_attempt_cap
 
 
 class _Log:
@@ -15,6 +18,10 @@ class _Log:
         self.messages.append(message % args if args else message)
 
     info = warning
+
+
+def _queued(meme_id):
+    return QueuedMeme(meme_id, "file-id", None, "ok")
 
 
 @pytest.fixture(autouse=True)
@@ -60,9 +67,7 @@ async def test_flow_completes_without_work_when_all_keys_are_unusable(monkeypatc
 
 
 def test_run_attempt_cap_spreads_remaining_budget_over_runs_left():
-    keys = (SimpleNamespace(account_id="a", daily_budget=900),) * 2 + (
-        SimpleNamespace(account_id="b", daily_budget=900),
-    )
+    keys = (SimpleNamespace(daily_budget=900),) * 2
     midnight = datetime(2026, 10, 30, tzinfo=timezone.utc)
     noon = datetime(2026, 10, 30, 12, tzinfo=timezone.utc)
 
@@ -80,16 +85,16 @@ async def test_flow_stops_when_run_attempt_cap_is_used(monkeypatch):
     async def fake_used_today():
         return used["n"]
 
-    async def fake_describe(meme_row, _log, **_kwargs):
-        described.append(meme_row["id"])
+    async def fake_describe(queued, _log, **_kwargs):
+        described.append(queued.id)
         used["n"] += 2  # primary model failed, fallback succeeded
-        return "ok"
+        return describe_memes.Saved()
 
     async def usable(_log):
         return ("key",)
 
     async def memes(limit):
-        return [{"id": i, "ocr_result": None} for i in range(limit)]
+        return [_queued(i) for i in range(limit)]
 
     async def no_candidates(limit):
         return []
@@ -119,15 +124,15 @@ async def test_flow_describes_crosspost_candidates_first_within_a_third(monkeypa
 
     async def candidates(limit):
         seen_limits["candidates"] = limit
-        return [{"id": i, "ocr_result": None} for i in (100, 7)][:limit]
+        return [_queued(i) for i in (100, 7)][:limit]
 
     async def memes(limit):
         seen_limits["memes"] = limit
-        return [{"id": i, "ocr_result": None} for i in range(limit)]
+        return [_queued(i) for i in range(limit)]
 
-    async def fake_describe(meme_row, _log, **_kwargs):
-        described.append(meme_row["id"])
-        return "ok"
+    async def fake_describe(queued, _log, **_kwargs):
+        described.append(queued.id)
+        return describe_memes.Saved()
 
     async def usable(_log):
         return ("key",)
@@ -156,14 +161,19 @@ async def test_flow_describes_crosspost_candidates_first_within_a_third(monkeypa
 
 @pytest.mark.asyncio
 async def test_flow_retries_the_same_meme_after_a_short_rate_limit(monkeypatch, silent_alert):
-    answers = [("rate_limited", 10.0), ("rate_limited", 10.0), "ok", ("rate_limited", 900.0)]
+    answers = [
+        TryAgain(10),
+        TryAgain(10),
+        describe_memes.Saved(),
+        StopBatch("every model rests"),
+    ]
     tried = []
 
     async def usable(_log):
         return ("key",)
 
     async def memes(limit):
-        return [{"id": i, "ocr_result": None} for i in (1, 2, 3)]
+        return [_queued(i) for i in (1, 2, 3)]
 
     async def no_candidates(limit):
         return []
@@ -171,8 +181,8 @@ async def test_flow_retries_the_same_meme_after_a_short_rate_limit(monkeypatch, 
     async def used_today():
         return len(tried)
 
-    async def fake_describe(meme_row, log, *, deadline, keys):
-        tried.append(meme_row["id"])
+    async def fake_describe(queued, log, *, deadline, keys):
+        tried.append(queued.id)
         return answers[len(tried) - 1]
 
     async def no_sleep(_seconds):
@@ -193,3 +203,29 @@ async def test_flow_retries_the_same_meme_after_a_short_rate_limit(monkeypatch, 
     # Meme 1 is retried until it works; a long cooldown on meme 2 ends the batch.
     assert tried == [1, 1, 1, 2]
     assert silent_alert == [1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "counted"),
+    [
+        (RuntimeError("boom"), "boom"),
+        (MemeFailed("all models failed"), "all models failed"),
+        (TryAgain(5), None),
+        (StopBatch("budget"), None),
+    ],
+)
+async def test_only_a_failed_meme_gets_a_counted_failure(monkeypatch, answer, counted):
+    increment = AsyncMock()
+    monkeypatch.setattr(describe_memes, "increment_describe_failures", increment)
+    monkeypatch.setattr(
+        describe_memes, "download_meme_content_from_tg", AsyncMock(return_value=b"image")
+    )
+    monkeypatch.setattr(
+        describe_memes, "call_openrouter_vision", AsyncMock(side_effect=[answer, answer])
+    )
+
+    outcome = await describe_memes.describe_single_meme(_queued(1), logging.getLogger(__name__))
+
+    assert outcome == (answer if counted is None else MemeFailed(counted))
+    assert [call.args[2] for call in increment.await_args_list] == [counted] * bool(counted)

@@ -65,6 +65,8 @@ def test_parser_rejects_unknown_status():
 @pytest.mark.asyncio
 async def test_run_passes_args_to_service_and_emits_json(capsys):
     fake_source = {
+        "type": "telegram",
+        "url": "https://t.me/chan",
         "status": "parsing_enabled",
         "language_code": "ru",
     }
@@ -74,7 +76,6 @@ async def test_run_passes_args_to_service_and_emits_json(capsys):
         "before_language_code": None,
         "snoozed_count": 0,
         "unsnoozed_count": 0,
-        "parsed": True,
     }
     args = cli._build_parser().parse_args(
         [
@@ -88,9 +89,13 @@ async def test_run_passes_args_to_service_and_emits_json(capsys):
             "agent:cto",
         ]
     )
-    with patch.object(
-        cli, "advance_meme_source", new=AsyncMock(return_value=fake_result)
-    ) as mock_advance:
+    parse = AsyncMock()
+    with (
+        patch.object(
+            cli, "advance_meme_source", new=AsyncMock(return_value=fake_result)
+        ) as mock_advance,
+        patch.dict(cli.PARSERS, {"telegram": parse}),
+    ):
         rc = await cli._run(args)
 
     assert rc == 0
@@ -99,12 +104,13 @@ async def test_run_passes_args_to_service_and_emits_json(capsys):
         moderator_id="agent:cto",
         language_code="ru",
         status="parsing_enabled",
-        trigger_parse=True,
     )
+    parse.assert_awaited_once_with(21848, "https://t.me/chan")
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is True
     assert out["after_status"] == "parsing_enabled"
     assert out["before_status"] == "in_moderation"
+    assert out["parsed"] is True
     assert out["moderator_id"] == "agent:cto"
 
 

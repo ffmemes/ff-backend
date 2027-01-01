@@ -47,7 +47,6 @@ async def test_set_language_records_audit_trail(conn: AsyncConnection):
         SOURCE_ID,
         moderator_id="agent:cto",
         language_code="ru",
-        trigger_parse=False,
     )
 
     assert result["before_language_code"] is None
@@ -55,7 +54,6 @@ async def test_set_language_records_audit_trail(conn: AsyncConnection):
     assert result["source"]["status"] == MemeSourceStatus.IN_MODERATION.value
     assert result["snoozed_count"] == 0
     assert result["unsnoozed_count"] == 0
-    assert result["parsed"] is False
 
     log = result["source"]["data"]["moderation_log"]
     assert len(log) == 1
@@ -78,7 +76,6 @@ async def test_advance_to_parsing_enabled_logs_status(conn: AsyncConnection):
         SOURCE_ID,
         moderator_id="agent:cto",
         status=MemeSourceStatus.PARSING_ENABLED.value,
-        trigger_parse=False,
     )
 
     assert result["before_status"] == MemeSourceStatus.IN_MODERATION.value
@@ -120,7 +117,6 @@ async def test_unsnooze_on_snoozed_to_parsing_enabled(conn: AsyncConnection):
         SOURCE_ID,
         moderator_id="agent:cto",
         status=MemeSourceStatus.PARSING_ENABLED.value,
-        trigger_parse=False,
     )
 
     assert result["unsnoozed_count"] == 1
@@ -152,7 +148,6 @@ async def test_snooze_cascades_ok_memes_to_snoozed(conn: AsyncConnection):
         SOURCE_ID,
         moderator_id="42",
         status=MemeSourceStatus.SNOOZED.value,
-        trigger_parse=False,
     )
 
     assert result["snoozed_count"] == 1
@@ -176,13 +171,11 @@ async def test_audit_log_appends_across_calls(conn: AsyncConnection):
         SOURCE_ID,
         moderator_id="agent:qa",
         language_code="ru",
-        trigger_parse=False,
     )
     second = await advance_meme_source(
         SOURCE_ID,
         moderator_id="agent:cto",
         status=MemeSourceStatus.PARSING_ENABLED.value,
-        trigger_parse=False,
     )
 
     log = second["source"]["data"]["moderation_log"]
@@ -208,7 +201,6 @@ async def test_no_op_change_does_not_append_log(conn: AsyncConnection):
         moderator_id="agent:cto",
         language_code="ru",
         status=MemeSourceStatus.PARSING_ENABLED.value,
-        trigger_parse=False,
     )
 
     data = result["source"]["data"] or {}
@@ -224,7 +216,6 @@ async def test_missing_source_raises(conn: AsyncConnection):
             TEST_ID_START + 9999,
             moderator_id="agent:cto",
             status=MemeSourceStatus.PARSING_ENABLED.value,
-            trigger_parse=False,
         )
 
 
@@ -241,17 +232,4 @@ async def test_invalid_status_raises_value_error(conn: AsyncConnection):
             SOURCE_ID,
             moderator_id="agent:cto",
             status="not_a_real_status",
-            trigger_parse=False,
-        )
-
-
-@pytest.mark.asyncio
-async def test_no_fields_raises_value_error(conn: AsyncConnection):
-    await create_meme_source(conn, id=SOURCE_ID)
-    await conn.commit()
-    with pytest.raises(ValueError):
-        await advance_meme_source(
-            SOURCE_ID,
-            moderator_id="agent:cto",
-            trigger_parse=False,
         )

@@ -1,6 +1,7 @@
 import asyncio
 import uuid
-from typing import Any, Awaitable, Callable, TypeVar
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -25,6 +26,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.engine import ExceptionContext
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -36,118 +38,68 @@ from src.storage.constants import (
     MEME_RAW_VK_MEME_SOURCE_POST_UNIQUE_CONSTRAINT,
 )
 
-DATABASE_URL = str(settings.DATABASE_URL)
-
-T = TypeVar("T")
-
-_engine_kwargs: dict = dict(
+_pool: dict[str, type[NullPool] | int | bool] = (
+    {"poolclass": NullPool}
+    if settings.ENVIRONMENT == Environment.TESTING
+    else {
+        "max_overflow": 20,
+        "pool_size": 20,
+        "pool_recycle": 20 * 60,
+        "pool_timeout": 15,
+        "pool_use_lifo": True,
+    }
+)
+engine = create_async_engine(
+    str(settings.DATABASE_URL),
     connect_args={
         "prepared_statement_name_func": lambda: f"__asyncpg_{uuid.uuid4()}__",
         "statement_cache_size": 0,
         "prepared_statement_cache_size": 0,
     },
+    **_pool,
 )
-if settings.ENVIRONMENT == Environment.TESTING:
-    _engine_kwargs["poolclass"] = NullPool
-else:
-    _engine_kwargs.update(
-        max_overflow=settings.DATABASE_POOL_MAX_OVERFLOW,
-        pool_size=settings.DATABASE_POOL_SIZE,
-        pool_recycle=settings.DATABASE_POOL_TTL,
-        pool_pre_ping=settings.DATABASE_POOL_PRE_PING,
-        pool_timeout=settings.DATABASE_POOL_TIMEOUT,
-        pool_use_lifo=True,
-    )
-
-engine = create_async_engine(DATABASE_URL, **_engine_kwargs)
-# fetch_one / fetch_all / execute run one statement, which is atomic on its own:
-# autocommit skips the BEGIN and COMMIT round trips around it.
 _autocommit_engine = engine.execution_options(isolation_level="AUTOCOMMIT")
 
 
-@event.listens_for(engine.sync_engine, "handle_error")
-def _mark_bad_connection_as_disconnect(context: object) -> None:
-    """Tell SQLAlchemy to invalidate pool connections that asyncpg reports as broken.
-
-    pool_pre_ping is off, so the first query on a connection the server closed fails
-    and the helpers retry it.  When the connection drops during a query, asyncpg
-    raises ConnectionDoesNotExistError (a subclass of InterfaceError).
-
-    Similarly, under high concurrency the pool can hand out a connection whose
-    previous async operation hasn't fully completed.  asyncpg raises
-    InternalClientError ("cannot switch to state …; another operation is in
-    progress") in this case.
-
-    Marking either as a disconnect causes the pool to discard that connection so
-    it is never handed out again.
-    """
-    original = getattr(context, "original_exception", None)
-    if original is not None and (
-        _has_exception_named(original, "ConnectionDoesNotExistError")
-        or _is_concurrent_use_error(original)
-    ):
-        context.is_disconnect = True  # type: ignore[union-attr]
-
-
 def _walk_exception_chain(exc: BaseException) -> list[BaseException]:
-    """Return SQLAlchemy + asyncpg wrapper exceptions without looping forever."""
-    chain: list[BaseException] = []
-    stack: list[BaseException] = [exc]
-    seen: set[int] = set()
-
-    while stack:
-        current = stack.pop()
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        chain.append(current)
-
+    chain = [exc]
+    for current in chain:
         for attr in ("orig", "__cause__", "__context__"):
             nested = getattr(current, attr, None)
-            if isinstance(nested, BaseException):
-                stack.append(nested)
-
+            if isinstance(nested, BaseException) and nested not in chain:
+                chain.append(nested)
     return chain
 
 
-def _has_exception_named(exc: BaseException, name: str) -> bool:
-    return any(type(current).__name__ == name for current in _walk_exception_chain(exc))
-
-
-def _is_stale_connection_error(exc: BaseException) -> bool:
-    # "connection is closed": the idle connection died (e.g. a Postgres restart) and
-    # asyncpg refused to use it, so the statement was never sent.
-    return _has_exception_named(exc, "ConnectionDoesNotExistError") or any(
-        type(current).__name__ == "InterfaceError" and "connection is closed" in str(current)
+def _was_caused_by(exc: BaseException, name: str, message: str = "") -> bool:
+    return any(
+        type(current).__name__ == name and message in str(current)
         for current in _walk_exception_chain(exc)
     )
 
 
-def _is_concurrent_use_error(exc: BaseException) -> bool:
-    """Return True when asyncpg reports concurrent use of a single connection.
+def _is_stale_connection_error(exc: BaseException) -> bool:
+    return _was_caused_by(exc, "ConnectionDoesNotExistError") or _was_caused_by(
+        exc, "InterfaceError", "connection is closed"
+    )
 
-    Under high webhook concurrency the pool can hand out a connection whose
-    previous async commit/rollback hasn't fully completed.  asyncpg raises
-    InternalClientError("cannot switch to state …; another operation … is in
-    progress").  Retrying with a fresh connection resolves the issue.
-    """
-    for current in _walk_exception_chain(exc):
-        if type(current).__name__ != "InternalClientError":
-            continue
-        message = str(current)
-        if "another operation" in message and "in progress" in message:
-            return True
-    return False
+
+def _is_concurrent_use_error(exc: BaseException) -> bool:
+    return _was_caused_by(exc, "InternalClientError", "another operation")
 
 
 def _is_deadlock_error(exc: BaseException) -> bool:
-    """Return True when asyncpg reports a PostgreSQL deadlock.
+    return _was_caused_by(exc, "DeadlockDetectedError")
 
-    Deadlocks are transient — PostgreSQL rolls back one victim transaction
-    automatically.  Retrying the statement (with a small backoff to let the
-    winning transaction finish) is the standard resolution per PG docs.
-    """
-    return _has_exception_named(exc, "DeadlockDetectedError")
+
+@event.listens_for(engine.sync_engine, "handle_error")
+def _mark_bad_connection_as_disconnect(context: ExceptionContext) -> None:
+    """A connection marked here leaves the pool, so the retry gets another one (ADR-0025)."""
+    original = context.original_exception
+    if _was_caused_by(original, "ConnectionDoesNotExistError") or _is_concurrent_use_error(
+        original
+    ):
+        context.is_disconnect = True
 
 
 metadata = MetaData(naming_convention=DB_NAMING_CONVENTION)
@@ -169,9 +121,6 @@ meme_source = Table(
 )
 
 
-# Pool of channels we've seen forwarded into already-tracked sources, awaiting
-# moderator promotion into `meme_source`. Never auto-enabled; populated by the
-# TG ETL hook in `discover_source_candidates_from_telegram_posts`.
 meme_source_candidate = Table(
     "meme_source_candidate",
     metadata,
@@ -282,7 +231,6 @@ meme_raw_telegram = Table(
     Column("media", JSONB),
     Column("views", Integer, nullable=False),
     Column("reactions", Integer),
-    # Telethon read at ~20-48h (crossposting stats flow); views is overwritten then too.
     Column("forwards", Integer),
     Column("stats_fetched_at", DateTime),
     Column("forwarded_url", String),
@@ -311,7 +259,7 @@ meme_raw_vk = Table(
     Column("date", DateTime, nullable=False),
     Column("content", String),
     Column("media", JSONB),
-    Column("views", Integer, nullable=False),  # TODO: make nullable
+    Column("views", Integer, nullable=False),
     Column("likes", Integer, nullable=False),
     Column("reposts", Integer, nullable=False),
     Column("comments", Integer, nullable=False),
@@ -332,7 +280,7 @@ meme_raw_upload = Table(
     Column("date", DateTime, nullable=False),
     Column("forward_origin", JSONB),
     Column("media", JSONB, nullable=False),
-    Column("language_code", String),  # user selects a languages for the meme
+    Column("language_code", String),
     Column("created_at", DateTime, server_default=func.now(), nullable=False),
     Column("updated_at", DateTime, onupdate=func.now()),
 )
@@ -381,7 +329,7 @@ user_tg = Table(
     Column("first_name", String, nullable=False),
     Column("last_name", String),
     Column("is_premium", Boolean),
-    Column("language_code", String),  # IETF language tag from telegram
+    Column("language_code", String),
     Column("deep_link", String),
     Column("created_at", DateTime, server_default=func.now(), nullable=False),
     Column("updated_at", DateTime, onupdate=func.now()),
@@ -407,7 +355,7 @@ user = Table(
     metadata,
     Column("id", BigInteger, primary_key=True),
     Column("nickname", String),
-    Column("type", String, nullable=False),  # super_user, moderator,
+    Column("type", String, nullable=False),
     Column("inviter_id", ForeignKey("user.id", ondelete="SET NULL")),
     Column("balance", Integer, nullable=False, server_default="0"),
     Column("created_at", DateTime, server_default=func.now(), nullable=False),
@@ -437,9 +385,6 @@ user_meme_reaction = Table(
 )
 
 
-# Rows dedup moved off user_meme_reaction: what the bot actually delivered.
-# The original meme is meme.duplicate_of. Do not sum both tables: dedup already
-# copied these deliveries onto the original's live rows.
 user_meme_reaction_merged = Table(
     "user_meme_reaction_merged",
     metadata,
@@ -507,7 +452,7 @@ meme_stats = Table(
     Column("nmemes_sent", Integer, nullable=False, server_default="0"),
     Column("age_days", Integer, nullable=False, server_default="99999"),
     Column("raw_impr_rank", Integer, nullable=False, server_default="99999"),
-    Column("sec_to_react", Float, nullable=False, server_default="99999"),  # median
+    Column("sec_to_react", Float, nullable=False, server_default="99999"),
     Column("invited_count", Integer, nullable=False, server_default="0"),
     Column("lr_smoothed", Float, nullable=False, server_default="0"),
     Column("engagement_score", Float, nullable=False, server_default="0"),
@@ -519,7 +464,6 @@ meme_stats = Table(
         nullable=False,
         onupdate=func.now(),
     ),
-    # Copies of the meme columns, kept equal by DB triggers.
     Column("language_code", String),
     Column("meme_source_id", Integer),
     Column("status", String),
@@ -568,7 +512,7 @@ crossposting = Table(
     Column("forwards", Integer),
     Column("reactions", Integer),
     Column("comments", Integer),
-    Column("reactions_detail", JSONB),  # {"😁": 6, "❤": 4, ...}
+    Column("reactions_detail", JSONB),
     Column("stats_updated_at", DateTime),
 )
 
@@ -583,7 +527,7 @@ crossposting_snapshots = Table(
     Column("forwards", Integer),
     Column("reactions", Integer),
     Column("comments", Integer),
-    Column("reactions_detail", JSONB),  # {"😁": 6, "❤": 4, ...}
+    Column("reactions_detail", JSONB),
     Column("message_text", String),
     Column("snapshot_at", DateTime, server_default=func.now(), nullable=False),
 )
@@ -598,14 +542,7 @@ crossposting_decision_log = Table(
     Column("score_version", Integer, nullable=False),
     Column("median_signal", Float),
     Column("candidate_pool_size", Integer),
-    # candidates JSONB: list of {meme_id, source_id, rank, nlikes, ndislikes,
-    # raw_impr_rank, age_days, nmemes_sent, invited_count,
-    # pre_inbot_share_clicks, pre_inbot_share_click_users, caption_present,
-    # src_signal, src_quality_mult, lr_factor, impr_factor, age_factor,
-    # caption_factor, sent_factor, invited_boost, final_score}
     Column("candidates", JSONB, nullable=False),
-    # model_topN_v1 / score_topN_v1 (NULL before 2026-11-27); candidates[] also carry
-    # policy_rank, propensity, model_pred and the model inputs.
     Column("policy", String),
     Column("top_n", Integer),
     Column("explore_eps", Float),
@@ -617,7 +554,6 @@ crossposting_decision_log = Table(
     ),
 )
 
-# Crosspost ranking models as data; one active row per channel.
 crossposting_model = Table(
     "crossposting_model",
     metadata,
@@ -634,8 +570,8 @@ crossposting_model = Table(
     Column("train_from", DateTime),
     Column("train_to", DateTime),
     Column("n_train", Integer, nullable=False),
-    Column("metrics", JSONB),  # walk-forward vs the active model (or the live score)
-    Column("spec_hash", String, nullable=False),  # sha256 of features + alpha + target
+    Column("metrics", JSONB),
+    Column("spec_hash", String, nullable=False),
     Column("coefs_hash", String, nullable=False),
     Column("is_active", Boolean, server_default="false", nullable=False),
     Column("activated_at", DateTime),
@@ -697,12 +633,12 @@ user_deep_link_log = Table(
 telegram_chat = Table(
     "telegram_chat",
     metadata,
-    Column("id", BigInteger, primary_key=True),  # Telegram chat_id
-    Column("type", String(20)),  # group, supergroup, channel, private
+    Column("id", BigInteger, primary_key=True),
+    Column("type", String(20)),
     Column("title", String(256)),
     Column("username", String(128)),
     Column("members_count", Integer),
-    Column("bot_status", String(20)),  # member, left, kicked, None
+    Column("bot_status", String(20)),
     Column("bot_joined_at", DateTime),
     Column("bot_left_at", DateTime),
     Column("created_at", DateTime, server_default=func.now()),
@@ -717,12 +653,12 @@ message_tg = Table(
     Column("date", DateTime),
     Column("chat_id", BigInteger, nullable=False),
     Column("user_id", BigInteger, nullable=False),
-    Column("text", String),  # also stores caption when the message is media
+    Column("text", String),
     Column("reply_to_message_id", BigInteger),
-    Column("sender_chat_id", BigInteger),  # Channel ID when posted as channel (777000 case)
-    Column("media_type", String),  # photo|video|animation|document|sticker|voice|video_note
-    Column("file_id", String),  # best-quality Telegram file_id for the attached media
-    Column("media_group_id", String),  # album grouping id
+    Column("sender_chat_id", BigInteger),
+    Column("media_type", String),
+    Column("file_id", String),
+    Column("media_group_id", String),
     Column("forward_from_chat_id", BigInteger),
     Column("forward_from_message_id", BigInteger),
     Column("forward_from_user_id", BigInteger),
@@ -737,13 +673,11 @@ chat_meme_reaction = Table(
     Column("chat_id", BigInteger, nullable=False),
     Column("meme_id", Integer, ForeignKey("meme.id", ondelete="CASCADE"), nullable=False),
     Column("user_id", BigInteger, nullable=False),
-    Column("reaction", SmallInteger, nullable=False),  # 1 = like, 2 = dislike
+    Column("reaction", SmallInteger, nullable=False),
     Column("reacted_at", DateTime, server_default=func.now(), nullable=False),
     UniqueConstraint("chat_id", "meme_id", "user_id", name="uq_chat_meme_reaction"),
 )
 
-
-# === Experiment Analytics ===
 
 experiment_assignment = Table(
     "experiment_assignment",
@@ -751,7 +685,7 @@ experiment_assignment = Table(
     Column("id", Integer, Identity(), primary_key=True),
     Column("experiment_id", String(100), nullable=False),
     Column("user_id", BigInteger, ForeignKey("user.id", ondelete="CASCADE"), nullable=False),
-    Column("variant", String(50), nullable=False),  # 'control', 'treatment', etc.
+    Column("variant", String(50), nullable=False),
     Column(
         "assignment_metadata",
         JSONB,
@@ -772,9 +706,6 @@ push_content_control = Table(
     Column("pause_reason", String),
 )
 
-# One row per queue refill (stage = maturity stage or low_sent) or push (push_15m, push_24h, ...).
-# items: [[meme_id, engine, nlikes at that moment], ...] in queue order.
-# ponytail: no retention job, about 1 MB a day; delete old rows if the table outgrows its use.
 recommendation_batch = Table(
     "recommendation_batch",
     metadata,
@@ -786,8 +717,6 @@ recommendation_batch = Table(
     Column("items", JSONB, nullable=False),
 )
 
-# Every button press, command and message. No foreign key: the first /start is logged
-# before the user row exists.
 user_action = Table(
     "user_action",
     metadata,
@@ -826,109 +755,79 @@ push_content_opportunity = Table(
 )
 
 
-def _is_transient_connection_error(exc: BaseException) -> bool:
-    return _is_stale_connection_error(exc) or _is_concurrent_use_error(exc)
+_MAX_CONNECTION_RETRIES = 3
 
 
-# Shared retry budget for stale / concurrent-use connection errors.
-# Three retries (25 ms + 50 ms + 100 ms backoff) give the event loop enough
-# time to dispose dirty connections under burst webhook concurrency.
-# Under traffic spikes the LIFO pool can hand out several consecutively
-# dirty connections; 2 retries proved insufficient (9 Sentry events on
-# 2026-04-12).  Bumping to 3 retries with wider backoff makes exhaustion
-# astronomically unlikely while adding only ~175 ms worst-case latency.
-_TRANSIENT_MAX_RETRIES = 3
+async def _with_retries[T](operation: Callable[[], Awaitable[T]], deadlock_retries: int = 0) -> T:
+    attempt = 0
+    while True:
+        try:
+            return await operation()
+        except Exception as exc:
+            if attempt < _MAX_CONNECTION_RETRIES and (
+                _is_stale_connection_error(exc) or _is_concurrent_use_error(exc)
+            ):
+                delay = 0.025
+            elif attempt < deadlock_retries and _is_deadlock_error(exc):
+                delay = 0.1
+            else:
+                raise
+        await asyncio.sleep(delay * 2**attempt)
+        attempt += 1
+
+
+async def _run[T](
+    query: Executable,
+    params: Mapping[str, object] | None,
+    read: Callable[[CursorResult[tuple[object, ...]]], T],
+    deadlock_retries: int = 0,
+) -> T:
+    async def statement() -> T:
+        async with _autocommit_engine.connect() as conn:
+            return read(await conn.execute(query, params))
+
+    return await _with_retries(statement, deadlock_retries)
 
 
 async def fetch_one(
     select_query: Executable,
     params: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    for attempt in range(_TRANSIENT_MAX_RETRIES + 1):
-        try:
-            async with _autocommit_engine.connect() as conn:
-                cursor: CursorResult = await conn.execute(select_query, params or {})
-                row = cursor.first()
-                return row._asdict() if row is not None else None
-        except Exception as exc:
-            if _is_transient_connection_error(exc) and attempt < _TRANSIENT_MAX_RETRIES:
-                await asyncio.sleep(0.025 * (2**attempt))  # 25 ms, 50 ms, 100 ms
-                continue
-            raise
-    raise RuntimeError("fetch_one retry loop exhausted")  # pragma: no cover
+    row = await _run(select_query, params, lambda cursor: cursor.first())
+    return None if row is None else row._asdict()
 
 
 async def fetch_all(
     select_query: Executable,
     params: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    for attempt in range(_TRANSIENT_MAX_RETRIES + 1):
-        try:
-            async with _autocommit_engine.connect() as conn:
-                cursor: CursorResult = await conn.execute(select_query, params or {})
-                return [r._asdict() for r in cursor.all()]
-        except Exception as exc:
-            if _is_transient_connection_error(exc) and attempt < _TRANSIENT_MAX_RETRIES:
-                await asyncio.sleep(0.025 * (2**attempt))  # 25 ms, 50 ms, 100 ms
-                continue
-            raise
-    raise RuntimeError("fetch_all retry loop exhausted")  # pragma: no cover
+    rows = await _run(select_query, params, lambda cursor: cursor.all())
+    return [row._asdict() for row in rows]
+
+
+async def fetch_one_as[Row](
+    query: Executable, params: dict[str, object], *, row: type[Row]
+) -> Row | None:
+    found = await fetch_one(query, params)
+    return None if found is None else row(**found)
+
+
+async def fetch_all_as[Row](
+    query: Executable, params: dict[str, object], *, row: type[Row]
+) -> list[Row]:
+    return [row(**found) for found in await fetch_all(query, params)]
 
 
 async def execute(
     select_query: Executable,
     params: dict[str, Any] | None = None,
-) -> CursorResult:
-    """Execute a write statement, retrying on stale connections and deadlocks.
-
-    Deadlocks are caused by concurrent stats flows (retries + scheduled runs)
-    both upserting the same rows in different lock-acquisition orders.
-    PostgreSQL rolls back the victim transaction automatically; retrying it
-    (after a short backoff) is the standard resolution.
-
-    Retry policy:
-        - Stale/concurrent-use connection: up to 3 retries, 25 / 50 / 100 ms backoff
-        - Deadlock (DeadlockDetectedError): up to 2 retries, 100 ms / 200 ms backoff
-    """
-    _DEADLOCK_MAX_RETRIES = 2
-    _max_attempts = max(_TRANSIENT_MAX_RETRIES, _DEADLOCK_MAX_RETRIES) + 1
-    _transient_attempts = 0
-
-    for attempt in range(_max_attempts):
-        try:
-            async with _autocommit_engine.connect() as conn:
-                return await conn.execute(select_query, params or {})
-        except Exception as exc:
-            if _is_transient_connection_error(exc) and _transient_attempts < _TRANSIENT_MAX_RETRIES:
-                await asyncio.sleep(0.025 * (2**_transient_attempts))  # 25 ms, 50 ms, 100 ms
-                _transient_attempts += 1
-                continue
-            if _is_deadlock_error(exc) and attempt < _DEADLOCK_MAX_RETRIES:
-                # Deadlock: short exponential backoff then retry
-                await asyncio.sleep(0.1 * (2**attempt))  # 100 ms, 200 ms
-                continue
-            raise
-    # Unreachable — loop always returns or raises
-    raise RuntimeError("execute retry loop exhausted without returning")  # pragma: no cover
+) -> CursorResult[tuple[object, ...]]:
+    return await _run(select_query, params, lambda cursor: cursor, deadlock_retries=2)
 
 
-async def run_in_transaction(fn: Callable[[AsyncConnection], Awaitable[T]]) -> T:
-    """Run several DB statements in one transaction with the standard retry policy."""
-    _DEADLOCK_MAX_RETRIES = 2
-    _max_attempts = max(_TRANSIENT_MAX_RETRIES, _DEADLOCK_MAX_RETRIES) + 1
-    _transient_attempts = 0
+async def run_in_transaction[T](fn: Callable[[AsyncConnection], Awaitable[T]]) -> T:
+    async def transaction() -> T:
+        async with engine.begin() as conn:
+            return await fn(conn)
 
-    for attempt in range(_max_attempts):
-        try:
-            async with engine.begin() as conn:
-                return await fn(conn)
-        except Exception as exc:
-            if _is_transient_connection_error(exc) and _transient_attempts < _TRANSIENT_MAX_RETRIES:
-                await asyncio.sleep(0.025 * (2**_transient_attempts))
-                _transient_attempts += 1
-                continue
-            if _is_deadlock_error(exc) and attempt < _DEADLOCK_MAX_RETRIES:
-                await asyncio.sleep(0.1 * (2**attempt))
-                continue
-            raise
-    raise RuntimeError("transaction retry loop exhausted without returning")  # pragma: no cover
+    return await _with_retries(transaction, deadlock_retries=2)

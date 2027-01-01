@@ -1,32 +1,28 @@
+import logging
 from unittest.mock import AsyncMock
 
 import pytest
 
 from src.flows.storage import memes
+from src.storage.constants import MemeSourceType
 
 
 @pytest.mark.asyncio
 async def test_process_cached_telegram_source_promotes_uploaded_memes(monkeypatch):
-    etl = AsyncMock()
+    create = AsyncMock()
     get_unloaded = AsyncMock(return_value=[{"id": 1}])
-    process_unloaded = AsyncMock()
+    upload = AsyncMock(return_value=True)
     finalize = AsyncMock()
 
-    monkeypatch.setattr(memes, "etl_memes_from_raw_telegram_posts", etl)
-    monkeypatch.setattr(memes, "get_unloaded_tg_memes", get_unloaded)
-    monkeypatch.setattr(memes, "_process_unloaded_memes", process_unloaded)
+    monkeypatch.setattr(memes, "get_run_logger", lambda: logging.getLogger(__name__))
+    monkeypatch.setattr(memes, "create_memes_from_posts", create)
+    monkeypatch.setattr(memes, "get_unloaded_memes", get_unloaded)
+    monkeypatch.setattr(memes, "upload_meme_to_telegram", upload)
     monkeypatch.setattr(memes, "final_meme_pipeline", finalize)
 
-    await memes.process_cached_telegram_source(42, limit=5)
+    await memes.process_cached_telegram_source(42)
 
-    etl.assert_awaited_once_with([42], fresh_only=False)
-    get_unloaded.assert_awaited_once_with(
-        limit=5,
-        meme_source_ids=[42],
-        fresh_only=False,
-    )
-    process_unloaded.assert_awaited_once_with(
-        [{"id": 1}],
-        "prepared Telegram source",
-    )
+    create.assert_awaited_once_with(MemeSourceType.TELEGRAM, 42)
+    get_unloaded.assert_awaited_once_with(MemeSourceType.TELEGRAM, 42)
+    upload.assert_awaited_once_with({"id": 1})
     finalize.assert_awaited_once()

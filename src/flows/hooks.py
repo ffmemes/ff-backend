@@ -1,52 +1,28 @@
-"""
-Shared Prefect flow hooks for failure notifications.
-"""
-
 import logging
-import traceback
 
 import httpx
+from prefect.client.schemas.objects import FlowRun, State
+from prefect.flows import Flow
 
 from src.config import settings
 
 logger = logging.getLogger(__name__)
 
 
-def _extract_error_msg(state) -> str:
-    """Extract error message from a Prefect flow run state."""
-    if state.message:
-        return state.message[:500]
-    if state.result:
-        try:
-            exc = state.result(raise_on_failure=False)
-            if isinstance(exc, BaseException):
-                tb = traceback.format_exception(type(exc), exc, exc.__traceback__)
-                return "".join(tb)[-500:]
-        except Exception:
-            return str(state.result)[:500]
-    return ""
-
-
-def notify_telegram_on_failure(flow, flow_run, state):
-    """Send failure alert to Telegram admin chat when a flow fails."""
-    error_msg = _extract_error_msg(state)
-
-    bot_token = settings.TELEGRAM_BOT_TOKEN
-    chat_id = settings.ADMIN_LOGS_CHAT_ID
-
-    if not bot_token or not chat_id:
-        logger.warning(
-            "Cannot send failure alert: TELEGRAM_BOT_TOKEN or ADMIN_LOGS_CHAT_ID not set"
-        )
+def notify_telegram_on_failure[**P, R](
+    flow: Flow[P, R], flow_run: FlowRun, state: State[R]
+) -> None:
+    token, chat_id = settings.TELEGRAM_BOT_TOKEN, settings.ADMIN_LOGS_CHAT_ID
+    if not token or not chat_id:
+        logger.warning("Cannot send failure alert: no bot token or ADMIN_LOGS_CHAT_ID")
         return
-
-    text = f"Flow FAILED: {flow.name}\nRun: {flow_run.name}\nError: {error_msg}"
-
+    error = (state.message or "")[:500]
+    text = f"Flow FAILED: {flow.name}\nRun: {flow_run.name}\nError: {error}"
     try:
         httpx.post(
-            f"https://api.telegram.org/bot{bot_token}/sendMessage",
+            f"https://api.telegram.org/bot{token}/sendMessage",
             json={"chat_id": chat_id, "text": text},
             timeout=10,
         )
-    except Exception as e:
-        logger.error("Failed to send Telegram failure alert: %s", e)
+    except httpx.HTTPError:
+        logger.exception("Failed to send Telegram failure alert")

@@ -12,7 +12,7 @@ check_on: 2027-02-02
 decided:
 result: unknown
 learning:
-code: daily_moderator_source_voting cron in scripts/serve_flows.py; SOURCE_VOTE_WINDOW in src/storage/source_voting.py
+code: daily_moderator_source_voting cron in scripts/serve_flows.py; SOURCE_VOTE_WINDOW in src/flows/moderator/source_voting.py
 readout: docs/analyst/source-voting-review.sql
 ---
 

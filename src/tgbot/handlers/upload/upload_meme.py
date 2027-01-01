@@ -1,352 +1,204 @@
-"""
-Methods for Meme uploading via bot:
-- user forwards a message
-- user sends a new message
-"""
-
 import asyncio
-import logging
-import re
-from datetime import datetime
+from collections import defaultdict
+from datetime import UTC, datetime
+from functools import partial
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ChatType, ParseMode
-from telegram.error import BadRequest
+from telegram import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    Update,
+    User,
+)
+from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from src import localizer
 from src.recommendations.meme_queue import check_queue
 from src.tgbot.constants import UserType
 from src.tgbot.exceptions import UserNotFound
-from src.tgbot.handlers.upload.constants import SUPPORTED_LANGUAGES
-from src.tgbot.handlers.upload.forwarded_meme import (
-    extract_meme_id_from_message,
-    format_age,
-    was_forwarded_from_bot,
-)
+from src.tgbot.handlers.start import handle_start
 from src.tgbot.handlers.upload.moderation import uploaded_meme_auto_review
 from src.tgbot.handlers.upload.service import (
+    SUPPORTED_LANGUAGES,
     count_24h_uploaded_not_approved_memes,
     create_meme_from_meme_raw_upload,
     create_meme_raw_upload,
-    get_user_upload_ban_status,
-    update_meme_raw_upload,
+    get_invites_of_upload_banned,
+    set_upload_language,
 )
 from src.tgbot.logs import log
+from src.tgbot.repo.meme_sources import get_meme_source_by_id, get_meme_source_stats_by_id
+from src.tgbot.repo.memes import get_meme_by_id, get_meme_stats
 from src.tgbot.senders.next_message import next_message
-from src.tgbot.service import (
-    get_meme_by_id,
-    get_meme_source_by_id,
-    get_meme_source_stats_by_id,
-    get_meme_stats,
-)
+from src.tgbot.sharing import find_linked_meme_id
 from src.tgbot.user_info import get_user_info
 from src.tgbot.utils import (
-    check_if_user_follows_related_channel,
-    get_related_channel_link,
+    check_if_user_chat_member,
+    get_related_channel,
+    ignore_not_modified,
+    press_of,
     safe_answer_callback_query,
+    sender_of,
 )
 
-RULES_ACCEPTED_CALLBACK_DATA_PATTERN = "upload:{upload_id}:rules:accepted"
 RULES_ACCEPTED_CALLBACK_DATA_REGEXP = r"upload:(\d+):rules:accepted"
-
-LANGUAGE_SELECTED_CALLBACK_DATA_PATTERN = "upload:{upload_id}:lang:{lang}"
 LANGUAGE_SELECTED_CALLBACK_DATA_REGEXP = r"upload:(\d+):lang:(\w+)"
-
-LANGUAGE_SELECTED_OTHER_CALLBACK_DATA_PATTERN = "upload:{upload_id}:lang:other"
 LANGUAGE_SELECTED_OTHER_CALLBACK_DATA_REGEXP = r"upload:(\d+):lang:other"
 
 UPLOAD_BAN_INVITES_TO_UNLOCK = 20
-
-logger = logging.getLogger(__name__)
+UPLOAD_MIN_MEMES_SEEN = 10
+UPLOAD_DAILY_LIMIT = 5
 
 
 def get_upload_banned_message(invited_users: int) -> str:
-    remaining_invites = max(0, UPLOAD_BAN_INVITES_TO_UNLOCK - invited_users)
     return f"""ты часто нарушал правила загрузки мемов,
 поэтому мы запретили тебе загружать новые мемы
 
 чтобы разблокировать доступ, отправляй мемы друзьям и пригласи 20 новых человек в бота.
 
-Осталось пригласить: {remaining_invites}."""
+Осталось пригласить: {UPLOAD_BAN_INVITES_TO_UNLOCK - invited_users}."""
 
 
-async def _reply_with_forwarded_meme_stats(
-    update: Update,
-    meme_id: int,
-) -> bool:
-    message = update.message
-    if not message:
-        return False
+def was_forwarded_from_bot(message: Message, bot_id: int) -> bool:
+    sender = getattr(message.forward_origin, "sender_user", None)
+    return sender is not None and sender.id == bot_id
 
-    reply_kwargs = {
-        "reply_to_message_id": message.message_id,
-        "allow_sending_without_reply": True,
-    }
 
+def format_age(published_at: datetime, now: datetime) -> str:
+    delta = abs(now - published_at)
+    hours, remainder = divmod(delta.seconds, 3600)
+    units = ((delta.days, "d"), (hours, "h"), (remainder // 60, "m"))
+    return " ".join([f"{value}{unit}" for value, unit in units if value][:2]) or "< 1m"
+
+
+async def _forwarded_meme_report(meme_id: int) -> str:
     meme = await get_meme_by_id(meme_id)
-    if not meme:
-        await message.reply_text(
-            f"Не нашёл информацию по мему #{meme_id}.",
-            disable_web_page_preview=True,
-            **reply_kwargs,
-        )
-        return True
+    if meme is None:
+        return f"Не нашёл информацию по мему #{meme_id}."
+    source = await get_meme_source_by_id(meme["meme_source_id"]) or {}
+    stats = defaultdict(int, await get_meme_stats(meme_id) or {})
+    of_source = defaultdict(int, await get_meme_source_stats_by_id(source["id"]) or {})
+    sent, parsed = of_source["nmemes_sent"], of_source["nmemes_parsed"]
+    valid = int(sent / parsed * 100) if parsed else 0
+    age = format_age(meme["published_at"], datetime.now(UTC).replace(tzinfo=None))
+    return f"""#{meme_id}
+{stats["nlikes"]} 👍 {stats["ndislikes"]} 👎  {stats["nmemes_sent"]} 👁️
+added {age} ago
 
-    meme_source = await get_meme_source_by_id(meme["meme_source_id"])
-    if not meme_source:
-        await message.reply_text(
-            f"Источник мема #{meme_id} не найден.",
-            disable_web_page_preview=True,
-            **reply_kwargs,
-        )
-        return True
-    meme_stats = await get_meme_stats(meme_id)
-    meme_source_stats = await get_meme_source_stats_by_id(meme_source["id"])
+source: {source["url"]}
+{of_source["nlikes"]} 👍 {of_source["ndislikes"]} 👎
+{of_source["nmemes_sent_events"]} 👁️ / {sent} memes ({valid}% valid)"""
 
-    meme_nlikes = meme_stats["nlikes"] if meme_stats else 0
-    meme_ndislikes = meme_stats["ndislikes"] if meme_stats else 0
-    meme_views = meme_stats["nmemes_sent"] if meme_stats else 0
 
-    source_nlikes = meme_source_stats["nlikes"] if meme_source_stats else 0
-    source_ndislikes = meme_source_stats["ndislikes"] if meme_source_stats else 0
-    source_memes_sent = meme_source_stats["nmemes_sent"] if meme_source_stats else 0
-    source_memes_sent_events = meme_source_stats["nmemes_sent_events"] if meme_source_stats else 0
-    source_memes_parsed = meme_source_stats["nmemes_parsed"] if meme_source_stats else 0
-
-    published_at = meme.get("published_at")
-    published_line = ""
-    if isinstance(published_at, datetime):
-        age_text = format_age(published_at)
-        published_line = f"added {age_text} ago"
-
-    source_url = meme_source.get("url") if meme_source else None
-    source_url_text = source_url or "—"
-
-    info_lines = [
-        f"#{meme_id}",
-        f"{meme_nlikes} 👍 {meme_ndislikes} 👎  {meme_views} 👁️",
-    ]
-
-    if published_line:
-        info_lines.append(published_line)
-
-    valid_sent_ratio = (
-        int(source_memes_sent / source_memes_parsed * 100) if source_memes_parsed else 0
+async def _reply_with_rules(message: Message, lang: str | None, upload_id: int) -> None:
+    button = InlineKeyboardButton(
+        localizer.t("upload.rules_accept_button", lang),
+        callback_data=f"upload:{upload_id}:rules:accepted",
     )
-
-    info_lines.extend(
-        [
-            "",
-            f"source: {source_url_text}",
-            f"{source_nlikes} 👍 {source_ndislikes} 👎",
-            f"{source_memes_sent_events} 👁️ / {source_memes_sent} memes ({valid_sent_ratio}% valid)",  # noqa: E501
-        ]
+    if message.photo:
+        send = partial(message.reply_photo, message.photo[-1].file_id)
+    elif message.video:
+        send = partial(message.reply_video, message.video)
+    else:
+        assert message.animation is not None
+        send = partial(message.reply_animation, message.animation)
+    await send(
+        caption=localizer.t("upload.rules", lang),
+        parse_mode=ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup.from_button(button),
     )
-
-    info_text = "\n".join(info_lines)
-
-    await message.reply_text(
-        info_text,
-        disable_web_page_preview=True,
-        **reply_kwargs,
-    )
-    return True
-
-
-def get_meme_language_selector_keyboard(upload_id: int) -> list[list[dict]]:
-    all_lang_buttons = []
-    for lang, lang_text in SUPPORTED_LANGUAGES.items():
-        button_text = lang_text or lang
-
-        all_lang_buttons.append(
-            InlineKeyboardButton(
-                button_text,
-                callback_data=LANGUAGE_SELECTED_CALLBACK_DATA_PATTERN.format(
-                    upload_id=upload_id, lang=lang
-                ),
-            )
-        )
-
-    languages_per_row = 2
-    lang_keyboard = [
-        all_lang_buttons[i : i + languages_per_row]
-        for i in range(0, len(all_lang_buttons), languages_per_row)
-    ]
-
-    lang_keyboard += [
-        [
-            InlineKeyboardButton(
-                "Other language",
-                callback_data=LANGUAGE_SELECTED_OTHER_CALLBACK_DATA_PATTERN.format(
-                    upload_id=upload_id
-                ),
-            )
-        ],
-    ]
-
-    return lang_keyboard
 
 
 async def handle_message_with_meme(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """When a user sends a message with a meme"""
-    message = update.message
-    if not message:
+    """An edited picture has no `update.message`: the first version is already handled."""
+    if update.message is None:
         return
+    message, tg_user = sender_of(update)
 
-    if was_forwarded_from_bot(message, context.bot.id):
-        meme_id = extract_meme_id_from_message(message)
-        if meme_id is not None:
-            handled = await _reply_with_forwarded_meme_stats(update, meme_id)
-            if handled:
-                return
-
-    if update.effective_chat and update.effective_chat.type != ChatType.PRIVATE:
+    if was_forwarded_from_bot(message, context.bot.id) and (
+        meme_id := find_linked_meme_id(message)
+    ):
+        await message.reply_text(
+            await _forwarded_meme_report(meme_id),
+            disable_web_page_preview=True,
+            reply_to_message_id=message.message_id,
+            allow_sending_without_reply=True,
+        )
         return
-
-    from src.tgbot.handlers.start import handle_start  # avoid import cycle
 
     try:
-        user = await get_user_info(update.effective_user.id)
+        user = await get_user_info(tg_user.id)
     except UserNotFound:
-        return await handle_start(update, context)
+        await handle_start(update, context)
+        return
+    lang = user["interface_lang"]
 
-    upload_ban_status = await get_user_upload_ban_status(update.effective_user.id)
-    if upload_ban_status and upload_ban_status["type"] == UserType.UPLOAD_BANNED.value:
-        invited_users = upload_ban_status["invited_users"]
-        if invited_users < UPLOAD_BAN_INVITES_TO_UNLOCK:
-            return await message.reply_text(get_upload_banned_message(invited_users))
-
+    invites = await get_invites_of_upload_banned(tg_user.id)
+    if invites is not None and invites < UPLOAD_BAN_INVITES_TO_UNLOCK:
+        await message.reply_text(get_upload_banned_message(invites))
+        return
     if not UserType(user["type"]).is_moderator:
-        if user["nmemes_sent"] < 10:
-            await message.reply_text(
-                localizer.t("upload.watch_memes_to_unblock_upload", user["interface_lang"]),
-            )
-            return await handle_start(update, context)
+        if user["nmemes_sent"] < UPLOAD_MIN_MEMES_SEEN:
+            await message.reply_text(localizer.t("upload.watch_memes_to_unblock_upload", lang))
+            await handle_start(update, context)
+            return
+        if await count_24h_uploaded_not_approved_memes(tg_user.id) >= UPLOAD_DAILY_LIMIT:
+            await message.reply_text(localizer.t("upload.rate_limit_exceeded", lang))
+            return
 
-        uploaded_today = await count_24h_uploaded_not_approved_memes(update.effective_user.id)
-        if uploaded_today >= 5:
-            return await message.reply_text(
-                localizer.t("upload.rate_limit_exceeded", user["interface_lang"]),
-            )
-
-    meme_upload = await create_meme_raw_upload(message)
-
-    if not await check_if_user_follows_related_channel(
-        context.bot, update.effective_user.id, user["interface_lang"]
-    ):
-        return await message.reply_text(
-            localizer.t("upload.follow_channel_required", user["interface_lang"]).format(
-                link=get_related_channel_link(user["interface_lang"]),
-            ),
-        )
-
-    reply_markup = InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton(
-                    localizer.t("upload.rules_accept_button", user["interface_lang"]),
-                    callback_data=RULES_ACCEPTED_CALLBACK_DATA_PATTERN.format(
-                        upload_id=meme_upload["id"],
-                    ),
-                )
-            ]
-        ]
-    )
-
-    if update.message.photo:
-        await update.message.reply_photo(
-            photo=update.message.photo[-1].file_id,
-            caption=localizer.t("upload.rules", user["interface_lang"]),
-            parse_mode=ParseMode.HTML,
-            reply_markup=reply_markup,
-        )
-    elif update.message.video:
-        await update.message.reply_video(
-            video=update.message.video,
-            caption=localizer.t("upload.rules", user["interface_lang"]),
-            parse_mode=ParseMode.HTML,
-            reply_markup=reply_markup,
-        )
-    elif update.message.animation:
-        await update.message.reply_animation(
-            animation=update.message.animation,
-            caption=localizer.t("upload.rules", user["interface_lang"]),
-            parse_mode=ParseMode.HTML,
-            reply_markup=reply_markup,
-        )
+    upload = await create_meme_raw_upload(message)
+    channel_id, link = get_related_channel(lang)
+    if await check_if_user_chat_member(context.bot, tg_user.id, channel_id):
+        await _reply_with_rules(message, lang, upload["id"])
     else:
-        raise Exception(f"not supported format: {update.message.to_json()}")
+        text = localizer.t("upload.follow_channel_required", lang).format(link=link)
+        await message.reply_text(text)
 
 
-# callback: RULES_ACCEPTED_CALLBACK_DATA
-async def handle_rules_accepted_callback(
-    update: Update,
-    _: ContextTypes.DEFAULT_TYPE,
-) -> None:
-    # user accepted the rules. Next, we need to ask to specify the language of a meme
-    await safe_answer_callback_query(update.callback_query)
-    user_info = await get_user_info(update.effective_user.id)
-
-    upload_id = int(
-        re.match(RULES_ACCEPTED_CALLBACK_DATA_REGEXP, update.callback_query.data).group(1)
-    )
-
-    await _edit_upload_callback_caption(
-        update.callback_query.message,
-        localizer.t("upload.select_language", user_info["interface_lang"]),
-        reply_markup=InlineKeyboardMarkup(get_meme_language_selector_keyboard(upload_id)),
-        parse_mode=ParseMode.HTML,
-    )
+async def _answer_press(update: Update) -> tuple[CallbackQuery, list[str], User, str | None]:
+    query, data, user = press_of(update)
+    await safe_answer_callback_query(query)
+    return query, data.split(":"), user, (await get_user_info(user.id))["interface_lang"]
 
 
-# callback_data = LANG_SETTINGS_END_CALLBACK_DATA
-async def handle_meme_upload_lang_other(
-    update: Update,
-    _: ContextTypes.DEFAULT_TYPE,
-) -> None:
-    await safe_answer_callback_query(update.callback_query)
-    user_info = await get_user_info(update.effective_user.id)
-    await update.effective_user.send_message(
-        localizer.t("upload.we_can_add_language_you_need", user_info["interface_lang"]),
-    )
+async def handle_rules_accepted_callback(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+    query, (_prefix, upload_id, *_rest), _user, lang = await _answer_press(update)
+    buttons = [
+        InlineKeyboardButton(label, callback_data=f"upload:{upload_id}:lang:{code}")
+        for code, label in SUPPORTED_LANGUAGES.items()
+    ]
+    other = InlineKeyboardButton("Other language", callback_data=f"upload:{upload_id}:lang:other")
+    keyboard = InlineKeyboardMarkup([buttons[:2], buttons[2:4], buttons[4:], [other]])
+    if isinstance(query.message, Message):
+        with ignore_not_modified():
+            await query.message.edit_caption(
+                localizer.t("upload.select_language", lang),
+                reply_markup=keyboard,
+                parse_mode=ParseMode.HTML,
+            )
 
 
-# callback: RULES_ACCEPTED_CALLBACK_DATA
+async def handle_meme_upload_lang_other(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+    _query, _parts, user, lang = await _answer_press(update)
+    await user.send_message(localizer.t("upload.we_can_add_language_you_need", lang))
+
+
 async def handle_meme_upload_lang_selected(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
+    update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
-    await safe_answer_callback_query(update.callback_query)
-    user_info = await get_user_info(update.effective_user.id)
-
-    reg = re.match(LANGUAGE_SELECTED_CALLBACK_DATA_REGEXP, update.callback_query.data)
-    upload_id, lang = int(reg.group(1)), reg.group(2)
-
-    meme_upload = await update_meme_raw_upload(upload_id, language_code=lang)
+    query, (_prefix, upload_id, _lang, meme_lang), user, lang = await _answer_press(update)
+    if not isinstance(query.message, Message):
+        return
+    meme_upload = await set_upload_language(int(upload_id), meme_lang)
     meme = await create_meme_from_meme_raw_upload(meme_upload)
-
-    await log(f"""📥 Meme {meme["id"]} uploaded by #{update.effective_user.id}""", context.bot)
-
-    # TODO: create a meme object from meme_raw_upload
-
-    await _edit_upload_callback_caption(
-        update.callback_query.message,
-        localizer.t("upload.submitted", user_info["interface_lang"]),
-        reply_markup=None,
-        parse_mode=ParseMode.HTML,
-    )
+    await log(f"📥 Meme {meme['id']} uploaded by #{user.id}", context.bot)
+    with ignore_not_modified():
+        text = localizer.t("upload.submitted", lang)
+        await query.message.edit_caption(text, parse_mode=ParseMode.HTML)
 
     asyncio.create_task(uploaded_meme_auto_review(meme, meme_upload, context.bot))
-    await check_queue(update.effective_user.id)  # to ensure user has memes in queue
+    await check_queue(user.id)
     await asyncio.sleep(5)
-    await next_message(context.bot, update.effective_user.id, update)
-
-
-async def _edit_upload_callback_caption(message, caption: str, **kwargs) -> None:
-    try:
-        await message.edit_caption(caption, **kwargs)
-    except BadRequest as error:
-        if "message is not modified" not in str(error).lower():
-            raise
-        logger.info("Upload callback caption already matched the requested state")
+    await next_message(context.bot, user.id, update)

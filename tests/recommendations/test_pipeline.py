@@ -2,7 +2,7 @@ from typing import Any
 
 import pytest
 
-from src.recommendations.pipeline import RecommendationBatchRequest, build_batch
+from src.recommendations.pipeline import Batch, build_batch
 
 TEST_USER_ID = 99999
 
@@ -33,42 +33,26 @@ class FakeRetriever:
     ) -> None:
         self.candidates_by_engine = candidates_by_engine
         self.failing_engines = failing_engines or set()
-        self.calls: list[dict[str, Any]] = []
-        self.engine_errors: dict[str, str] = {}
+        self.calls: list[str] = []
 
-    async def get_candidates(
-        self,
-        engine: str,
-        user_id: int,
-        limit: int = 10,
-        exclude_mem_ids: list[int] | None = None,
-        **kwargs: Any,
+    async def __call__(
+        self, engine: str, user_id: int, limit: int, exclude_meme_ids: list[int]
     ) -> list[dict[str, Any]]:
-        exclude_mem_ids = exclude_mem_ids or []
-        self.calls.append(
-            {
-                "method": "get_candidates",
-                "engine": engine,
-                "user_id": user_id,
-                "limit": limit,
-                "exclude_mem_ids": list(exclude_mem_ids),
-                "kwargs": kwargs,
-            }
-        )
-
+        self.calls.append(engine)
         if engine in self.failing_engines:
             raise RuntimeError(f"{engine} is temporarily unavailable")
 
-        excluded = set(exclude_mem_ids)
         candidates = [
             candidate.copy()
-            for candidate in self.candidates_by_engine.get(engine, [])
-            if candidate["id"] not in excluded
+            for candidate in self.candidates_by_engine.get(
+                engine.removesuffix("_guarded").removesuffix("_sent_10"), []
+            )
+            if candidate["id"] not in exclude_meme_ids
         ]
         return candidates[:limit]
 
 
-def _request(**overrides: Any) -> RecommendationBatchRequest:
+def _request(**overrides: Any) -> Batch:
     params: dict[str, Any] = {
         "user_id": TEST_USER_ID,
         "limit": 5,
@@ -76,7 +60,7 @@ def _request(**overrides: Any) -> RecommendationBatchRequest:
         "nsessions": 2,
     }
     params.update(overrides)
-    return RecommendationBatchRequest(**params)
+    return Batch(**params)
 
 
 def _ids(candidates: list[dict[str, Any]]) -> list[int]:
@@ -93,15 +77,11 @@ async def test_cold_start_falls_back_when_primary_engine_is_empty():
         }
     )
 
-    result = await build_batch(_request(nmemes_sent=3, nsessions=1), retriever)
+    batch = _request(nmemes_sent=3, nsessions=1)
+    selected = await build_batch(batch, retriever)
 
-    assert _ids(result.selected) == [301, 302]
-    assert [call["engine"] for call in retriever.calls] == [
-        "cold_start_explore",
-        "text_light_lr_smoothed",
-    ]
-    assert "cold_start_explore" in repr(result.diagnostics)
-    assert "text_light_lr_smoothed" in repr(result.diagnostics)
+    assert _ids(selected) == [301, 302]
+    assert batch.runs == [("cold_start_explore_guarded", 0), ("text_light_lr_smoothed_sent_10", 2)]
 
 
 @pytest.mark.asyncio
@@ -114,15 +94,16 @@ async def test_fallback_diagnostics_record_engine_that_supplied_candidates():
         }
     )
 
-    result = await build_batch(_request(nmemes_sent=3, nsessions=1), retriever)
+    batch = _request(nmemes_sent=3, nsessions=1)
+    selected = await build_batch(batch, retriever)
 
-    assert _ids(result.selected) == [401]
-    assert [call["engine"] for call in retriever.calls] == [
-        "cold_start_explore",
-        "text_light_lr_smoothed",
+    assert _ids(selected) == [401]
+    assert retriever.calls == [
+        "cold_start_explore_guarded",
+        "text_light_lr_smoothed_sent_10",
         "best_uploaded_memes",
     ]
-    assert result.diagnostics.fallback_used == "best_uploaded_memes"
+    assert batch.fallback == "best_uploaded_memes"
 
 
 @pytest.mark.asyncio
@@ -134,19 +115,15 @@ async def test_cold_start_guardrails_apply_to_true_new_positions_2_to_10():
         }
     )
 
-    result = await build_batch(
-        _request(
-            limit=1,
-            nmemes_sent=1,
-            nsessions=1,
-        ),
-        retriever,
+    batch = _request(
+        limit=1,
+        nmemes_sent=1,
+        nsessions=1,
     )
+    selected = await build_batch(batch, retriever)
 
-    assert _ids(result.selected) == [101]
-    assert retriever.calls[0]["engine"] == "cold_start_explore"
-    assert retriever.calls[0]["kwargs"] == {"candidate_guardrails_enabled": True}
-    assert result.diagnostics.cold_start_candidate_guardrails_applied is True
+    assert _ids(selected) == [101]
+    assert retriever.calls[0] == "cold_start_explore_guarded"
 
 
 @pytest.mark.asyncio
@@ -160,18 +137,14 @@ async def test_cold_start_guardrails_keep_first_position_control_in_mixed_batch(
         }
     )
 
-    result = await build_batch(
-        _request(
-            nmemes_sent=0,
-            nsessions=1,
-        ),
-        retriever,
+    batch = _request(
+        nmemes_sent=0,
+        nsessions=1,
     )
+    selected = await build_batch(batch, retriever)
 
-    assert _ids(result.selected) == [101, 102]
-    assert retriever.calls[0]["kwargs"] == {}
-    assert retriever.calls[1]["kwargs"] == {"candidate_guardrails_enabled": True}
-    assert result.diagnostics.cold_start_candidate_guardrails_applied is True
+    assert retriever.calls[:2] == ["cold_start_explore", "cold_start_explore_guarded"]
+    assert _ids(selected) == [101, 102]
 
 
 @pytest.mark.asyncio
@@ -184,22 +157,18 @@ async def test_cold_start_guardrails_preserve_existing_fallbacks():
         }
     )
 
-    result = await build_batch(
-        _request(
-            nmemes_sent=8,
-            nsessions=1,
-        ),
-        retriever,
+    batch = _request(
+        nmemes_sent=8,
+        nsessions=1,
     )
+    selected = await build_batch(batch, retriever)
 
-    assert _ids(result.selected) == [301]
-    assert [call["engine"] for call in retriever.calls] == [
-        "cold_start_adapt",
-        "text_light_lr_smoothed",
+    assert _ids(selected) == [301]
+    assert retriever.calls == [
+        "cold_start_adapt_guarded",
+        "text_light_lr_smoothed_sent_10",
     ]
-    assert retriever.calls[0]["kwargs"] == {"candidate_guardrails_enabled": True}
-    assert retriever.calls[1]["kwargs"] == {"min_sends": 10}
-    assert result.diagnostics.fallback_used == "text_light_lr_smoothed"
+    assert batch.fallback == "text_light_lr_smoothed_sent_10"
 
 
 @pytest.mark.asyncio
@@ -213,19 +182,15 @@ async def test_cold_start_guardrails_use_queued_items_for_true_new_positions():
         }
     )
 
-    result = await build_batch(
-        _request(
-            nmemes_sent=7,
-            nsessions=1,
-            queue=[_meme(i) for i in range(901, 909)],
-        ),
-        retriever,
+    batch = _request(
+        nmemes_sent=7,
+        nsessions=1,
+        queue=[_meme(i) for i in range(901, 909)],
     )
+    selected = await build_batch(batch, retriever)
 
-    assert _ids(result.selected) == [101, 102]
-    assert [call["engine"] for call in retriever.calls] == ["cold_start_adapt"]
-    assert retriever.calls[0]["kwargs"] == {}
-    assert result.diagnostics.cold_start_candidate_guardrails_applied is False
+    assert _ids(selected) == [101, 102]
+    assert retriever.calls == ["cold_start_adapt"]
 
 
 @pytest.mark.asyncio
@@ -246,25 +211,20 @@ async def test_partial_cold_start_guarded_segment_falls_back_before_unguarded_ta
         }
     )
 
-    result = await build_batch(
-        _request(
-            limit=12,
-            nmemes_sent=0,
-            nsessions=1,
-        ),
-        retriever,
+    batch = _request(
+        limit=12,
+        nmemes_sent=0,
+        nsessions=1,
     )
+    selected = await build_batch(batch, retriever)
 
-    assert _ids(result.selected) == [101, 102, 103, 104, 105, 301, 302]
-    assert [call["engine"] for call in retriever.calls] == [
+    assert _ids(selected) == [101, 102, 103, 104, 105, 301, 302]
+    assert retriever.calls == [
         "cold_start_explore",
-        "cold_start_explore",
-        "text_light_lr_smoothed",
+        "cold_start_explore_guarded",
+        "text_light_lr_smoothed_sent_10",
     ]
-    assert retriever.calls[0]["kwargs"] == {}
-    assert retriever.calls[1]["kwargs"] == {"candidate_guardrails_enabled": True}
-    assert retriever.calls[2]["kwargs"] == {"min_sends": 10}
-    assert result.diagnostics.fallback_used == "text_light_lr_smoothed"
+    assert batch.fallback == "text_light_lr_smoothed_sent_10"
 
 
 @pytest.mark.asyncio
@@ -279,9 +239,10 @@ async def test_cold_start_top_up_repeats_neither_memes_nor_sources_of_the_batch(
         }
     )
 
-    result = await build_batch(_request(limit=4, nmemes_sent=6, nsessions=1), retriever)
+    batch = _request(limit=4, nmemes_sent=6, nsessions=1)
+    selected = await build_batch(batch, retriever)
 
-    assert _ids(result.selected) == [101, 302, 303, 304]
+    assert _ids(selected) == [101, 302, 303, 304]
 
 
 @pytest.mark.asyncio
@@ -293,7 +254,7 @@ async def test_cold_start_guardrails_do_not_apply_to_dormant_or_mature_users():
         }
     )
 
-    dormant_result = await build_batch(
+    selected = await build_batch(
         _request(
             nmemes_sent=8,
             nsessions=3,
@@ -301,9 +262,8 @@ async def test_cold_start_guardrails_do_not_apply_to_dormant_or_mature_users():
         dormant_retriever,
     )
 
-    assert _ids(dormant_result.selected) == [101, 102]
-    assert all(call["kwargs"] == {} for call in dormant_retriever.calls)
-    assert dormant_result.diagnostics.cold_start_candidate_guardrails_applied is False
+    assert _ids(selected) == [101, 102]
+    assert not any("cold_start" in engine for engine in dormant_retriever.calls)
 
     mature_retriever = FakeRetriever(
         {
@@ -312,7 +272,7 @@ async def test_cold_start_guardrails_do_not_apply_to_dormant_or_mature_users():
         }
     )
 
-    mature_result = await build_batch(
+    selected = await build_batch(
         _request(
             nmemes_sent=50,
             nsessions=5,
@@ -320,9 +280,8 @@ async def test_cold_start_guardrails_do_not_apply_to_dormant_or_mature_users():
         mature_retriever,
     )
 
-    assert _ids(mature_result.selected) == [201, 202]
-    assert all(call["kwargs"] == {} for call in mature_retriever.calls)
-    assert mature_result.diagnostics.cold_start_candidate_guardrails_applied is False
+    assert _ids(selected) == [201, 202]
+    assert not any("cold_start" in engine for engine in mature_retriever.calls)
 
 
 @pytest.mark.asyncio
@@ -336,12 +295,11 @@ async def test_blend_engine_failure_is_recorded_but_other_engines_continue():
         failing_engines={"goat"},
     )
 
-    result = await build_batch(_request(nmemes_sent=50), retriever)
+    batch = _request(nmemes_sent=50)
+    selected = await build_batch(batch, retriever)
 
-    assert _ids(result.selected) == [101, 102]
-    assert result.diagnostics.engine_error_count == 1
-    assert "goat" in repr(result.diagnostics)
-    assert "RuntimeError" in repr(result.diagnostics)
+    assert _ids(selected) == [101, 102]
+    assert [run for run in batch.runs if isinstance(run[1], str)] == [("goat", "RuntimeError")]
 
 
 @pytest.mark.asyncio
@@ -354,9 +312,10 @@ async def test_moderator_low_sent_candidates_are_prepended():
         }
     )
 
-    result = await build_batch(_request(limit=4, user_type="moderator", nmemes_sent=200), retriever)
+    batch = _request(limit=4, user_type="moderator", nmemes_sent=200)
+    selected = await build_batch(batch, retriever)
 
-    assert _ids(result.selected) == [901, 902, 101, 102]
+    assert _ids(selected) == [901, 902, 101, 102]
 
 
 def _run(engine: str, sources: list[int], start_id: int = 1) -> list[dict[str, Any]]:
@@ -396,12 +355,11 @@ async def test_batch_never_repeats_a_source_within_three_memes(overrides, engine
         | {"low_sent_pool": _run("low_sent_pool", low_sent, start_id=900)}
     )
 
-    result = await build_batch(
-        _request(queue=_run("lr_smoothed", [2, 3, 1]), **overrides), retriever
-    )
+    batch = _request(queue=_run("lr_smoothed", [2, 3, 1]), **overrides)
+    selected = await build_batch(batch, retriever)
 
-    shown = [2, 3, 1] + [item["meme_source_id"] for item in result.selected]
-    assert len(result.selected) == 5
+    shown = [2, 3, 1] + [item["meme_source_id"] for item in selected]
+    assert len(selected) == 5
     assert all(source not in shown[max(0, i - 3) : i] for i, source in enumerate(shown)), shown
 
 
@@ -415,9 +373,10 @@ async def test_moderator_regular_memes_avoid_the_sources_of_the_pool_before_them
         }
     )
 
-    result = await build_batch(_request(limit=6, user_type="moderator", nmemes_sent=200), retriever)
+    batch = _request(limit=6, user_type="moderator", nmemes_sent=200)
+    selected = await build_batch(batch, retriever)
 
-    sources = [m["meme_source_id"] for m in result.selected]
+    sources = [m["meme_source_id"] for m in selected]
     assert len(sources) == 6
     assert all(len(set(sources[i : i + 4])) == 4 for i in range(3)), sources
 
@@ -426,7 +385,8 @@ async def test_moderator_regular_memes_avoid_the_sources_of_the_pool_before_them
 async def test_last_resort_is_spaced():
     retriever = FakeRetriever({"last_resort": _run("last_resort", [1, 1, 1, 2, 3, 4])})
 
-    result = await build_batch(_request(limit=4, user_type="moderator", nmemes_sent=200), retriever)
+    batch = _request(limit=4, user_type="moderator", nmemes_sent=200)
+    selected = await build_batch(batch, retriever)
 
-    assert [m["meme_source_id"] for m in result.selected] == [1, 2, 3, 4]
-    assert result.diagnostics.last_resort_used is True
+    assert [m["meme_source_id"] for m in selected] == [1, 2, 3, 4]
+    assert retriever.calls[-1] == "last_resort"

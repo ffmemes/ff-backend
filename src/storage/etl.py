@@ -1,53 +1,138 @@
+import logging
 import re
-from datetime import datetime, timezone
-from typing import Optional
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import TypedDict
 
-from sqlalchemy import select, text
+from sqlalchemy import (
+    ColumnElement,
+    String,
+    Table,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+)
 from sqlalchemy.dialects.postgresql import insert
 
 from src.database import (
     execute,
     fetch_all,
+    fetch_all_as,
     meme,
     meme_raw_telegram,
     meme_raw_vk,
+    meme_source,
     meme_source_candidate,
 )
-from src.storage.constants import MemeSourceType
+from src.storage.constants import MemeSourceStatus, MemeSourceType, MemeStatus, MemeType
 from src.storage.meme_status import retry_broken_memes
-from src.storage.parsers.schemas import (
-    TgChannelPostParsingResult,
-    VkGroupPostParsingResult,
-)
+from src.storage.parsers.schemas import TgChannelPostParsingResult, VkGroupPostParsingResult
 
+logger = logging.getLogger(__name__)
 _TG_FORWARD_URL_PATTERN = re.compile(
     r"^(?:https?://)?(?:t\.me|telegram\.me)/(?:s/)?([a-zA-Z0-9_]+)(?:/\d+)?/?$",
     re.IGNORECASE,
 )
-TG_RECENT_POSTS_WINDOW = 10
-TG_TOP_VIEWED_POSTS_LIMIT = 5
+RECENT_POSTS = 10
+TOP_VIEWED_POSTS = 5
+MIN_SHARE_OF_MEDIAN_VIEWS = 0.3
+MIN_SHARE_WITH_LINKS = 0.5
+_MEME_COLUMNS = (
+    "meme_source_id",
+    "raw_meme_id",
+    "caption",
+    "status",
+    "type",
+    "language_code",
+    "published_at",
+)
 
 
-def normalize_telegram_channel_url(forwarded_url: str) -> Optional[str]:
-    """Strip post id, lowercase username, return canonical https://t.me/<channel>.
+class UnloadedMeme(TypedDict):
+    id: int
+    type: MemeType
+    content_url: str
 
-    Returns None for joinchat/private/invite links and anything we can't safely
-    promote to a public channel source.
-    """
-    if not forwarded_url:
-        return None
-    # Drop query string + fragment so `?utm=...` or `#anchor` don't break the
-    # regex and so manual moderator entries collapse onto the same canonical
-    # form as discovery-pipeline candidates.
+
+@dataclass(frozen=True, slots=True)
+class _Platform:
+    posts: Table
+    media_type: ColumnElement[str]
+    media_url: ColumnElement[str]
+    min_share_of_median_views: ColumnElement[float]
+    original_post: ColumnElement[str]
+
+
+_TG = meme_raw_telegram.c
+_PLATFORMS = {
+    MemeSourceType.TELEGRAM: _Platform(
+        posts=meme_raw_telegram,
+        media_type=case(
+            (_TG.media[0]["duration"].astext.is_not(None), "video"),
+            (_TG.media[0]["url"].astext.contains(".mp4"), "animation"),
+            else_="image",
+        ),
+        media_url=_TG.media[0]["url"].astext,
+        min_share_of_median_views=case(
+            (
+                and_(func.jsonb_typeof(_TG.out_links) == "array", _TG.out_links[0].is_not(None)),
+                MIN_SHARE_WITH_LINKS,
+            ),
+            else_=MIN_SHARE_OF_MEDIAN_VIEWS,
+        ),
+        original_post=func.coalesce(_TG.forwarded_url, cast(_TG.id, String)),
+    ),
+    MemeSourceType.VK: _Platform(
+        posts=meme_raw_vk,
+        media_type=literal("image"),
+        media_url=meme_raw_vk.c.media[0].astext,
+        min_share_of_median_views=literal(MIN_SHARE_OF_MEDIAN_VIEWS),
+        original_post=cast(meme_raw_vk.c.id, String),
+    ),
+}
+
+
+def normalize_telegram_channel_url(forwarded_url: str) -> str | None:
+    """Canonical https://t.me/<channel>, or None for private, invite and other links."""
     cleaned = forwarded_url.strip().split("?", 1)[0].split("#", 1)[0]
     match = _TG_FORWARD_URL_PATTERN.match(cleaned)
     if not match:
         return None
     username = match.group(1).lower()
-    # private/invite links and bot-update aliases aren't usable as sources
     if username in {"joinchat", "addstickers", "share", "proxy"}:
         return None
     return f"https://t.me/{username}"
+
+
+async def _upsert_raw_posts[Post: (TgChannelPostParsingResult, VkGroupPostParsingResult)](
+    table: Table, meme_source_id: int, posts: list[Post]
+) -> list[Post]:
+    """Store the posts and return those that were not stored before."""
+    by_id = {post.post_id: post for post in posts}
+    stored = await fetch_all(
+        select(table.c.post_id)
+        .where(table.c.meme_source_id == meme_source_id)
+        .where(table.c.post_id.in_(list(by_id)))
+    )
+    new_ids = by_id.keys() - {row["post_id"] for row in stored}
+
+    rows = [post.model_dump() | {"meme_source_id": meme_source_id} for post in by_id.values()]
+    statement = insert(table).values(rows)
+    changed = {name: statement.excluded[name] for name in rows[0]}
+    updated_at = datetime.now(UTC).replace(tzinfo=None)
+    await execute(
+        statement.on_conflict_do_update(
+            index_elements=("meme_source_id", "post_id"),
+            set_={**changed, "updated_at": updated_at},
+        )
+    )
+    return [post for post_id, post in by_id.items() if post_id in new_ids]
 
 
 async def insert_parsed_posts_from_telegram(
@@ -56,502 +141,147 @@ async def insert_parsed_posts_from_telegram(
     *,
     discover_candidates: bool = True,
 ) -> None:
-    # 1. find which memes are already in the database
-    # 2. update existing memes
-    # 3. insert new memes
-
-    result = await fetch_all(
-        select(meme_raw_telegram.c.post_id)
-        .where(meme_raw_telegram.c.meme_source_id == meme_source_id)
-        .where(meme_raw_telegram.c.post_id.in_([post.post_id for post in telegram_posts]))
-    )
-    post_ids_in_db = {row["post_id"] for row in result}
-
-    new_posts = [post for post in telegram_posts if post.post_id not in post_ids_in_db]
-
-    posts_to_create = [post.model_dump() | {"meme_source_id": meme_source_id} for post in new_posts]
-
-    if len(posts_to_create) > 0:
-        print(f"Going to insert {len(posts_to_create)} new posts.")
-        await execute(insert(meme_raw_telegram).values(posts_to_create))
-
-    posts_to_update = [
-        post.model_dump()
-        | {
-            "meme_source_id": meme_source_id,
-            "updated_at": datetime.now(timezone.utc).replace(tzinfo=None),
-        }
-        for post in telegram_posts
-        if post.post_id in post_ids_in_db
-    ]
-
-    for post in posts_to_update:
-        update_query = (
-            meme_raw_telegram.update()
-            .where(meme_raw_telegram.c.meme_source_id == meme_source_id)
-            .where(meme_raw_telegram.c.post_id == post["post_id"])
-            .values(post)
-        )
-        await execute(update_query)
-
+    new_posts = await _upsert_raw_posts(meme_raw_telegram, meme_source_id, telegram_posts)
     if discover_candidates:
-        # Only newly-inserted posts feed candidate discovery; otherwise every parse
-        # cycle re-counts the same forwarded URLs and corrupts times_forwarded.
-        await discover_source_candidates_from_telegram_posts(meme_source_id, new_posts)
+        await _discover_source_candidates(meme_source_id, new_posts)
 
 
-async def discover_source_candidates_from_telegram_posts(
-    meme_source_id: int,
-    telegram_posts: list[TgChannelPostParsingResult],
+async def insert_parsed_posts_from_vk(
+    meme_source_id: int, vk_posts: list[VkGroupPostParsingResult]
 ) -> None:
-    """Upsert forward-source candidates from a parsed TG batch.
+    await _upsert_raw_posts(meme_raw_vk, meme_source_id, vk_posts)
 
-    Conservative-by-default: candidates land with status='discovered' and never
-    auto-promote to `meme_source`. Skips URLs already tracked as sources to
-    keep the moderator queue clean. See FFM-933.
-    """
-    seen_post_ids: dict[str, int] = {}  # canonical_url -> first sample TG post id
-    increments: dict[str, int] = {}
-    for post in telegram_posts:
-        canonical = normalize_telegram_channel_url(post.forwarded_url or "")
-        if canonical is None:
+
+async def _discover_source_candidates(
+    meme_source_id: int, new_posts: list[TgChannelPostParsingResult]
+) -> None:
+    """Count forwards from channels we do not track; only new posts, so nothing counts twice."""
+    forwards: defaultdict[str, list[int]] = defaultdict(list)
+    for post in new_posts:
+        url = normalize_telegram_channel_url(post.forwarded_url or "")
+        if url is not None:
+            forwards[url].append(post.post_id)
+    known = await fetch_all(select(meme_source.c.url).where(meme_source.c.url.in_(list(forwards))))
+    tracked = {row["url"] for row in known}
+
+    for url, post_ids in forwards.items():
+        if url in tracked:
             continue
-        increments[canonical] = increments.get(canonical, 0) + 1
-        seen_post_ids.setdefault(canonical, post.post_id)
-
-    if not increments:
-        return
-
-    # Drop any URL that is already a tracked source — no point queueing it for
-    # moderator promotion if we're already parsing it.
-    existing_rows = await fetch_all(
-        text("SELECT url FROM meme_source WHERE url = ANY(:urls)"),
-        {"urls": list(increments.keys())},
-    )
-    already_tracked = {row["url"] for row in existing_rows}
-
-    for canonical, delta in increments.items():
-        if canonical in already_tracked:
-            continue
-        stmt = (
+        await execute(
             insert(meme_source_candidate)
             .values(
-                {
-                    "type": MemeSourceType.TELEGRAM.value,
-                    "url": canonical,
-                    "status": "discovered",
-                    "times_forwarded": delta,
-                    "sample_meme_source_id": meme_source_id,
-                    "sample_meme_raw_telegram_post_id": seen_post_ids.get(canonical),
-                }
+                type=MemeSourceType.TELEGRAM,
+                url=url,
+                times_forwarded=len(post_ids),
+                sample_meme_source_id=meme_source_id,
+                sample_meme_raw_telegram_post_id=post_ids[0],
             )
             .on_conflict_do_update(
-                index_elements=[meme_source_candidate.c.url],
+                index_elements=["url"],
                 set_={
-                    "times_forwarded": (meme_source_candidate.c.times_forwarded + delta),
+                    "times_forwarded": meme_source_candidate.c.times_forwarded + len(post_ids),
                     "last_seen_at": text("now()"),
                     "updated_at": text("now()"),
                 },
             )
         )
-        await execute(stmt)
 
 
-async def insert_parsed_posts_from_vk(
-    meme_source_id: int,
-    vk_posts: list[VkGroupPostParsingResult],
+def _is_wanted(posts: Table, meme_source_id: int | None) -> ColumnElement[bool]:
+    """Fresh posts of every source, or all stored posts of the given one."""
+    if meme_source_id is not None:
+        return posts.c.meme_source_id == meme_source_id
+    return func.coalesce(posts.c.updated_at, posts.c.created_at) >= func.now() - timedelta(days=1)
+
+
+async def create_memes_from_posts(
+    source_type: MemeSourceType, meme_source_id: int | None = None
 ) -> None:
-    result = await fetch_all(
-        select(meme_raw_vk.c.post_id)
-        .where(meme_raw_vk.c.meme_source_id == meme_source_id)
-        .where(meme_raw_vk.c.post_id.in_([post.post_id for post in vk_posts]))
-    )
-    post_ids_in_db = {row["post_id"] for row in result}
-
-    posts_to_create = [
-        post.model_dump() | {"meme_source_id": meme_source_id}
-        for post in vk_posts
-        if post.post_id not in post_ids_in_db
-    ]
-
-    if len(posts_to_create) > 0:
-        print(f"Going to insert {len(posts_to_create)} new posts.")
-        await execute(insert(meme_raw_vk).values(posts_to_create))
-
-    posts_to_update = [
-        post.model_dump()
-        | {
-            "meme_source_id": meme_source_id,
-            "updated_at": datetime.now(timezone.utc).replace(tzinfo=None),
-        }
-        for post in vk_posts
-        if post.post_id in post_ids_in_db
-    ]
-
-    for post in posts_to_update:
-        update_query = (
-            meme_raw_vk.update()
-            .where(meme_raw_vk.c.meme_source_id == meme_source_id)
-            .where(meme_raw_vk.c.post_id == post["post_id"])
-            .values(post)
+    """The gates are in ADR-0010; an existing meme keeps its corrected caption and language."""
+    platform = _PLATFORMS[source_type]
+    post = platform.posts.c
+    usual = (
+        select(
+            post.meme_source_id,
+            func.percentile_cont(0.5).within_group(post.views).label("median_views"),
         )
-        await execute(update_query)
-
-
-async def etl_memes_from_raw_telegram_posts(
-    meme_source_ids: list[int] | None = None,
-    *,
-    fresh_only: bool = True,
-) -> None:
-    # get transformed posts
-    # find ones that are already in the database
-    # create rows and update rows
-    #
-    # Engagement filters before raw posts enter the meme table:
-    # 1. From each source's latest 10 posts, only promote the top 5 by views.
-    #    Raw rows are still stored, so this threshold can be replayed later.
-    # 2. Skip posts with views < 30% of their source's median.
-    #    This filters low-quality posts (likely ads or junk). Posts with 0
-    #    views (views not available) are kept if they survive the top-view gate.
-    transformed_memes = await fetch_all(
-        text(
-            """
-                WITH source_medians AS (
-                    SELECT
-                        meme_source_id,
-                        PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY views) AS median_views
-                    FROM meme_raw_telegram
-                    WHERE COALESCE(updated_at, created_at) >= NOW() - INTERVAL '24 hours'
-                      AND views > 0
-                    GROUP BY meme_source_id
-                ),
-                latest_source_posts AS (
-                    SELECT
-                        MRT.id,
-                        ROW_NUMBER() OVER (
-                            PARTITION BY MRT.meme_source_id
-                            ORDER BY MRT.date DESC, MRT.post_id DESC, MRT.id DESC
-                        ) AS recent_rank
-                    FROM meme_raw_telegram MRT
-                    INNER JOIN meme_source MS
-                        ON MS.id = MRT.meme_source_id
-                    WHERE MS.status = 'parsing_enabled'
-                        AND (
-                            NOT :filter_meme_source_ids
-                            OR MRT.meme_source_id = ANY(:meme_source_ids)
-                        )
-                        AND (
-                            NOT :fresh_only
-                            OR COALESCE(MRT.updated_at, MRT.created_at) >= NOW() - INTERVAL '24 hours'
-                        )
-                ),
-                top_viewed_recent_posts AS (
-                    SELECT id
-                    FROM (
-                        SELECT
-                            MRT.id,
-                            ROW_NUMBER() OVER (
-                                PARTITION BY MRT.meme_source_id
-                                ORDER BY MRT.views DESC, MRT.date DESC, MRT.post_id DESC, MRT.id DESC
-                            ) AS views_rank
-                        FROM meme_raw_telegram MRT
-                        INNER JOIN latest_source_posts LSP
-                            ON LSP.id = MRT.id
-                        WHERE LSP.recent_rank <= :recent_posts_window
-                    ) ranked_recent
-                    WHERE views_rank <= :top_viewed_posts_limit
-                )
-                SELECT
-                    DISTINCT ON (COALESCE(MRT.forwarded_url, random()::text))
-                    MRT.meme_source_id,
-                    MRT.id AS raw_meme_id,
-                    MRT.content AS caption,
-                    'created' AS status,
-                    CASE
-                        WHEN media->0->>'duration' IS NOT NULL THEN 'video'
-                        WHEN media->0->>'url' LIKE '%.mp4%' THEN 'animation'
-                        ELSE 'image'
-                    END AS type,
-                    MS.language_code AS language_code,
-                    MRT.date AS published_at
-                FROM meme_raw_telegram MRT
-                INNER JOIN meme_source MS
-                    ON MS.id = MRT.meme_source_id
-                LEFT JOIN source_medians SM
-                    ON SM.meme_source_id = MRT.meme_source_id
-                INNER JOIN top_viewed_recent_posts TVRP
-                    ON TVRP.id = MRT.id
-                WHERE 1=1
-                    AND MS.status = 'parsing_enabled'
-                    AND (
-                        NOT :filter_meme_source_ids
-                        OR MRT.meme_source_id = ANY(:meme_source_ids)
-                    )
-                    AND JSONB_ARRAY_LENGTH(
-                        CASE
-                            WHEN JSONB_TYPEOF(MRT.media) = 'array' THEN MRT.media
-                            ELSE '[]'::jsonb
-                        END
-                    ) = 1 -- only one attachment
-                    AND (
-                        NOT :fresh_only
-                        OR COALESCE(MRT.updated_at, MRT.created_at) >= NOW() - INTERVAL '24 hours'
-                    )
-                    AND (
-                        MRT.views = 0
-                        OR SM.median_views IS NULL
-                        OR MRT.views >= SM.median_views * 0.3
-                    )
-                    -- Ad filter: skip posts with outlinks + below-median views
-                    AND NOT (
-                        JSONB_ARRAY_LENGTH(
-                            CASE
-                                WHEN JSONB_TYPEOF(COALESCE(MRT.out_links, '[]'::jsonb)) = 'array'
-                                THEN COALESCE(MRT.out_links, '[]'::jsonb)
-                                ELSE '[]'::jsonb
-                            END
-                        ) > 0
-                        AND MRT.views > 0
-                        AND SM.median_views IS NOT NULL
-                        AND MRT.views < SM.median_views * 0.5
-                    )
-            """  # noqa: E501
-        ),
-        {
-            "filter_meme_source_ids": meme_source_ids is not None,
-            "meme_source_ids": meme_source_ids or [],
-            "fresh_only": fresh_only,
-            "recent_posts_window": TG_RECENT_POSTS_WINDOW,
-            "top_viewed_posts_limit": TG_TOP_VIEWED_POSTS_LIMIT,
-        },
+        .where(_is_wanted(platform.posts, None), post.views > 0)
+        .group_by(post.meme_source_id)
+        .cte()
+        .prefix_with("MATERIALIZED")
     )
-
-    # find rows which already exist in db by two index columns:
-    # meme_source_id and raw_meme_id
-    # so we can update existing rows and create new ones
-
-    # join two tables meme_raw_telegram and meme to get
-    # the meme_source_id and raw_meme_id pairs
-    # which are not present in memes table.
-    # That will indicate that we need to create new rows
-
-    memes_not_in_memes_table = await fetch_all(
-        text(
-            """
-                SELECT
-                    MRT.meme_source_id,
-                    MRT.id AS raw_meme_id
-                FROM meme_raw_telegram MRT
-                INNER JOIN meme_source MS
-                    ON MS.id = MRT.meme_source_id
-                LEFT JOIN meme
-                    ON meme.meme_source_id = MRT.meme_source_id
-                    AND meme.raw_meme_id = MRT.id
-                WHERE 1=1
-                    AND MS.status = 'parsing_enabled'
-                    AND (
-                        NOT :filter_meme_source_ids
-                        OR MRT.meme_source_id = ANY(:meme_source_ids)
-                    )
-                    AND (
-                        NOT :fresh_only
-                        OR COALESCE(MRT.updated_at, MRT.created_at) >= NOW() - INTERVAL '24 hours'
-                    )
-                    AND meme.meme_source_id IS NULL
-                    AND meme.raw_meme_id IS NULL
-                    AND JSONB_ARRAY_LENGTH(
-                        CASE
-                            WHEN JSONB_TYPEOF(MRT.media) = 'array' THEN MRT.media
-                            ELSE '[]'::jsonb
-                        END
-                    ) = 1
-            """
-        ),
-        {
-            "filter_meme_source_ids": meme_source_ids is not None,
-            "meme_source_ids": meme_source_ids or [],
-            "fresh_only": fresh_only,
-        },
+    by_date = (post.date.desc(), post.post_id.desc(), post.id.desc())
+    recent = (
+        select(
+            post.meme_source_id,
+            post.id.label("raw_meme_id"),
+            post.content.label("caption"),
+            literal(MemeStatus.CREATED.value).label("status"),
+            platform.media_type.label("type"),
+            meme_source.c.language_code,
+            post.date.label("published_at"),
+            post.views,
+            post.media,
+            platform.original_post.label("original_post"),
+            platform.min_share_of_median_views.label("min_share"),
+            func.row_number().over(partition_by=post.meme_source_id, order_by=by_date).label("age"),
+        )
+        .join(meme_source)
+        .where(meme_source.c.status == MemeSourceStatus.PARSING_ENABLED)
+        .where(_is_wanted(platform.posts, meme_source_id))
+        .subquery()
+    ).c
+    place = func.row_number().over(
+        partition_by=recent.meme_source_id, order_by=(recent.views.desc(), recent.age)
     )
-
-    await create_new_memes(transformed_memes, memes_not_in_memes_table)
-
-
-async def etl_memes_from_raw_vk_posts(
-    meme_source_ids: list[int] | None = None,
-    *,
-    fresh_only: bool = True,
-) -> None:
-    """Promote raw VK posts into ``meme`` — only for ``parsing_enabled`` sources.
-
-    Parity with TG ETL (ADR-0003 / prepared-source guard):
-    - ``in_moderation`` / snoozed / etc. must not enter the user feed pool.
-    - Single-media only; optional 24h freshness window.
-    - Light engagement gate: top-viewed among latest posts (VK has ``views``).
-    """
-    # Safe media length: media may be non-array JSON in corrupted rows.
-    media_len_sql = """
-        JSONB_ARRAY_LENGTH(
-            CASE
-                WHEN JSONB_TYPEOF(MRV.media) = 'array' THEN MRV.media
-                ELSE '[]'::jsonb
-            END
-        ) = 1
-    """
-    transformed_memes = await fetch_all(
-        text(
-            f"""
-                WITH source_medians AS (
-                    SELECT
-                        meme_source_id,
-                        PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY views) AS median_views
-                    FROM meme_raw_vk
-                    WHERE COALESCE(updated_at, created_at) >= NOW() - INTERVAL '24 hours'
-                      AND views > 0
-                    GROUP BY meme_source_id
-                ),
-                latest_source_posts AS (
-                    SELECT
-                        MRV.id,
-                        ROW_NUMBER() OVER (
-                            PARTITION BY MRV.meme_source_id
-                            ORDER BY MRV.date DESC, MRV.post_id DESC, MRV.id DESC
-                        ) AS recent_rank
-                    FROM meme_raw_vk MRV
-                    INNER JOIN meme_source MS
-                        ON MS.id = MRV.meme_source_id
-                    WHERE MS.status = 'parsing_enabled'
-                        AND MS.type = 'vk'
-                        AND (
-                            NOT :filter_meme_source_ids
-                            OR MRV.meme_source_id = ANY(:meme_source_ids)
-                        )
-                        AND (
-                            NOT :fresh_only
-                            OR COALESCE(MRV.updated_at, MRV.created_at)
-                                >= NOW() - INTERVAL '24 hours'
-                        )
-                ),
-                top_viewed_recent_posts AS (
-                    SELECT id
-                    FROM (
-                        SELECT
-                            MRV.id,
-                            ROW_NUMBER() OVER (
-                                PARTITION BY MRV.meme_source_id
-                                ORDER BY MRV.views DESC, MRV.date DESC,
-                                         MRV.post_id DESC, MRV.id DESC
-                            ) AS views_rank
-                        FROM meme_raw_vk MRV
-                        INNER JOIN latest_source_posts LSP
-                            ON LSP.id = MRV.id
-                        WHERE LSP.recent_rank <= :recent_posts_window
-                    ) ranked_recent
-                    WHERE views_rank <= :top_viewed_posts_limit
-                )
-                SELECT
-                    MRV.meme_source_id,
-                    MRV.id AS raw_meme_id,
-                    MRV.content AS caption,
-                    'created' AS status,
-                    'image' AS type,
-                    MS.language_code AS language_code,
-                    MRV.date AS published_at
-                FROM meme_raw_vk AS MRV
-                INNER JOIN meme_source AS MS
-                    ON MS.id = MRV.meme_source_id
-                LEFT JOIN source_medians SM
-                    ON SM.meme_source_id = MRV.meme_source_id
-                INNER JOIN top_viewed_recent_posts TVRP
-                    ON TVRP.id = MRV.id
-                WHERE 1=1
-                    AND MS.status = 'parsing_enabled'
-                    AND MS.type = 'vk'
-                    AND (
-                        NOT :filter_meme_source_ids
-                        OR MRV.meme_source_id = ANY(:meme_source_ids)
-                    )
-                    AND {media_len_sql}
-                    AND (
-                        NOT :fresh_only
-                        OR COALESCE(MRV.updated_at, MRV.created_at)
-                            >= NOW() - INTERVAL '24 hours'
-                    )
-                    AND (
-                        MRV.views = 0
-                        OR SM.median_views IS NULL
-                        OR MRV.views >= SM.median_views * 0.3
-                    )
-            """
-        ),
-        {
-            "filter_meme_source_ids": meme_source_ids is not None,
-            "meme_source_ids": meme_source_ids or [],
-            "fresh_only": fresh_only,
-            "recent_posts_window": TG_RECENT_POSTS_WINDOW,
-            "top_viewed_posts_limit": TG_TOP_VIEWED_POSTS_LIMIT,
-        },
-    )
-
-    memes_not_in_memes_table = await fetch_all(
-        text(
-            f"""
-                SELECT
-                    MRV.meme_source_id,
-                    MRV.id AS raw_meme_id
-                FROM meme_raw_vk MRV
-                INNER JOIN meme_source MS
-                    ON MS.id = MRV.meme_source_id
-                LEFT JOIN meme
-                    ON meme.meme_source_id = MRV.meme_source_id
-                    AND meme.raw_meme_id = MRV.id
-                WHERE 1=1
-                    AND MS.status = 'parsing_enabled'
-                    AND MS.type = 'vk'
-                    AND (
-                        NOT :filter_meme_source_ids
-                        OR MRV.meme_source_id = ANY(:meme_source_ids)
-                    )
-                    AND (
-                        NOT :fresh_only
-                        OR COALESCE(MRV.updated_at, MRV.created_at)
-                            >= NOW() - INTERVAL '24 hours'
-                    )
-                    AND meme.meme_source_id IS NULL
-                    AND meme.raw_meme_id IS NULL
-                    AND {media_len_sql}
-            """
-        ),
-        {
-            "filter_meme_source_ids": meme_source_ids is not None,
-            "meme_source_ids": meme_source_ids or [],
-            "fresh_only": fresh_only,
-        },
-    )
-
-    await create_new_memes(transformed_memes, memes_not_in_memes_table)
-
-
-async def create_new_memes(transformed_memes, memes_not_in_memes_table):
-    """Insert posts that have no meme yet.
-
-    Existing memes stay as they are: the caption filter and the OCR correct caption and
-    language after the insert, and writing the raw post again would undo both.
-    """
-    create_these_memes = [
-        m
-        for m in transformed_memes
-        if {"meme_source_id": m["meme_source_id"], "raw_meme_id": m["raw_meme_id"]}
-        in memes_not_in_memes_table
-    ]
-    if len(create_these_memes):
-        stmt = (
-            insert(meme)
-            .values(create_these_memes)
-            .on_conflict_do_nothing(
-                index_elements=["meme_source_id", "raw_meme_id"],
+    top = select(*recent, place.label("place")).where(recent.age <= RECENT_POSTS).subquery().c
+    new_memes = (
+        select(*(top[column] for column in _MEME_COLUMNS))
+        .outerjoin(usual, usual.c.meme_source_id == top.meme_source_id)
+        .where(top.place <= TOP_VIEWED_POSTS)
+        .where(func.jsonb_typeof(top.media) == "array")
+        .where(top.media[0].is_not(None), top.media[1].is_(None))
+        .where(
+            or_(
+                top.views == 0,
+                usual.c.median_views.is_(None),
+                top.views >= usual.c.median_views * top.min_share,
             )
         )
-        await execute(stmt)
-
+        .distinct(top.original_post)
+    )
+    await execute(
+        insert(meme)
+        .from_select(_MEME_COLUMNS, new_memes)
+        .on_conflict_do_nothing(index_elements=["meme_source_id", "raw_meme_id"])
+    )
     await retry_broken_memes()
+
+
+async def get_unloaded_memes(
+    source_type: MemeSourceType, meme_source_id: int | None = None
+) -> list[UnloadedMeme]:
+    """Memes of parsing_enabled sources that are not stored in Telegram yet."""
+    platform = _PLATFORMS[source_type]
+    post = platform.posts.c
+    query = (
+        select(meme.c.id, meme.c.type, platform.media_url.label("content_url"))
+        .join(meme_source, meme_source.c.id == meme.c.meme_source_id)
+        .join(
+            platform.posts,
+            and_(post.id == meme.c.raw_meme_id, post.meme_source_id == meme.c.meme_source_id),
+        )
+        .where(meme_source.c.type == source_type)
+        .where(meme_source.c.status == MemeSourceStatus.PARSING_ENABLED)
+        .where(
+            or_(
+                meme.c.telegram_file_id.is_(None),
+                meme.c.status == MemeStatus.BROKEN_CONTENT_LINK,
+            )
+        )
+        .where(platform.media_url.is_not(None))
+        .where(_is_wanted(platform.posts, meme_source_id))
+        .order_by(meme.c.published_at.desc())
+        .limit(100)
+    )
+    return await fetch_all_as(query, {}, row=UnloadedMeme)

@@ -11,12 +11,7 @@ async def assign_experiment(
     variant: str,
     assignment_metadata: dict[str, Any] | None = None,
 ) -> bool:
-    """Assign a user to an experiment variant. Idempotent (ON CONFLICT DO NOTHING).
-
-    Returns True when this call inserted a new assignment row, False when a
-    row already existed. Callers can use the return value as a once-per-user
-    gate (e.g. emitting `evaluated` exactly once when the cohort is decided).
-    """
+    """True only for the call that made the assignment, so it can gate a once-per-user event."""
     insert_query = (
         insert(experiment_assignment)
         .values(

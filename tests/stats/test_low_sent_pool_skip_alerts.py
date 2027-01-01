@@ -12,8 +12,8 @@ from tests.factories import (
 )
 
 from src.database import engine
-from src.flows.stats.meme import (
-    TELEGRAM_LOG_HTML_MESSAGE_LIMIT,
+from src.flows.stats.low_sent_pool_alert import (
+    ALERT_LENGTH,
     _format_low_sent_pool_skip_rate_alert,
 )
 from src.stats.meme import get_low_sent_pool_skip_rate_alerts
@@ -188,7 +188,7 @@ def test_low_sent_alert_message_stays_valid_html_under_log_truncation_limit() ->
         lookback_days=7,
     )
 
-    assert len(message) < TELEGRAM_LOG_HTML_MESSAGE_LIMIT
+    assert len(message) <= ALERT_LENGTH
     assert message.count("<code>") == message.count("</code>")
     assert "<code>https://example.com/" in message
     assert "&amp;" in message

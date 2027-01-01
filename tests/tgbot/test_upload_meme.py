@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -11,24 +12,16 @@ from src.database import engine, fetch_one, meme_source, user
 from src.tgbot.exceptions import UserNotFound
 from src.tgbot.handlers.upload import upload_meme
 from src.tgbot.handlers.upload.service import create_meme_from_meme_raw_upload
-from src.tgbot.handlers.upload.upload_meme import _edit_upload_callback_caption
+from src.tgbot.utils import ignore_not_modified
 
 
-async def test_edit_upload_callback_caption_ignores_not_modified():
-    class Message:
-        def __init__(self) -> None:
-            self.edit_caption = AsyncMock(
-                side_effect=BadRequest(
-                    "Message is not modified: specified new message content and reply markup "
-                    "are exactly the same"
-                )
-            )
-
-    message = Message()
-
-    await _edit_upload_callback_caption(message, "caption", reply_markup=None)
-
-    message.edit_caption.assert_awaited_once()
+@pytest.mark.parametrize(
+    ("text", "raises"),
+    [("Message is not modified: same", False), ("Message can't be edited", True)],
+)
+def test_only_an_edit_that_changes_nothing_is_ignored(text, raises):
+    with pytest.raises(BadRequest) if raises else nullcontext(), ignore_not_modified():
+        raise BadRequest(text)
 
 
 async def test_uploads_reuse_the_uploaders_source():
@@ -80,8 +73,8 @@ async def test_picture_from_a_newcomer_continues_the_feed(user_info, replies):
     with (
         patch.object(upload_meme, "was_forwarded_from_bot", return_value=False),
         patch.object(upload_meme, "get_user_info", AsyncMock(**user_info)),
-        patch.object(upload_meme, "get_user_upload_ban_status", AsyncMock(return_value=None)),
-        patch("src.tgbot.handlers.start.handle_start", new=AsyncMock()) as handle_start,
+        patch.object(upload_meme, "get_invites_of_upload_banned", AsyncMock(return_value=None)),
+        patch.object(upload_meme, "handle_start", new=AsyncMock()) as handle_start,
     ):
         await upload_meme.handle_message_with_meme(update, context)
 

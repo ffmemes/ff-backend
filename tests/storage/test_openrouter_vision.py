@@ -1,403 +1,340 @@
+import json
+import logging
+import time
+from datetime import UTC, datetime
+
 import httpx
 import pytest
+import pytest_asyncio
+from redis.exceptions import RedisError
 
-from src.flows.storage import openrouter_vision
+from src.flows.storage import openrouter_vision as vision
+from src.redis import redis_client
+
+LOG = logging.getLogger(__name__)
+GOOD = {"choices": [{"message": {"content": '{"ocr_text":"x","description":"y"}'}}]}
+KEY = vision.OpenRouterKey("primary", "one", "acc-a", daily_budget=900)
+OTHER = vision.OpenRouterKey("secondary", "two", "acc-b", daily_budget=900)
+MODELS = ["first:free", "second:free"]
 
 
-class _Log:
+class _OpenRouter:
+    """Answers by path; a list is consumed call by call, its last item repeats."""
+
     def __init__(self):
-        self.messages = []
+        self.answers = {}
+        self.requests = []
 
-    def error(self, message, *args):
-        self.messages.append(("error", message % args if args else message))
+    def __call__(self, request):
+        self.requests.append(request)
+        secret = request.headers["authorization"].removeprefix("Bearer ")
+        path = request.url.path.rsplit("/", 1)[-1]
+        answer = self.answers.get((secret, path), self.answers.get(path))
+        if isinstance(answer, list):
+            answer = answer.pop(0) if len(answer) > 1 else answer[0]
+        if isinstance(answer, Exception):
+            raise answer
+        status, body, *headers = answer
+        text = body if isinstance(body, str) else json.dumps(body)
+        return httpx.Response(status, text=text, headers=dict(*headers))
 
-    def info(self, message, *args):
-        self.messages.append(("info", message % args if args else message))
-
-    def warning(self, message, *args):
-        self.messages.append(("warning", message % args if args else message))
-
-
-class _FakeAsyncClient:
-    def __init__(self, response=None, error=None, **_kwargs):
-        self.response = response
-        self.error = error
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_args):
-        return None
-
-    async def get(self, *_args, **_kwargs):
-        if self.error:
-            raise self.error
-        return self.response
+    @property
+    def models(self):
+        return [json.loads(r.content)["model"] for r in self.requests if r.method == "POST"]
 
 
-def _response(status_code: int, payload: dict):
-    request = httpx.Request("GET", "https://openrouter.ai/api/v1/key")
-    return httpx.Response(status_code, json=payload, request=request)
+@pytest.fixture
+def openrouter(monkeypatch):
+    fake, client = _OpenRouter(), httpx.AsyncClient
+    monkeypatch.setattr(
+        vision.httpx,
+        "AsyncClient",
+        lambda **kwargs: client(transport=httpx.MockTransport(fake), **kwargs),
+    )
+    monkeypatch.setattr(vision, "VISION_MODELS", MODELS)
+    monkeypatch.setattr(vision.settings, "OPENROUTER_API_KEY", "one")
+    monkeypatch.setattr(vision.settings, "OPENROUTER_API_KEY_SECONDARY", None)
+    return fake
 
 
-class _KeyHealthClient:
-    def __init__(self, responses, **_kwargs):
-        self.responses = responses
+@pytest_asyncio.fixture(autouse=True)
+async def clean_redis():
+    async def clean():
+        async for name in redis_client.scan_iter("openrouter:*"):
+            await redis_client.delete(name)
 
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_args):
-        return None
-
-    async def get(self, url, *, headers):
-        return self.responses[(headers["Authorization"], url.rsplit("/", 1)[-1])]
+    await clean()
+    yield
+    await clean()
 
 
-class _VisionClient:
-    def __init__(self, response, captured, **_kwargs):
-        self.response = response
-        self.captured = captured
+async def _ask(*keys, **kwargs):
+    return await vision.call_openrouter_vision("image", LOG, keys=keys or (KEY,), **kwargs)
 
-    async def __aenter__(self):
-        return self
 
-    async def __aexit__(self, *_args):
-        return None
+async def _used(account=""):
+    day = datetime.now(UTC).date().isoformat()
+    return int(await redis_client.get(f"openrouter:free_requests:{account}{day}") or 0)
 
-    async def post(self, _url, *, headers, json):
-        self.captured["headers"] = headers
-        self.captured["json"] = json
-        return self.response
+
+async def _metrics(account="acc-a"):
+    hour = datetime.now(UTC).strftime("%Y-%m-%d:%H")
+    return await redis_client.hgetall(f"openrouter:free_ocr_stats:{account}:{hour}")
 
 
 @pytest.mark.asyncio
-async def test_key_health_blocks_exhausted_key(monkeypatch):
-    response = _response(
-        200,
-        {"data": {"limit": 1, "limit_remaining": 0, "limit_reset": "monthly"}},
-    )
-    monkeypatch.setattr(
-        openrouter_vision.httpx,
-        "AsyncClient",
-        lambda **kwargs: _FakeAsyncClient(response=response, **kwargs),
-    )
-    monkeypatch.setattr(openrouter_vision.settings, "OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr(openrouter_vision.settings, "OPENROUTER_API_KEY_SECONDARY", None)
-
-    log = _Log()
-
-    assert bool(await openrouter_vision.get_usable_openrouter_keys(log)) is False
-    assert any("limit exhausted" in message for level, message in log.messages if level == "error")
-
-
-@pytest.mark.asyncio
-async def test_key_health_allows_unlimited_key(monkeypatch):
-    response = _response(
-        200,
-        {"data": {"limit": None, "limit_remaining": None, "limit_reset": None}},
-    )
-    monkeypatch.setattr(
-        openrouter_vision.httpx,
-        "AsyncClient",
-        lambda **kwargs: _FakeAsyncClient(response=response, **kwargs),
-    )
-    monkeypatch.setattr(openrouter_vision.settings, "OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr(openrouter_vision.settings, "OPENROUTER_API_KEY_SECONDARY", None)
-
-    assert bool(await openrouter_vision.get_usable_openrouter_keys(_Log())) is True
-
-
-@pytest.mark.asyncio
-async def test_key_health_allows_zero_paid_limit_for_free_models(monkeypatch):
-    response = _response(
-        200,
-        {"data": {"limit": 0, "limit_remaining": 0, "limit_reset": None}},
-    )
-    monkeypatch.setattr(
-        openrouter_vision.httpx,
-        "AsyncClient",
-        lambda **kwargs: _FakeAsyncClient(response=response, **kwargs),
-    )
-    monkeypatch.setattr(openrouter_vision.settings, "OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr(openrouter_vision.settings, "OPENROUTER_API_KEY_SECONDARY", None)
-
-    assert bool(await openrouter_vision.get_usable_openrouter_keys(_Log())) is True
-
-
-@pytest.mark.asyncio
-async def test_key_health_fails_open_when_probe_unavailable(monkeypatch):
-    error = httpx.ConnectError(
-        "unavailable",
-        request=httpx.Request("GET", "https://openrouter.ai/api/v1/key"),
-    )
-    monkeypatch.setattr(
-        openrouter_vision.httpx,
-        "AsyncClient",
-        lambda **kwargs: _FakeAsyncClient(error=error, **kwargs),
-    )
-    monkeypatch.setattr(openrouter_vision.settings, "OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr(openrouter_vision.settings, "OPENROUTER_API_KEY_SECONDARY", None)
-
-    assert bool(await openrouter_vision.get_usable_openrouter_keys(_Log())) is True
-
-
-def test_is_exhausted_key_limit_ignores_unlimited_or_unknown_values():
-    assert openrouter_vision._is_exhausted_key_limit(None, None) is False
-    assert openrouter_vision._is_exhausted_key_limit(1, "not-a-number") is False
-    assert openrouter_vision._is_exhausted_key_limit(1, 0) is True
-    assert openrouter_vision._is_exhausted_key_limit(0, 0) is False
+@pytest.mark.parametrize(
+    ("answer", "usable"),
+    [
+        ((200, {"data": {"limit": 1, "limit_remaining": 0}}), False),
+        ((401, {}), False),
+        ((403, {}), False),
+        ((200, {"data": {"limit": None, "limit_remaining": None}}), True),
+        ((200, {"data": {"limit": 0, "limit_remaining": 0}}), True),
+        ((200, {"data": {"limit": 1, "limit_remaining": "not-a-number"}}), True),
+        ((500, {}), True),
+        ((200, "not json"), True),
+        (httpx.ConnectError("unavailable"), True),
+    ],
+)
+async def test_key_health_blocks_only_refused_or_spent_keys(openrouter, answer, usable):
+    openrouter.answers = {"key": answer, "credits": (200, {"data": {}})}
+    assert bool(await vision.get_usable_openrouter_keys(LOG)) is usable
 
 
 def test_configured_openrouter_keys_deduplicates_identical_values(monkeypatch):
-    monkeypatch.setattr(openrouter_vision.settings, "OPENROUTER_API_KEY", "same-key")
-    monkeypatch.setattr(openrouter_vision.settings, "OPENROUTER_API_KEY_SECONDARY", "same-key")
+    monkeypatch.setattr(vision.settings, "OPENROUTER_API_KEY", "same-key")
+    monkeypatch.setattr(vision.settings, "OPENROUTER_API_KEY_SECONDARY", "same-key")
 
-    keys = openrouter_vision.get_configured_openrouter_keys()
+    keys = vision.get_configured_openrouter_keys()
 
-    assert [key.label for key in keys] == ["primary"]
-    assert keys[0].secret == "same-key"
+    assert [(key.label, key.secret) for key in keys] == [("primary", "same-key")]
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("total_credits", "expected_budget"),
-    [(None, 45), (9.99, 45), (10, 900), (40, 900)],
+    ("credit", "budget"),
+    [
+        ((200, {"data": {"total_credits": None}}), 45),
+        ((200, {"data": {"total_credits": 9.99}}), 45),
+        ((200, {"data": {"total_credits": 10}}), 900),
+        ((200, {"data": {"total_credits": 40}}), 900),
+        ((500, {}), 45),
+    ],
 )
-def test_daily_budget_uses_documented_lifetime_credit_threshold(total_credits, expected_budget):
-    assert openrouter_vision._daily_budget_from_total_credits(total_credits) == expected_budget
+async def test_daily_budget_uses_documented_lifetime_credit_threshold(openrouter, credit, budget):
+    openrouter.answers = {"key": (200, {"data": {}}), "credits": credit}
+    (key,) = await vision.get_usable_openrouter_keys(LOG)
+    assert key.daily_budget == budget
 
 
 @pytest.mark.asyncio
-async def test_secondary_health_survives_primary_unauthorized(monkeypatch):
-    primary = "Bearer primary-key"
-    secondary = "Bearer secondary-key"
-    responses = {
-        (primary, "key"): _response(401, {}),
-        (secondary, "key"): _response(200, {"data": {"limit": 0, "limit_remaining": 0}}),
-        (secondary, "credits"): _response(200, {"data": {"total_credits": 10}}),
+async def test_secondary_health_survives_primary_unauthorized(openrouter, monkeypatch):
+    monkeypatch.setattr(vision.settings, "OPENROUTER_API_KEY_SECONDARY", "two")
+    openrouter.answers = {
+        ("one", "key"): (401, {}),
+        "key": (200, {"data": {"limit": 0, "limit_remaining": 0}}),
+        "credits": (200, {"data": {"total_credits": 10}}),
     }
-    monkeypatch.setattr(
-        openrouter_vision.httpx,
-        "AsyncClient",
-        lambda **kwargs: _KeyHealthClient(responses, **kwargs),
-    )
-    monkeypatch.setattr(openrouter_vision.settings, "OPENROUTER_API_KEY", "primary-key")
-    monkeypatch.setattr(openrouter_vision.settings, "OPENROUTER_API_KEY_SECONDARY", "secondary-key")
 
-    usable = await openrouter_vision.get_usable_openrouter_keys(_Log())
+    (key,) = await vision.get_usable_openrouter_keys(LOG)
 
-    assert [key.label for key in usable] == ["secondary"]
-    assert usable[0].daily_budget == 900
+    assert (key.label, key.daily_budget) == ("secondary", 900)
 
 
 @pytest.mark.asyncio
-async def test_model_cooldowns_are_account_scoped(monkeypatch):
-    calls = []
-
-    class _Redis:
-        async def ttl(self, redis_key):
-            calls.append(redis_key)
-            return 0
-
-    first = openrouter_vision.OpenRouterKey("primary", "one", "first")
-    second = openrouter_vision.OpenRouterKey("secondary", "two", "second")
-    monkeypatch.setattr(openrouter_vision, "redis_client", _Redis())
-
-    await openrouter_vision._get_openrouter_model_cooldown(first, "model:free")
-    await openrouter_vision._get_openrouter_model_cooldown(second, "model:free")
-
-    assert "openrouter:free_model_cooldown:first:model:free" in calls
-    assert "openrouter:free_model_cooldown:second:model:free" in calls
-
-
-@pytest.mark.asyncio
-async def test_key_rotation_alternates_preferred_account(monkeypatch):
-    class _Redis:
-        def __init__(self):
-            self.turn = 0
-
-        async def incr(self, _key):
-            self.turn += 1
-            return self.turn
-
-        async def expire(self, _key, _ttl):
-            return True
-
-    monkeypatch.setattr(openrouter_vision, "redis_client", _Redis())
-    first = openrouter_vision.OpenRouterKey("primary", "one", "first")
-    second = openrouter_vision.OpenRouterKey("secondary", "two", "second")
-
-    first_turn = await openrouter_vision._rotate_openrouter_keys((first, second))
-    second_turn = await openrouter_vision._rotate_openrouter_keys((first, second))
-
-    assert [key.label for key in first_turn] == ["primary", "secondary"]
-    assert [key.label for key in second_turn] == ["secondary", "primary"]
-
-
-@pytest.mark.asyncio
-async def test_quota_reservation_keeps_existing_shared_counter_and_adds_account_counter(
-    monkeypatch,
+async def test_health_deduplicates_distinct_keys_for_the_same_creator_account(
+    openrouter, monkeypatch
 ):
-    captured = {}
-
-    class _Redis:
-        async def eval(self, _script, key_count, *args):
-            captured["key_count"] = key_count
-            captured["args"] = args
-            return 1, 7, 3, "reserved"
-
-    monkeypatch.setattr(openrouter_vision, "redis_client", _Redis())
-    key = openrouter_vision.OpenRouterKey("primary", "one", "account", daily_budget=900)
-
-    assert await openrouter_vision._reserve_openrouter_free_request(
-        key, _Log(), global_daily_budget=900
-    ) == (
-        True,
-        7,
-        3,
-        "reserved",
-    )
-    assert captured["key_count"] == 2
-    assert captured["args"][0].startswith("openrouter:free_requests:")
-    assert captured["args"][1].startswith("openrouter:free_requests:account:")
-
-
-def test_shared_daily_budget_sums_distinct_accounts_only():
-    keys = (
-        openrouter_vision.OpenRouterKey("primary", "one", "account-a", daily_budget=900),
-        openrouter_vision.OpenRouterKey("secondary", "two", "account-b", daily_budget=900),
-    )
-
-    assert openrouter_vision._shared_daily_budget(keys) == 1800
-    assert openrouter_vision._shared_daily_budget((keys[0], keys[0])) == 900
-
-
-@pytest.mark.asyncio
-async def test_health_deduplicates_distinct_keys_for_the_same_creator_account(monkeypatch):
-    primary = "Bearer primary-key"
-    secondary = "Bearer secondary-key"
-    responses = {
-        (primary, "key"): _response(
-            200, {"data": {"limit": 0, "limit_remaining": 0, "creator_user_id": 123}}
-        ),
-        (primary, "credits"): _response(200, {"data": {"total_credits": 10}}),
-        (secondary, "key"): _response(
-            200, {"data": {"limit": 0, "limit_remaining": 0, "creator_user_id": 123}}
-        ),
-        (secondary, "credits"): _response(200, {"data": {"total_credits": 10}}),
+    monkeypatch.setattr(vision.settings, "OPENROUTER_API_KEY_SECONDARY", "two")
+    openrouter.answers = {
+        "key": (200, {"data": {"creator_user_id": 123}}),
+        "credits": (200, {"data": {"total_credits": 10}}),
     }
-    monkeypatch.setattr(
-        openrouter_vision.httpx,
-        "AsyncClient",
-        lambda **kwargs: _KeyHealthClient(responses, **kwargs),
-    )
-    monkeypatch.setattr(openrouter_vision.settings, "OPENROUTER_API_KEY", "primary-key")
-    monkeypatch.setattr(openrouter_vision.settings, "OPENROUTER_API_KEY_SECONDARY", "secondary-key")
-
-    usable = await openrouter_vision.get_usable_openrouter_keys(_Log())
-
-    assert [key.label for key in usable] == ["primary"]
+    assert [key.label for key in await vision.get_usable_openrouter_keys(LOG)] == ["primary"]
 
 
 @pytest.mark.asyncio
-async def test_vision_request_disables_reasoning_and_uses_larger_token_budget(monkeypatch):
-    key = openrouter_vision.OpenRouterKey("primary", "key", "account", daily_budget=900)
-    response = httpx.Response(
-        200,
-        json={"choices": [{"message": {"content": '{"ocr_text":"x","description":"y"}'}}]},
-        request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
-    )
-    captured = {}
-    monkeypatch.setattr(
-        openrouter_vision.httpx,
-        "AsyncClient",
-        lambda **kwargs: _VisionClient(response, captured, **kwargs),
-    )
-
-    async def reserve(*_args, **_kwargs):
-        return True, 1, 1, "reserved"
-
-    async def no_cooldown(*_args):
-        return 0
-
-    async def no_op(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(openrouter_vision, "_reserve_openrouter_free_request", reserve)
-    monkeypatch.setattr(openrouter_vision, "_get_openrouter_model_cooldown", no_cooldown)
-    monkeypatch.setattr(openrouter_vision, "_get_openrouter_key_cooldown", no_cooldown)
-    monkeypatch.setattr(openrouter_vision, "_record_openrouter_metric", no_op)
-    monkeypatch.setattr(
-        openrouter_vision, "_rotate_openrouter_keys", lambda keys: _return_keys(keys)
-    )
-
-    result = await openrouter_vision.call_openrouter_vision("image", _Log(), keys=(key,))
-
-    assert result["ocr_text"] == "x"
-    assert captured["json"]["max_tokens"] == 2000
-    assert captured["json"]["reasoning"] == {"effort": "none"}
+async def test_key_rotation_alternates_preferred_account():
+    turns = [await vision._rotate_openrouter_keys((KEY, OTHER)) for _ in range(3)]
+    assert turns == [(KEY, OTHER), (OTHER, KEY), (KEY, OTHER)]
 
 
 @pytest.mark.asyncio
-async def test_all_account_guards_exhausted_stops_without_marking_a_meme_failed(monkeypatch):
-    key = openrouter_vision.OpenRouterKey("primary", "key", "account", daily_budget=900)
-    monkeypatch.setattr(
-        openrouter_vision.httpx,
-        "AsyncClient",
-        lambda **kwargs: _VisionClient(None, {}, **kwargs),
-    )
+async def test_vision_request_disables_reasoning_and_uses_larger_token_budget(openrouter):
+    openrouter.answers = {"completions": (200, GOOD)}
 
-    async def account_exhausted(*_args, **_kwargs):
-        return False, 900, 900, "account"
+    result = await _ask()
 
-    async def no_cooldown(*_args):
-        return 0
-
-    monkeypatch.setattr(openrouter_vision, "_reserve_openrouter_free_request", account_exhausted)
-    monkeypatch.setattr(openrouter_vision, "_get_openrouter_model_cooldown", no_cooldown)
-    monkeypatch.setattr(openrouter_vision, "_get_openrouter_key_cooldown", no_cooldown)
-    monkeypatch.setattr(
-        openrouter_vision, "_rotate_openrouter_keys", lambda keys: _return_keys(keys)
-    )
-
-    result = await openrouter_vision.call_openrouter_vision("image", _Log(), keys=(key,))
-
-    assert result[openrouter_vision.DAILY_BUDGET_EXHAUSTED] is True
+    assert result == vision.Described("first:free", {"ocr_text": "x", "description": "y"})
+    sent = json.loads(openrouter.requests[0].content)
+    assert sent["max_tokens"] == 2000
+    assert sent["reasoning"] == {"effort": "none"}
+    assert await _metrics() == {"first:free:attempt": "1", "first:free:success": "1"}
 
 
 @pytest.mark.asyncio
-async def test_removed_model_404_gets_long_model_cooldown(monkeypatch):
-    cooldowns = []
-
-    async def cool_down(_key, model_id, seconds, reason, **_kwargs):
-        cooldowns.append((model_id, seconds, reason))
-
-    async def no_op(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(openrouter_vision, "_cool_down_openrouter_model", cool_down)
-    monkeypatch.setattr(openrouter_vision, "_record_openrouter_metric", no_op)
-    key = openrouter_vision.OpenRouterKey("primary", "key", "account")
-    response = httpx.Response(
-        404,
-        json={"error": {"message": "No endpoints found"}},
-        request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
-    )
-
-    result = await openrouter_vision._handle_status_response(response, key, "gone:free", _Log())
-
-    assert result == {openrouter_vision.TRY_NEXT_MODEL: True}
-    assert cooldowns == [
-        ("gone:free", openrouter_vision.OPENROUTER_FORBIDDEN_MODEL_COOLDOWN_SECONDS, "forbidden")
-    ]
+async def test_paid_model_is_refused_before_the_request(openrouter, monkeypatch):
+    monkeypatch.setattr(vision, "VISION_MODELS", ["openai/gpt-paid"])
+    with pytest.raises(ValueError, match="non-free"):
+        await _ask()
+    assert openrouter.requests == []
 
 
-async def _return_keys(keys):
-    return keys
+@pytest.mark.asyncio
+async def test_used_budget_stops_the_batch_without_a_model_call(openrouter):
+    openrouter.answers = {"completions": (200, GOOD)}
+    small = vision.OpenRouterKey("primary", "one", "acc-a", daily_budget=1)
+
+    assert isinstance(await _ask(small), vision.Described)
+    result = await _ask(small)
+
+    assert isinstance(result, vision.StopBatch)
+    assert "daily budget" in result.reason
+    assert len(openrouter.requests) == 1
+    assert await _used() == await _used("acc-a:") == 1
+    ttl = await redis_client.ttl(vision._counters(small)[1])
+    assert 0 < ttl <= vision.COUNTER_TTL_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_shared_counter_stops_an_account_that_has_its_own_budget_left(openrouter):
+    await redis_client.set(vision._counters(KEY)[0], 900)
+    assert isinstance(await _ask(), vision.StopBatch)
+    assert openrouter.requests == []
+
+
+@pytest.mark.asyncio
+async def test_full_account_gives_way_to_the_other_one(openrouter):
+    openrouter.answers = {"completions": (200, GOOD)}
+    await redis_client.set(vision._counters(KEY)[1], 900)
+
+    assert isinstance(await _ask(KEY, OTHER), vision.Described)
+    assert await _used("acc-b:") == 1
+
+
+@pytest.mark.asyncio
+async def test_no_request_without_redis_accounting(openrouter, monkeypatch):
+    async def broken(**_kwargs):
+        raise RedisError("down")
+
+    monkeypatch.setattr(vision, "_reserve", broken)
+    assert isinstance(await _ask(), vision.StopBatch)
+    assert openrouter.requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "metric", "cooldown", "shared", "charged", "result"),
+    [
+        (401, "unauthorized", 0, False, 1, vision.MemeFailed),
+        (402, "quota_exhausted", 0, False, 1, vision.StopBatch),
+        (403, "forbidden", 21600, False, 2, vision.MemeFailed),
+        (404, "forbidden", 21600, False, 2, vision.MemeFailed),
+        (418, "http_418", 0, False, 2, vision.MemeFailed),
+        (429, "rate_limited", 900, True, 0, vision.StopBatch),
+        (500, "http_500", 900, False, 2, vision.StopBatch),
+        (503, "http_503", 900, False, 0, vision.StopBatch),
+    ],
+)
+async def test_each_http_failure_rests_the_model_or_the_key(
+    openrouter, status, metric, cooldown, shared, charged, result
+):
+    openrouter.answers = {"completions": (status, {"error": {"message": "no"}})}
+
+    assert isinstance(await _ask(), result)
+
+    key_refused = status in {401, 402}
+    assert openrouter.models == (MODELS[:1] if key_refused else MODELS)
+    assert (await _metrics())[f"first:free:{metric}"] == "1"
+    assert await _used() == await _used("acc-a:") == charged
+    prefix = "openrouter:free_model_cooldown"
+    model_ttl = await redis_client.ttl(f"{prefix}:acc-a:first:free")
+    assert cooldown - 5 <= max(0, model_ttl) <= cooldown
+    assert await redis_client.exists(f"{prefix}:global:first:free") == shared
+    assert await redis_client.exists("openrouter:free_key_cooldown:acc-a") == key_refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "metric", "result"),
+    [
+        ("no json here", "bad_response", vision.StopBatch),
+        ('{"broken', "bad_response", vision.StopBatch),
+        ({"error": "busy"}, "bad_response", vision.StopBatch),
+        ({"choices": [{"message": {"content": ""}}]}, "bad_response", vision.StopBatch),
+        ({"choices": [{"message": {"content": '{"a": 1}'}}]}, "bad_response", vision.StopBatch),
+        ({"choices": []}, "error", vision.MemeFailed),
+    ],
+)
+async def test_unreadable_answer_tries_the_next_model(openrouter, body, metric, result):
+    openrouter.answers = {"completions": (200, body)}
+    assert isinstance(await _ask(), result)
+    assert openrouter.models == MODELS
+    assert (await _metrics())[f"first:free:{metric}"] == "1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "metric"),
+    [(httpx.ReadTimeout("slow"), "timeout"), (httpx.ConnectError("no route"), "request_error")],
+)
+async def test_network_error_falls_back_to_the_next_model(openrouter, error, metric):
+    openrouter.answers = {"completions": [error, (200, GOOD)]}
+    assert (await _ask()).model == "second:free"
+    assert (await _metrics())[f"first:free:{metric}"] == "1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("headers", "body", "seconds"),
+    [
+        ({"retry-after": "1"}, {}, 3),
+        ({"retry-after": "40"}, {}, 40),
+        ({"retry-after": "9999"}, {}, 3600),
+        ({"x-ratelimit-reset": "50"}, {}, 50),
+        ({"retry-after": "soon"}, {"error": {"metadata": {"ratelimit_reset": 30}}}, 30),
+        ({}, {"error": {"metadata": {"ratelimit_reset": time.time() + 300}}}, 300),
+        ({}, {"error": {}}, 900),
+        ({}, "not json", 900),
+    ],
+)
+async def test_rate_limit_waits_as_long_as_the_provider_asks(openrouter, headers, body, seconds):
+    openrouter.answers = {"completions": (429, body, headers)}
+
+    first, second = await _ask(), await _ask()
+
+    assert len(openrouter.requests) == 2  # the second call finds both models at rest
+    for result in (first, second):
+        if seconds <= 60:
+            assert isinstance(result, vision.TryAgain)
+            assert seconds - 3 <= result.seconds <= seconds
+        else:
+            assert isinstance(result, vision.StopBatch)
+    ttl = await redis_client.ttl("openrouter:free_model_cooldown:global:first:free")
+    assert seconds - 60 <= ttl <= seconds
+
+
+@pytest.mark.asyncio
+async def test_close_deadline_stops_before_the_next_model(openrouter):
+    assert isinstance(await _ask(deadline=time.monotonic() + 30), vision.StopBatch)
+    assert openrouter.requests == []
+
+
+@pytest.mark.asyncio
+async def test_call_without_keys_checks_the_configured_ones(openrouter):
+    openrouter.answers = {
+        "key": (200, {"data": {}}),
+        "credits": (200, {"data": {"total_credits": 10}}),
+        "completions": (200, GOOD),
+    }
+    await redis_client.set(vision._counters(KEY)[0], 899)
+    assert isinstance(await vision.call_openrouter_vision("image", LOG), vision.Described)
+    assert isinstance(await vision.call_openrouter_vision("image", LOG), vision.StopBatch)
 
 
 def test_parse_vision_response_reads_content_tags():
-    out = openrouter_vision._parse_vision_response(
+    out = vision._parse_vision_response(
         '```json\n{"ocr_text": "x", "description": "d", "language": "ru", '
         '"format": "tweet_screenshot", "relatable": true, "politics_news": false}\n```'
     )
@@ -407,7 +344,7 @@ def test_parse_vision_response_reads_content_tags():
 
 def test_parse_vision_response_regex_fallback_keeps_content_tags():
     # Truncated JSON breaks json.loads; the regex fallback must still find the tags.
-    out = openrouter_vision._parse_vision_response(
+    out = vision._parse_vision_response(
         '{"ocr_text": "x", "description": "d", "format": "multi_panel", '
         '"relatable": false, "politics_news": true'
     )
@@ -416,83 +353,10 @@ def test_parse_vision_response_regex_fallback_keeps_content_tags():
 
 
 def test_parse_vision_response_regex_fallback_keeps_v2_tags():
-    out = openrouter_vision._parse_vision_response(
+    out = vision._parse_vision_response(
         '{"ocr_text": "x", "description": "d", "addressable": true, "vulgarity": 2, '
         '"valence": "positive", "it_work": "false", "fits_ru_audience": true'
     )
     assert out["addressable"] is True and out["it_work"] is False
     assert out["vulgarity"] == 2 and out["valence"] == "positive"
     assert out["fits_ru_audience"] is True and "fits_en_audience" not in out
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "charged"), [(429, 0), (503, 0), (200, 1)])
-async def test_refused_calls_do_not_use_the_daily_budget(monkeypatch, status, charged):
-    counters = {}
-
-    class _Redis:
-        async def eval(self, _script, _n, *args):
-            for name in args[:2]:
-                counters[name] = counters.get(name, 0) + 1
-            return 1, 1, 1, "reserved"
-
-        async def decr(self, name):
-            counters[name] -= 1
-
-    async def zero(*_args, **_kwargs):
-        return 0
-
-    response = httpx.Response(
-        status,
-        json={"choices": [{"message": {"content": '{"ocr_text":"x","description":"y"}'}}]},
-        request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
-    )
-    monkeypatch.setattr(
-        openrouter_vision.httpx,
-        "AsyncClient",
-        lambda **kwargs: _VisionClient(response, {}, **kwargs),
-    )
-    monkeypatch.setattr(openrouter_vision, "redis_client", _Redis())
-    for name in (
-        "_get_openrouter_model_cooldown",
-        "_get_openrouter_key_cooldown",
-        "_record_openrouter_metric",
-        "_cool_down_openrouter_model",
-        "_cool_down_transient_openrouter_model",
-    ):
-        monkeypatch.setattr(openrouter_vision, name, zero)
-
-    key = openrouter_vision.OpenRouterKey("primary", "key", "account", daily_budget=900)
-    await openrouter_vision.call_openrouter_vision("image", _Log(), keys=(key,))
-
-    assert len(counters) == 2
-    assert set(counters.values()) == {charged}
-
-
-@pytest.mark.asyncio
-async def test_call_without_keys_uses_the_checked_account_budget(monkeypatch):
-    seen = {}
-
-    async def usable(_log):
-        return (openrouter_vision.OpenRouterKey("primary", "key", "account", daily_budget=900),)
-
-    async def no_rotation(keys):
-        return keys
-
-    async def zero(*_args, **_kwargs):
-        return 0
-
-    async def reserve(_key, _log, *, global_daily_budget):
-        seen["budget"] = global_daily_budget
-        return False, 900, 900, "global"  # stops before the model call
-
-    monkeypatch.setattr(openrouter_vision, "get_usable_openrouter_keys", usable)
-    monkeypatch.setattr(openrouter_vision, "_rotate_openrouter_keys", no_rotation)
-    monkeypatch.setattr(openrouter_vision, "_get_openrouter_model_cooldown", zero)
-    monkeypatch.setattr(openrouter_vision, "_get_openrouter_key_cooldown", zero)
-    monkeypatch.setattr(openrouter_vision, "_reserve_openrouter_free_request", reserve)
-
-    result = await openrouter_vision.call_openrouter_vision("image", _Log())
-
-    assert result[openrouter_vision.DAILY_BUDGET_EXHAUSTED] is True
-    assert seen["budget"] == 900

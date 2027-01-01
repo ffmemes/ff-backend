@@ -1,5 +1,5 @@
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from telegram.error import BadRequest, NetworkError
@@ -7,16 +7,11 @@ from telegram.error import BadRequest, NetworkError
 from src.storage.constants import MemeType
 from src.storage.schemas import MemeData
 from src.tgbot.senders import meme as meme_sender
-from src.tgbot.senders.delivery import PreparedMemeDelivery
 from src.tgbot.senders.meme import edit_last_message_with_meme, send_new_message_with_meme
 
 
-def _prepared_delivery() -> PreparedMemeDelivery:
-    return PreparedMemeDelivery(
-        caption="<b>caption</b>",
-        reply_markup=object(),  # type: ignore[arg-type]
-        languages=frozenset({"en"}),
-    )
+def _prepared_delivery() -> tuple[str, object]:
+    return "<b>caption</b>", object()
 
 
 def _meme() -> MemeData:
@@ -116,7 +111,7 @@ async def test_send_meme_to_user_does_not_record_reaction_on_failed_delivery(mon
     monkeypatch.setattr(
         meme_sender,
         "prepare_meme_delivery",
-        AsyncMock(return_value=_prepared_delivery()),
+        Mock(return_value=_prepared_delivery()),
     )
     monkeypatch.setattr(meme_sender, "send_new_message_with_meme", send_meme)
     monkeypatch.setattr(meme_sender, "create_user_meme_reaction", create_reaction)
@@ -141,7 +136,7 @@ async def test_send_meme_to_user_does_not_record_reaction_on_rejected_delivery(
     monkeypatch.setattr(
         meme_sender,
         "prepare_meme_delivery",
-        AsyncMock(return_value=_prepared_delivery()),
+        Mock(return_value=_prepared_delivery()),
     )
     monkeypatch.setattr(meme_sender, "send_new_message_with_meme", AsyncMock(return_value=None))
     monkeypatch.setattr(meme_sender, "create_user_meme_reaction", create_reaction)
@@ -177,7 +172,7 @@ async def test_send_meme_to_user_continues_recording_after_cancellation(monkeypa
     monkeypatch.setattr(
         meme_sender,
         "prepare_meme_delivery",
-        AsyncMock(return_value=_prepared_delivery()),
+        Mock(return_value=_prepared_delivery()),
     )
     monkeypatch.setattr(meme_sender, "send_new_message_with_meme", send_meme)
     monkeypatch.setattr(meme_sender, "create_user_meme_reaction", create_reaction)
@@ -205,7 +200,7 @@ async def test_receipt_failure_still_records_delivered_reaction(monkeypatch):
     receipt = AsyncMock(side_effect=ValueError("receipt storage unavailable"))
     monkeypatch.setattr(meme_sender, "get_user_info", AsyncMock(return_value={}))
     monkeypatch.setattr(
-        meme_sender, "prepare_meme_delivery", AsyncMock(return_value=_prepared_delivery())
+        meme_sender, "prepare_meme_delivery", Mock(return_value=_prepared_delivery())
     )
     message = object()
     monkeypatch.setattr(meme_sender, "send_new_message_with_meme", AsyncMock(return_value=message))
@@ -230,7 +225,7 @@ async def test_cancelled_experimental_send_waits_for_receipt(monkeypatch):
     reaction = AsyncMock()
     monkeypatch.setattr(meme_sender, "get_user_info", AsyncMock(return_value={}))
     monkeypatch.setattr(
-        meme_sender, "prepare_meme_delivery", AsyncMock(return_value=_prepared_delivery())
+        meme_sender, "prepare_meme_delivery", Mock(return_value=_prepared_delivery())
     )
     message = object()
     monkeypatch.setattr(meme_sender, "send_new_message_with_meme", AsyncMock(return_value=message))

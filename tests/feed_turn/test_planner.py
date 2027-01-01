@@ -1,72 +1,53 @@
 import pytest
 
-from src.feed_turn.planner import (
-    COLD_START_1,
-    COLD_START_2,
-    COLD_START_3,
-    GROWING,
-    MATURE,
-    is_cold_start,
-    low_sent_quota,
-    plan_candidate_selection,
-    plan_candidate_selection_for_user,
-)
+from src.feed_turn.planner import Blend, ColdStart, is_cold_start, low_sent_quota, plan_feed
 
 
-def _fallbacks(nmemes_sent: int) -> tuple[tuple[str, dict], ...]:
-    plan = plan_candidate_selection(nmemes_sent)
-    return tuple((fallback.engine, dict(fallback.kwargs)) for fallback in plan.fallback_engines)
+def _plan(nmemes_sent: int) -> ColdStart | Blend:
+    return plan_feed(nmemes_sent, 1, account_too_old=False)
 
 
 @pytest.mark.parametrize(
     ("nmemes_sent", "stage", "primary_engine"),
     [
-        (5, COLD_START_1, "cold_start_explore"),
-        (6, COLD_START_2, "cold_start_adapt"),
-        (15, COLD_START_2, "cold_start_adapt"),
-        (16, COLD_START_3, None),
-        (29, COLD_START_3, None),
-        (30, GROWING, None),
-        (99, GROWING, None),
-        (100, MATURE, None),
+        (5, "cold_start_1", "cold_start_explore"),
+        (6, "cold_start_2", "cold_start_adapt"),
+        (15, "cold_start_2", "cold_start_adapt"),
+        (16, "cold_start_3", None),
+        (29, "cold_start_3", None),
+        (30, "growing", None),
+        (99, "growing", None),
+        (100, "mature", None),
     ],
 )
 def test_stage_boundaries(nmemes_sent, stage, primary_engine):
-    plan = plan_candidate_selection(nmemes_sent)
+    plan = _plan(nmemes_sent)
 
-    assert plan.maturity_stage == stage
-    assert plan.primary_engine == primary_engine
-
-
-@pytest.mark.parametrize("nmemes_sent", [0, 5, 6, 15])
-def test_cold_start_fallback_order_and_min_sends(nmemes_sent):
-    assert _fallbacks(nmemes_sent) == (
-        ("text_light_lr_smoothed", {"min_sends": 10}),
-        ("best_uploaded_memes", {}),
-    )
+    assert plan.stage == stage
+    assert getattr(plan, "engine", None) == primary_engine
 
 
 def test_transition_blend_and_empty_blend_fallback_order():
-    plan = plan_candidate_selection(16)
+    plan = _plan(16)
 
     # CS3 prefers proven social proof over like_spread for early personalization.
-    assert dict(plan.blend_weights) == {
+    assert dict(plan.weights) == {
         "cold_start_adapt": 0.4,
         "best_uploaded_memes": 0.3,
         "text_light_lr_smoothed": 0.3,
     }
-    assert dict(plan.fixed_pos) == {0: "cold_start_adapt"}
-    assert _fallbacks(16) == (
-        ("cold_start_adapt", {}),
-        ("text_light_lr_smoothed", {"min_sends": 10}),
-        ("best_uploaded_memes", {}),
+    assert plan.first == "cold_start_adapt"
+    assert plan.fallbacks == (
+        "cold_start_adapt",
+        "text_light_lr_smoothed_sent_10",
+        "best_uploaded_memes",
     )
 
 
 def test_growing_blend_plan():
-    plan = plan_candidate_selection(30)
+    plan = _plan(30)
 
-    assert dict(plan.blend_weights) == {
+    assert dict(plan.weights) == {
         "best_uploaded_memes": 0.1,
         "lr_smoothed": 0.3,
         "recently_liked": 0.2,
@@ -74,15 +55,15 @@ def test_growing_blend_plan():
         "es_ranked": 0.1,
         "like_spread_and_recent_memes": 0.2,
     }
-    assert dict(plan.fixed_pos) == {0: "lr_smoothed"}
-    assert plan.fallback_engines == ()
+    assert plan.first == "lr_smoothed"
+    assert plan.fallbacks == ()
 
 
 def test_mature_blend_plan():
-    plan = plan_candidate_selection(100)
+    plan = _plan(100)
 
     # Shipped recently_liked_blender_v2 treatment as default (2026-08-09).
-    assert dict(plan.blend_weights) == {
+    assert dict(plan.weights) == {
         "best_uploaded_memes": 0.3,
         "like_spread_and_recent_memes": 0.25,
         "lr_smoothed": 0.35,
@@ -90,28 +71,28 @@ def test_mature_blend_plan():
         "goat": 0.1,
         "es_ranked": 0.1,
     }
-    assert dict(plan.fixed_pos) == {0: "lr_smoothed"}
-    assert plan.fallback_engines == ()
+    assert plan.first == "lr_smoothed"
+    assert plan.fallbacks == ()
 
 
 @pytest.mark.parametrize(
     ("nmemes_sent", "nsessions", "account_too_old", "stage"),
     [
-        (8, 0, False, COLD_START_2),
-        (8, 1, False, COLD_START_2),
-        (29, 1, False, COLD_START_3),
-        (30, 1, False, GROWING),
-        (8, 2, False, GROWING),  # came back after a pause
-        (8, 1, True, GROWING),  # old account
-        (100, 2, False, MATURE),
+        (8, 0, False, "cold_start_2"),
+        (8, 1, False, "cold_start_2"),
+        (29, 1, False, "cold_start_3"),
+        (30, 1, False, "growing"),
+        (8, 2, False, "growing"),  # came back after a pause
+        (8, 1, True, "growing"),  # old account
+        (100, 2, False, "mature"),
     ],
 )
 def test_cold_start_is_only_for_people_new_to_the_bot(
     nmemes_sent, nsessions, account_too_old, stage
 ):
-    plan = plan_candidate_selection_for_user(nmemes_sent, nsessions, account_too_old)
+    plan = plan_feed(nmemes_sent, nsessions, account_too_old=account_too_old)
 
-    assert plan.maturity_stage == stage
+    assert plan.stage == stage
     assert is_cold_start(nmemes_sent, nsessions, account_too_old) is stage.startswith("cold_start")
 
 

@@ -7,7 +7,8 @@ from src import redis
 
 
 @pytest.mark.asyncio
-async def test_add_memes_to_queue_by_key_ok():
+async def test_add_memes_to_queue_by_key_ok(monkeypatch):
+    monkeypatch.setattr(redis, "MEME_QUEUE_TTL", 1)
     user_id = 999
     queue_key = redis.get_meme_queue_key(user_id)
 
@@ -16,7 +17,7 @@ async def test_add_memes_to_queue_by_key_ok():
         {"id": 2, "recommended_by": "best_algo"},
     ]
 
-    await redis.add_memes_to_queue_by_key(queue_key, memes, expire=1)
+    await redis.add_memes_to_queue_by_key(queue_key, memes)
 
     stored = await redis.redis_client.lrange(queue_key, 0, -1)
     assert len(stored) == 2

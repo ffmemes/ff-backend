@@ -5,7 +5,7 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from src.database import engine, experiment_assignment, user
-from src.tgbot.service import assign_experiment
+from src.tgbot.repo.experiments import assign_experiment
 
 
 @pytest.fixture(autouse=True)
