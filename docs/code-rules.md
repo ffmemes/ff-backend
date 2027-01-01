@@ -29,12 +29,15 @@ Settings: `ruff-strict.toml`, `[tool.mypy]` and `[tool.strict]` in `pyproject.to
 | RTY001 | `sleep` inside `except` | the retry helper of that resource, for Telegram `src/tgbot/telegram_retry.py` | recursion |
 | SUP001 | `suppress(Exception)` | suppress the exact exception | |
 | SIZ001 | file over 500 lines, table definitions not counted | split by responsibility | `utils.py`, `part2.py` |
+| RES001 | outcome returned as a dict with a `status` or `outcome` string | one frozen dataclass per outcome, a `type Result = A \| B` union, `match` at the caller; mypy then reports a forgotten case (`exhaustive-match`) | an enum next to fields that are sometimes `None` |
+| OPT001 | optional argument nobody passes, tests included | delete it or make it a constant | passing it once from a test |
 | DEAD001 | code used only by tests or by nothing | delete it | calling it once |
 | BLE001, S110 | swallowed exception | catch the exact exception, or `logger.exception(...)` and re-raise | |
 | C901, PLR09xx | too many branches, arguments, statements | a table, a dataclass, or two functions with separate jobs | splitting into `_part1` and `_part2` |
 | S608 | SQL built from strings | bind parameters; SQLAlchemy expressions for structure | hiding the string in `text()` |
 | RUF006 | `asyncio.create_task` without a reference, so Python may drop the task halfway | await it, or keep the reference | |
 | DTZ003 | `utcnow()` | `datetime.now(UTC)`; drop the timezone only where a naive column is written | |
+| `mypy:unreachable`, `redundant-expr`, `truthy-bool` | a guard against a state the types already exclude | delete the guard; if the state is real, fix the type | |
 | `mypy:*` | missing, wrong or `Any` types | a dataclass or `TypedDict` for a row; check `update.effective_user` for `None` once at the top of a handler | `cast`, `Any` |
 
 Everything else is ruff's own message: `ruff rule <CODE>` explains it.

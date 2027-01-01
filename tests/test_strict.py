@@ -40,6 +40,10 @@ def codes(source, path="src/storage/sample.py"):
         ("with contextlib.suppress(Exception):\n    f()\n", ["SUP001"]),
         ("with contextlib.suppress(KeyError):\n    f()\n", []),
         ("class A:\n    def f(self, a):\n        return g(a)\n", ["WRP001"]),
+        ("def f():\n    return {'status': 'closed', 'poll': poll}\n", ["RES001"]),
+        ("def f():\n    return {'status': POLL_PASSED}\n", ["RES001"]),
+        ("def f():\n    return {'status': row['status']}\n", []),
+        ("@app.get('/')\ndef f():\n    return {'status': 'ok'}\n", []),
         ("x = 1\n" * (strict.MAX_FILE_LINES + 1), ["SIZ001"]),
         ("t = Table(\n" + "    1,\n" * strict.MAX_FILE_LINES + ")\n", []),
         ("#!/usr/bin/env python\nx = 'a -- b'\n", []),
@@ -49,6 +53,29 @@ def codes(source, path="src/storage/sample.py"):
 )
 def test_rule_reports_the_pattern(source, expected):
     assert codes(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("calls", "reported"),
+    [
+        ("f(1)", ["b", "c"]),
+        ("f(1, 2)", ["c"]),
+        ("f(1, c=3)", ["b"]),
+        ("f(1, **options)", []),
+        ("f(*values)", []),
+        ("schedule(f)\nf(1)", []),
+        ("", []),
+    ],
+)
+def test_optional_argument_nobody_passes(calls, reported):
+    own = module(f"def f(a, b=1, *, c=2):\n    return a + b + c\n\n{calls}\n")
+    assert [finding.key.split()[1] for finding in strict.unused_options([own], [])] == reported
+
+
+def test_optional_argument_passed_by_a_test_or_to_a_method():
+    own = module("class A:\n    def f(self, a=1):\n        return a\n")
+    test = module("def test():\n    A().f(2)\n", "tests/test_a.py")
+    assert list(strict.unused_options([own], [test])) == []
 
 
 def test_entry_points_do_not_import_each_other():

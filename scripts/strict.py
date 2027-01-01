@@ -20,7 +20,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from importlib.util import find_spec
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TypeGuard
 
 ROOT = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
 CACHE = ROOT / ".cache" / "strict"
@@ -142,6 +142,10 @@ def shape(module: Module) -> Iterator[Finding]:
         if isinstance(node, ast.Call) and BLIND_SUPPRESS.match(ast.unparse(node)):
             message = "suppress(Exception) hides every failure: name the exact error"
             yield Finding(module.path, node.lineno, "SUP001", message, "")
+        if isinstance(node, FUNCTIONS) and not node.decorator_list:
+            for outcome in filter(returns_status, ast.walk(node)):
+                message = "outcome as a dict with a status string: one dataclass per outcome"
+                yield Finding(module.path, outcome.lineno, "RES001", message, "")
 
 
 def passes_through(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
@@ -156,6 +160,64 @@ def passes_through(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
     own = [a.arg for a in arguments if a.arg not in {"self", "cls"}]
     given = [ast.unparse(value) for value in (*call.args, *(k.value for k in call.keywords))]
     return ast.unparse(call.func) if own and own == given else None
+
+
+def returns_status(node: ast.AST) -> TypeGuard[ast.Return]:
+    if not isinstance(node, ast.Return) or not isinstance(node.value, ast.Dict):
+        return False
+    pairs = zip(node.value.keys, node.value.values, strict=True)
+    return any(
+        isinstance(key, ast.Constant)
+        and key.value in {"status", "outcome"}
+        and isinstance(value, (ast.Constant, ast.Name))
+        for key, value in pairs
+    )
+
+
+def name_of(node: ast.AST) -> str:
+    return node.id if isinstance(node, ast.Name) else getattr(node, "attr", "")
+
+
+def optional_arguments(node: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[tuple[int, str]]:
+    positional = [*node.args.posonlyargs, *node.args.args]
+    bound = bool(positional) and positional[0].arg in {"self", "cls"}
+    required = len(positional) - len(node.args.defaults)
+    for index, argument in enumerate(positional[required:], required - bound):
+        yield index, argument.arg
+    for argument, default in zip(node.args.kwonlyargs, node.args.kw_defaults, strict=True):
+        if default is not None:
+            yield sys.maxsize, argument.arg
+
+
+def unused_options(modules: list[Module], tests: list[Module]) -> Iterator[Finding]:
+    nodes = [node for module in (*modules, *tests) for node in ast.walk(module.tree)]
+    calls: defaultdict[str, list[ast.Call]] = defaultdict(list)
+    for node in nodes:
+        if isinstance(node, ast.Call):
+            calls[name_of(node.func)].append(node)
+    called = {id(call.func) for group in calls.values() for call in group}
+    names = (node for node in nodes if isinstance(node, (ast.Name, ast.Attribute)))
+    passed_around = {name_of(node) for node in names if id(node) not in called}
+    functions = [
+        (module, node)
+        for module in modules
+        for node in ast.walk(module.tree)
+        if isinstance(node, FUNCTIONS) and not node.decorator_list
+    ]
+    defined = Counter(node.name for _, node in functions)
+    for module, node in functions:
+        uses = calls[node.name]
+        unpacked = any(
+            isinstance(value, ast.Starred) for call in uses for value in call.args
+        ) or any(keyword.arg is None for call in uses for keyword in call.keywords)
+        if not uses or unpacked or defined[node.name] > 1 or node.name in passed_around:
+            continue
+        given = {keyword.arg for call in uses for keyword in call.keywords}
+        longest = max(len(call.args) for call in uses)
+        for index, name in optional_arguments(node):
+            if index >= longest and name not in given:
+                message = f"nobody passes `{name}` to `{node.name}`: make it a constant"
+                yield Finding(module.path, node.lineno, "OPT001", message, f"{node.name} {name}")
 
 
 def sleeps(node: ast.AST) -> bool:
@@ -305,10 +367,15 @@ def collect(tree: Path, rules: Path) -> list[Finding]:
     config = tomllib.loads((rules / "pyproject.toml").read_text())["tool"]["strict"]
     layers = layer_ranks(config)
     modules = load(tree, OWN_SCOPE)
-    by_path = {module.path: module for module in (*modules, *load(tree, ("tests",)))}
+    tests = load(tree, ("tests",))
+    by_path = {module.path: module for module in (*modules, *tests)}
     checks = (comments, prose_in_strings, shape)
     own = (finding for module in modules for check in checks for finding in check(module))
-    crossed = (*layering(modules, layers), *ownership(modules, config["owners"]))
+    crossed = (
+        *layering(modules, layers),
+        *ownership(modules, config["owners"]),
+        *unused_options(modules, tests),
+    )
     found = itertools.chain(own, crossed, duplicates(modules))
     tools = itertools.chain(ruff(tree, rules), mypy(tree, rules), vulture(tree, rules, modules))
     return [with_key(finding, by_path) for finding in itertools.chain(found, tools)]
