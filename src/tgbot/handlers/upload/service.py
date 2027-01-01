@@ -29,6 +29,7 @@ SUPPORTED_LANGUAGES = {
 
 
 class ForwardOrigin(TypedDict):
+    type: str
     date: int
     chat: NotRequired[dict[str, object]]
     sender_user: NotRequired[dict[str, object]]
@@ -48,6 +49,7 @@ class Meme(TypedDict):
     id: int
     meme_source_id: int
     type: str
+    status: str
     telegram_file_id: str
     language_code: str | None
 
