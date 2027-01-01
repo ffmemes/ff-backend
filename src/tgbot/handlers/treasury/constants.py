@@ -55,21 +55,12 @@ PAYOUTS = {
 
 TRX_TYPE_DESCRIPTIONS = {
     TrxType.MEME_UPLOADER: "uploading a meme",
-    TrxType.USER_INVITER: "inviting a friend",
-    TrxType.USER_INVITER_PREMIUM: "inviting a friend with premium",
     TrxType.MEME_UPLOAD_REVIEWER: "reviewing uploaded meme",
+    TrxType.PURCHASE_TOKEN: "token purchase",
     TrxType.MEME_SHARED: "sharing a meme today",
     TrxType.UPLOADER_TOP_WEEKLY_1: "weekly top 1 meme",
     TrxType.UPLOADER_TOP_WEEKLY_2: "weekly top 2 meme",
     TrxType.UPLOADER_TOP_WEEKLY_3: "weekly top 3 meme",
     TrxType.UPLOADER_TOP_WEEKLY_4: "weekly top 4 meme",
     TrxType.UPLOADER_TOP_WEEKLY_5: "weekly top 5 meme",
-    TrxType.DAILY_REWARD: "daily activity",
-    TrxType.MEME_PUBLISHED: "meme published in our channel",
-    TrxType.BOOSTER_CHANNEL: "boosting the channel",
-    TrxType.PURCHASE_TOKEN: "token purchase",
-    TrxType.ACTIVE_IN_CHAT: "being active in chat",
-    TrxType.BOT_REPLY_PAYMENT: "chatting_with_bot",
-    TrxType.GIVEAWAY: "channel giveaway",
-    TrxType.CHANNEL_AUDIENCE_GIVEAWAY: "channel audience giveaway",
 }

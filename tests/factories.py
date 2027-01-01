@@ -29,8 +29,9 @@ async def create_user(
     conn: AsyncConnection,
     id: int,
     type: str = "user",
+    inviter_id: int | None = None,
 ) -> dict:
-    row = {"id": id, "type": type}
+    row = {"id": id, "type": type, "inviter_id": inviter_id}
     await conn.execute(insert(user).values(row).on_conflict_do_nothing())
     return row
 

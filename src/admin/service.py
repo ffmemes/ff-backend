@@ -1,5 +1,3 @@
-"""Compact meme inspect payloads for agents and operators."""
-
 from datetime import datetime
 from typing import NotRequired, TypedDict
 
@@ -19,7 +17,7 @@ _MEDIA_FORMATS: dict[str | None, tuple[str, str]] = {
 }
 _JPEG = ("image/jpeg", "jpg")
 _MEME_KEYS = ("id", "status", "type", "language_code", "caption")
-_DATE_KEYS = ("published_at", "created_at", "updated_at")
+_MEME_DATES = ("published_at", "created_at", "updated_at")
 _LINK_KEYS = ("duplicate_of", "meme_source_id", "raw_meme_id")
 _SOURCE_KEYS = ("id", "type", "url", "status", "language_code")
 _STATS_KEYS = (
@@ -53,8 +51,12 @@ class InspectPayload(TypedDict):
     media: InspectMedia
 
 
-def _iso(value: datetime | None) -> str | None:
-    return None if value is None else value.isoformat()
+def _pick(
+    row: dict[str, object], keys: tuple[str, ...], dates: tuple[str, ...]
+) -> dict[str, object]:
+    times = {key: row.get(key) for key in dates}
+    iso = {key: at.isoformat() if isinstance(at, datetime) else None for key, at in times.items()}
+    return {key: row.get(key) for key in keys} | iso
 
 
 def _compact_ocr(ocr_result: dict[str, object] | None) -> dict[str, object]:
@@ -110,33 +112,20 @@ async def build_meme_inspect_payload(meme_id: int) -> InspectPayload | None:
 
     source = await get_meme_source_by_id(row["meme_source_id"])
     stats = await get_meme_stats(meme_id)
-    available = bool(row.get("telegram_file_id"))
-    meme_type = row.get("type")
-
+    available = bool(row["telegram_file_id"])
     return {
         "meme": {
-            **{key: row.get(key) for key in _MEME_KEYS},
-            **{key: _iso(row.get(key)) for key in _DATE_KEYS},
-            **{key: row.get(key) for key in _LINK_KEYS},
+            **_pick(row, _MEME_KEYS, _MEME_DATES),
+            **_pick(row, _LINK_KEYS, ()),
             "has_telegram_file_id": available,
         },
-        "source": {
-            **{key: source.get(key) for key in _SOURCE_KEYS},
-            "parsed_at": _iso(source.get("parsed_at")),
-        }
-        if source
-        else None,
-        "stats": {
-            **{key: stats.get(key) for key in _STATS_KEYS},
-            "updated_at": _iso(stats.get("updated_at")),
-        }
-        if stats
-        else None,
+        "source": _pick(source, _SOURCE_KEYS, ("parsed_at",)) if source else None,
+        "stats": _pick(stats, _STATS_KEYS, ("updated_at",)) if stats else None,
         "ocr": _compact_ocr(row.get("ocr_result")),
         "media": {
             "available": available,
             "download_path": f"/admin/memes/{meme_id}/media" if available else None,
-            "content_type": media_content_type(meme_type) if available else None,
-            "filename": media_filename(meme_id, meme_type) if available else None,
+            "content_type": media_content_type(row["type"]) if available else None,
+            "filename": media_filename(meme_id, row["type"]) if available else None,
         },
     }

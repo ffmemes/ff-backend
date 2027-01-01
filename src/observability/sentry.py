@@ -187,7 +187,6 @@ def capture_handled_exception(
     message: str,
     error: BaseException,
     *,
-    level: str = "error",
     user_id: int | str | None = None,
     tags: dict[str, Any] | None = None,
     contexts: dict[str, Any] | None = None,
@@ -197,7 +196,7 @@ def capture_handled_exception(
         "handled_failure": {"message": message, "type": type(error).__name__},
     }
     return _capture(
-        level, user_id, tags, contexts, lambda _scope: sentry_sdk.capture_exception(error)
+        "error", user_id, tags, contexts, lambda _scope: sentry_sdk.capture_exception(error)
     )
 
 

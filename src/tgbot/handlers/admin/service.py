@@ -16,12 +16,7 @@ from src.database import (
     user_tg,
     user_tg_chat_membership,
 )
-from src.redis import (
-    clear_meme_queue_by_key,
-    get_meme_queue_key,
-    get_user_info_key,
-    redis_client,
-)
+from src.redis import clear_meme_queue_by_key, get_meme_queue_key, get_user_info_key, redis_client
 
 _USER_ID_COLUMNS = (
     user.c.id,
@@ -44,9 +39,7 @@ async def delete_user(user_id: int) -> None:
     await clear_meme_queue_by_key(get_meme_queue_key(user_id))
 
 
-async def get_user_by_tg_username(
-    username: str,
-) -> dict[str, Any] | None:
+async def get_user_by_tg_username(username: str) -> dict[str, Any] | None:
     select_statement = (
         select(user)
         .select_from(user_tg.join(user, user_tg.c.id == user.c.id))

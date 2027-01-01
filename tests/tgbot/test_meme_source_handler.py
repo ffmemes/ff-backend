@@ -172,6 +172,7 @@ async def test_handle_meme_source_link_refreshes_to_moderator_and_opens_admin_ca
 @pytest.mark.asyncio
 async def test_handle_meme_source_link_tells_non_moderator_why_nothing_happens() -> None:
     update = SimpleNamespace(
+        callback_query=None,
         effective_user=SimpleNamespace(id=42),
         effective_message=SimpleNamespace(
             text="https://t.me/cozy_abomination", reply_text=AsyncMock()

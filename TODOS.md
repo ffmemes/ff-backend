@@ -53,7 +53,7 @@
 
 ### Language list SSOT
 **What:** One registry for meme languages (feed / upload / source admin currently diverge).
-**Files:** `handlers/language.py`, `handlers/upload/constants.py`, `senders/keyboards.py`
+**Files:** `handlers/language.py`, `handlers/upload/service.py`, `senders/keyboards.py`
 
 ### Drop or wire orphan tables
 **What:** `user_wrapped` (Redis-only wrapped today); inventory `meme_raw_ig` then freeze or drop.
@@ -67,7 +67,7 @@
 
 ### PTB handler layout pass
 **What:** Clearer **регистратор Telegram-хендлеров** boundaries as moderator features grow.
-**Files:** `src/tgbot/app.py`, `handlers/moderator/registry.py`
+**Files:** `src/tgbot/app.py`
 
 ## Explicitly not doing right now
 

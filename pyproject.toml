@@ -77,7 +77,7 @@ layers = [
     ["constants", "exceptions", "localizer", "storage.constants", "tgbot.constants", "tgbot.exceptions"],
     ["config", "tgbot.commands_catalog"],
     ["observability", "redis", "models"],
-    ["database", "tgbot.bot", "tgbot.buttons", "tgbot.schemas", "tgbot.telegram_retry", "tgbot.update_lock"],
+    ["database", "tgbot.bot", "tgbot.buttons", "tgbot.schemas", "tgbot.telegram_retry"],
     ["stats", "feed_turn", "tgbot.logs"],
     ["storage"],
     ["tgbot.repo"],

@@ -35,5 +35,4 @@ if __name__ == "__main__":
 
     localizer.localizations = localizer.load()
 
-    app.application = app.setup_application(is_webhook=False)
-    app.run_polling(app.application)
+    app.run_polling()

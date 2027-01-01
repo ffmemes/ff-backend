@@ -14,6 +14,7 @@ async def test_invited_user_reward_uses_single_balance_alert(monkeypatch):
     from src.tgbot.constants import UserType
     from src.tgbot.handlers import deep_link
     from src.tgbot.handlers.treasury.constants import TrxType
+    from src.tgbot.sharing import MemeShareDeepLink
 
     get_user_by_id = AsyncMock(
         return_value={
@@ -42,9 +43,7 @@ async def test_invited_user_reward_uses_single_balance_alert(monkeypatch):
     monkeypatch.setattr(deep_link, "log", log)
 
     await deep_link.handle_invited_user(
-        invited_user={"id": 222},
-        invited_user_name="@ZXCeresha",
-        deep_link="m_111_333",
+        222, "@ZXCeresha", MemeShareDeepLink(sharer_user_id=111, meme_id=333)
     )
 
     pay_if_not_paid.assert_awaited_once_with(
