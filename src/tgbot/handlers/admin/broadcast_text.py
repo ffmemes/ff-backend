@@ -43,8 +43,7 @@ async def handle_broadcast_text_ru_trigger(
     if not text:
         return
 
-    users = await get_users_with_language("ru")
-    user_ids = [user["user_id"] for user in users]
+    user_ids = await get_users_with_language("ru")
 
     await update.message.reply_text(
         f"Going to broadcast this text to {len(user_ids)} ru users:\n\n{text}",

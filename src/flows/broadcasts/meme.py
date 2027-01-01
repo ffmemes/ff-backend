@@ -20,10 +20,9 @@ from src.tgbot.bot import bot
 from src.tgbot.senders.meme import send_meme_to_user
 
 CADENCE_HOLDOUT_EXPERIMENT = "broadcast_cadence_holdout_v1"
-# Per-step no-push share; 48h has no holdout.
 CADENCE_HOLDOUT_PCT = {"15m": 15, "24h": 15, "1w": 20, "2w_100taps": 20}
 MONTHLY_REMINDER_EXPERIMENT = "monthly_meme_heavy_users_v1"
-# Capped users in the 15% holdout still get the push, to measure what the cap costs.
+MONTHLY_REMINDER_HOLDOUT_PCT = 50
 PUSH_CAP_EXPERIMENT = "push_cap_v1"
 PUSH_CAP_HOLDOUT_PCT = 15
 
@@ -36,9 +35,6 @@ _BROADCAST_FLOW_OPTS = dict(
 
 
 async def _send_to_user(user_id: int, step: str) -> None:
-    # HQ pick (affinity + proven LR) when enabled; else feed-queue fallback.
-    # recommended_by is broadcast_reengagement_hq vs broadcast_reengagement
-    # so we can measure push effectiveness separately from in-session feed.
     meme, picked_label = await pick_reengagement_meme(user_id)
     if meme:
         sent = await send_meme_to_user(bot, user_id, meme, recommended_by=picked_label)
@@ -52,16 +48,11 @@ async def broadcast_next_meme_to_users(user_ids: list[int], step: str):
 
     for user_id in user_ids:
         try:
-            await asyncio.wait_for(
-                _send_to_user(user_id, step),
-                timeout=20,
-            )
+            await asyncio.wait_for(_send_to_user(user_id, step), timeout=20)
             logger.info(f"Sent meme to #{user_id}")
-        except asyncio.TimeoutError:
-            logger.warning(f"Timed out processing user #{user_id} (>20s), skipping")
         except Exception:
             logger.warning(f"Failed to send meme to #{user_id}", exc_info=True)
-        await asyncio.sleep(0.2)  # flood control
+        await asyncio.sleep(0.2)
 
 
 async def _broadcast_cadence_step(
@@ -72,11 +63,9 @@ async def _broadcast_cadence_step(
     if holdout_pct and settings.BROADCAST_CADENCE_HOLDOUT_ENABLED:
         user_ids = await drop_holdout(f"{CADENCE_HOLDOUT_EXPERIMENT}_{step}", user_ids, holdout_pct)
     if settings.BROADCAST_PUSH_CAP_ENABLED and step != "1w":
-        capped = await get_push_capped_user_ids(user_ids)
+        capped = sorted(await get_push_capped_user_ids(user_ids))
         if capped:
-            skip = set(
-                await drop_holdout(PUSH_CAP_EXPERIMENT, sorted(capped), PUSH_CAP_HOLDOUT_PCT)
-            )
+            skip = await drop_holdout(PUSH_CAP_EXPERIMENT, capped, PUSH_CAP_HOLDOUT_PCT)
             user_ids = [u for u in user_ids if u not in skip]
     if step == "1w":
         for index, user_id in enumerate(user_ids):
@@ -126,9 +115,8 @@ async def broadcast_monthly_reminder():
     user_ids = await drop_holdout(
         MONTHLY_REMINDER_EXPERIMENT,
         await get_monthly_reminder_user_ids(),
-        settings.MONTHLY_REMINDER_HOLDOUT_PCT,
+        MONTHLY_REMINDER_HOLDOUT_PCT,
     )
-    # One broadcast_id per month: Redis dedup makes retries/re-runs safe.
     broadcast_id = f"monthly-reminder-{datetime.now(timezone.utc):%Y-%m}"
     result = await send_meme_broadcast(broadcast_id, user_ids)
     logger.info(f"{broadcast_id}: {result}")

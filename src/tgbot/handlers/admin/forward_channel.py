@@ -10,10 +10,7 @@ from telegram.ext import (
     ContextTypes,
 )
 
-from src.broadcasts.service import (
-    get_users_to_broadcast_meme_from_tgchannelru,
-    get_users_to_broadcast_post_from_tgchannelru,
-)
+from src.broadcasts.service import get_users_to_broadcast_from_tgchannelru
 from src.storage.schemas import MemeData
 from src.tgbot.constants import TELEGRAM_CHANNEL_RU_CHAT_ID, UserType
 from src.tgbot.logs import log
@@ -66,7 +63,7 @@ async def handle_forwarded_from_tgchannelru(
     urls = [ce.url for ce in ces if ce.type == MessageEntityType.TEXT_LINK]
     if len(urls) != 1:
         # /means just forward this to all users
-        users = await get_users_to_broadcast_post_from_tgchannelru()
+        users = await get_users_to_broadcast_from_tgchannelru(None)
 
         await update.message.reply_text(f"Forwarding post to {len(users)}")
         await log(f"Forwarding post to {len(users)}", context.bot)
@@ -88,15 +85,14 @@ async def handle_forwarded_from_tgchannelru(
             return await update.message.reply_text(f"Meme not found by id: {meme_id}")
 
         meme = MemeData(**meme_data)
-        users = await get_users_to_broadcast_meme_from_tgchannelru(meme.id)
+        users = await get_users_to_broadcast_from_tgchannelru(meme.id)
 
         await update.message.reply_text(f"Forwarding meme_id={meme.id} to {len(users)}")
         await log(f"Forwarding meme_id={meme.id} to {len(users)}", context.bot)
 
     users_received = 0
     random.shuffle(users)
-    for user in users:
-        user_id = user["user_id"]
+    for user_id in users:
         if_user_in_channel = await check_if_user_chat_member(
             context.bot,
             user_id,
