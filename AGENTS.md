@@ -10,6 +10,7 @@
 ## Code rules
 - Run `python scripts/strict.py` before every commit; CI runs it too. It fails on any finding the base commit does not have. Rules and real fixes: [`docs/code-rules.md`](docs/code-rules.md).
 - CI also runs [`scripts/image_smoke.sh`](scripts/image_smoke.sh) (the production image migrates an empty database, the API and the Prefect runner start) and [`tests/test_user_paths.py`](tests/test_user_paths.py) (what users do, through the real app). If you break one, fix the code, not the check.
+- `production` merges only through the GitHub merge queue, one pull request at a time, and every merge deploys. Direct pushes are refused for everyone. Queue with `gh pr merge <n>`, no `--squash` or `--delete-branch`. To roll back, queue a revert pull request. Apply a migration by hand before queueing its pull request.
 - No comments, `noqa` or `type: ignore` in `src/` and `scripts/`. If code needs a comment, change the code. If a decision needs a record, add it to [`docs/adr/`](docs/adr/).
 - Reviewing a change: start from `python scripts/strict.py --brief` (what the change adds and removes, plus the review questions).
 
