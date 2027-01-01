@@ -7,10 +7,6 @@ from src.tgbot.bot import bot
 from src.tgbot.user_info import get_user_info
 
 
-def _format_burgers(amount: int | None) -> str:
-    return f"{int(amount or 0):,}".replace(",", " ")
-
-
 async def send_successfull_invitation_alert(
     invitor_user_id: int,
     invited_user_name: str,
@@ -27,7 +23,7 @@ async def send_successfull_invitation_alert(
                 user_info["interface_lang"],
             ).format(
                 invited_user_name=invited_user_name,
-                balance=_format_burgers(balance),
+                balance=f"{balance:,}".replace(",", " "),
                 reward_amount=reward_amount,
             ),
         )

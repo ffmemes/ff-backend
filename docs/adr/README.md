@@ -6,3 +6,4 @@ link the operational source of truth.
 | ADR | Status | Decision |
 |-----|--------|----------|
 | [ADR-0003](0003-prepared-source-etl-guard.md) | Accepted | Prepared sources must not enter ETL until `parsing_enabled`. |
+| [ADR-0025](0025-feed-hot-path-numbers.md) | Accepted | Why the feed hot path has these retries, thresholds and limits. |

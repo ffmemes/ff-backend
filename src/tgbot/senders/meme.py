@@ -1,6 +1,7 @@
 import asyncio
 import logging
-from typing import Awaitable, Callable, Tuple
+from collections.abc import Awaitable, Callable
+from functools import partial
 
 from telegram import (
     Bot,
@@ -23,6 +24,13 @@ from src.tgbot.user_info import get_user_info, mark_user_blocked
 
 logger = logging.getLogger(__name__)
 
+type InputMedia = InputMediaPhoto | InputMediaVideo | InputMediaAnimation
+INPUT_MEDIA: dict[MemeType, type[InputMedia]] = {
+    MemeType.IMAGE: InputMediaPhoto,
+    MemeType.VIDEO: InputMediaVideo,
+    MemeType.ANIMATION: InputMediaAnimation,
+}
+
 
 async def send_meme_to_user(
     bot: Bot,
@@ -33,222 +41,79 @@ async def send_meme_to_user(
     on_accepted: Callable[[Message], Awaitable[None]] | None = None,
     on_sending: Callable[[], Awaitable[None]] | None = None,
 ) -> Message | None:
-    """Send a meme to a user.
+    """`recommended_by` replaces the label of the engine.
 
-    ``recommended_by`` overrides the queue label when recording delivery
-    (e.g. ``broadcast_reengagement`` for retention pushes).
+    A meme that Telegram took is recorded even if this call is cancelled (ADR-0025).
     """
     user_info = await get_user_info(user_id)
-    if recommended_by:
-        meme.recommended_by = recommended_by
-    prepared = await prepare_meme_delivery(
-        user_id=user_id,
-        meme=meme,
-        user_info=user_info,
-        reaction_context=reaction_context,
+    meme.recommended_by = recommended_by or meme.recommended_by
+    prepared = prepare_meme_delivery(
+        user_id=user_id, meme=meme, user_info=user_info, reaction_context=reaction_context
     )
     meme.caption = prepared.caption
-
     if on_sending is not None:
         await on_sending()
-    sent_message = await send_new_message_with_meme(bot, user_id, meme, prepared.reply_markup)
-    if sent_message is None:
-        return
+    sent = await send_new_message_with_meme(bot, user_id, meme, prepared.reply_markup)
+    if sent is None:
+        return None
 
-    async def complete_delivery():
-        receipt_error = None
-        if on_accepted is not None:
-            try:
-                await on_accepted(sent_message)
-            except Exception as exc:
-                receipt_error = exc
-        await _record_delivered_meme_reaction(user_id, meme)
-        if receipt_error is not None:
-            raise receipt_error
+    async def record() -> None:
+        try:
+            if on_accepted is not None:
+                await on_accepted(sent)
+        finally:
+            await create_user_meme_reaction(user_id, meme.id, meme.recommended_by or "direct")
 
-    delivery_task = asyncio.create_task(complete_delivery())
+    recording = asyncio.create_task(record())
     try:
-        await asyncio.shield(delivery_task)
+        await asyncio.shield(recording)
     except asyncio.CancelledError:
         if on_accepted is not None:
-            # Experimental dispatch must observe the receipt before quarantining a timeout.
-            await asyncio.shield(delivery_task)
-            raise
-        delivery_task.add_done_callback(
-            lambda task: _log_direct_meme_delivery_result(task, user_id, meme.id)
-        )
+            await asyncio.shield(recording)
         raise
-    return sent_message
+    return sent
 
 
-def _log_direct_meme_delivery_result(
-    task: asyncio.Task[None],
-    user_id: int,
-    meme_id: int,
-) -> None:
-    try:
-        task.result()
-    except asyncio.CancelledError:
-        logger.warning(
-            "Post-delivery work was cancelled for user %s meme %s",
-            user_id,
-            meme_id,
-        )
-    except Exception as exc:
-        logger.warning(
-            "Failed to complete post-delivery work for user %s meme %s after cancellation",
-            user_id,
-            meme_id,
-            exc_info=(type(exc), exc, exc.__traceback__),
-        )
-
-
-async def _record_delivered_meme_reaction(user_id: int, meme: MemeData) -> None:
-    # Once Telegram accepts a direct send, cancellation must not skip the row
-    # that lets reaction callbacks and recommendation dedupe find that delivery.
-    reaction_task = asyncio.create_task(
-        create_user_meme_reaction(user_id, meme.id, meme.recommended_by or "direct")
+def get_input_media(meme: MemeData) -> InputMedia:
+    return INPUT_MEDIA[meme.type](
+        media=meme.telegram_file_id, caption=meme.caption, parse_mode=ParseMode.HTML
     )
-    try:
-        await asyncio.shield(reaction_task)
-    except asyncio.CancelledError:
-        reaction_task.add_done_callback(
-            lambda task: _log_delivered_meme_reaction_result(task, user_id, meme.id)
-        )
-        raise
 
 
-def _log_delivered_meme_reaction_result(
-    task: asyncio.Task[None],
-    user_id: int,
-    meme_id: int,
-) -> None:
-    try:
-        task.result()
-    except asyncio.CancelledError:
-        logger.warning(
-            "Delivered meme reaction recording was cancelled for user %s meme %s",
-            user_id,
-            meme_id,
-        )
-    except Exception as exc:
-        logger.warning(
-            "Failed to record delivered meme reaction for user %s meme %s after cancellation",
-            user_id,
-            meme_id,
-            exc_info=(type(exc), exc, exc.__traceback__),
-        )
-
-
-def get_input_media(
-    meme: MemeData,
-) -> InputMediaPhoto | InputMediaVideo | InputMediaAnimation:
-    if meme.type == MemeType.IMAGE:
-        return InputMediaPhoto(
-            media=meme.telegram_file_id,
-            caption=meme.caption,
-            parse_mode=ParseMode.HTML,
-        )
-    elif meme.type == MemeType.VIDEO:
-        return InputMediaVideo(
-            media=meme.telegram_file_id,
-            caption=meme.caption,
-            parse_mode=ParseMode.HTML,
-        )
-    elif meme.type == MemeType.ANIMATION:
-        return InputMediaAnimation(
-            media=meme.telegram_file_id,
-            caption=meme.caption,
-            parse_mode=ParseMode.HTML,
-        )
-    else:
-        raise NotImplementedError(f"Can't send meme. Unknown meme type: {meme.type}")
-
-
-async def send_album_with_memes(
-    user_id: int,
-    memes: list[MemeData],
-) -> Tuple[Message]:
-    media = []
-    for meme in memes:
-        if meme.type == MemeType.IMAGE:
-            input_media = InputMediaPhoto(
-                media=meme.telegram_file_id,
-                parse_mode=ParseMode.HTML,
-                caption=meme.caption,
-            )
-        elif meme.type == MemeType.VIDEO:
-            input_media = InputMediaVideo(
-                media=meme.telegram_file_id,
-                parse_mode=ParseMode.HTML,
-                caption=meme.caption,
-            )
-        elif meme.type == MemeType.ANIMATION:
-            raise NotImplementedError("Can't send animation in album")
-        else:
-            raise NotImplementedError(f"Can't send meme. Unknown meme type: {meme.type}")
-        media.append(input_media)
-
-    return await bot.send_media_group(
-        chat_id=user_id,
-        media=media,
-    )
+async def send_album_with_memes(user_id: int, memes: list[MemeData]) -> tuple[Message, ...]:
+    media = [
+        item for item in map(get_input_media, memes) if not isinstance(item, InputMediaAnimation)
+    ]
+    if len(media) < len(memes):
+        raise NotImplementedError("Can't send animation in album")
+    return await bot.send_media_group(chat_id=user_id, media=media)
 
 
 async def send_new_message_with_meme(
-    bot: Bot,
-    user_id: int,
-    meme: MemeData,
-    reply_markup: InlineKeyboardMarkup | None = None,
+    bot: Bot, user_id: int, meme: MemeData, reply_markup: InlineKeyboardMarkup | None = None
 ) -> Message | None:
-    async def _do_send(parse_mode):
-        if meme.type == MemeType.IMAGE:
-            return await bot.send_photo(
-                chat_id=user_id,
-                photo=meme.telegram_file_id,
-                caption=meme.caption,
-                reply_markup=reply_markup,
-                parse_mode=parse_mode,
-            )
-        elif meme.type == MemeType.VIDEO:
-            return await bot.send_video(
-                chat_id=user_id,
-                video=meme.telegram_file_id,
-                caption=meme.caption,
-                reply_markup=reply_markup,
-                parse_mode=parse_mode,
-            )
-        elif meme.type == MemeType.ANIMATION:
-            return await bot.send_animation(
-                chat_id=user_id,
-                animation=meme.telegram_file_id,
-                caption=meme.caption,
-                reply_markup=reply_markup,
-                parse_mode=parse_mode,
-            )
-        else:
-            raise NotImplementedError(f"Can't send meme. Unknown meme type: {meme.type}")
-
+    """None when the user has blocked the bot."""
+    if meme.type == MemeType.IMAGE:
+        send = partial(bot.send_photo, photo=meme.telegram_file_id)
+    elif meme.type == MemeType.VIDEO:
+        send = partial(bot.send_video, video=meme.telegram_file_id)
+    else:
+        send = partial(bot.send_animation, animation=meme.telegram_file_id)
+    send = partial(send, chat_id=user_id, caption=meme.caption, reply_markup=reply_markup)
     try:
-        return await _do_send(ParseMode.HTML)
+        return await send(parse_mode=ParseMode.HTML)
     except BadRequest as error:
-        if "can't parse entities" in str(error).lower():
-            logger.warning(
-                "HTML entity error sending meme %s to user %s: %s. Retrying without parse_mode.",
-                meme.id,
-                user_id,
-                error,
-            )
-            return await _do_send(None)
-        raise
+        if "can't parse entities" not in str(error).lower():
+            raise
+        logger.warning("Meme %s goes to user %s without HTML: %s", meme.id, user_id, error)
     except Forbidden:
         await mark_user_blocked(user_id, source="forbidden_send_meme")
+        return None
+    return await send(parse_mode=None)
 
 
 async def edit_last_message_with_meme(
-    message: Message,
-    meme: MemeData,
-    reply_markup: InlineKeyboardMarkup | None = None,
+    message: Message, meme: MemeData, reply_markup: InlineKeyboardMarkup | None = None
 ) -> Message:
     try:
         return await telegram_call_with_retry(
@@ -259,11 +124,6 @@ async def edit_last_message_with_meme(
             action="edit_media",
         )
     except BadRequest as error:
-        if _is_message_not_modified_error(error):
-            logger.info("Telegram message for meme %s was already current", meme.id)
+        if "message is not modified" in str(error).lower():
             return message
         raise
-
-
-def _is_message_not_modified_error(error: BadRequest) -> bool:
-    return "message is not modified" in str(error).lower()

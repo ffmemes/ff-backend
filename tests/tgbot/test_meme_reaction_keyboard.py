@@ -11,10 +11,11 @@ def test_keyboard_keeps_like_button_plain(monkeypatch):
     markup = meme_reaction_keyboard(
         meme_id=1,
         user_id=2,
-        referral_button_text="Memes",
+        share_button_text="Memes",
+        interface_lang="en",
     )
 
-    assert _button_texts(markup) == ["❤️", "⏬"]
+    assert _button_texts(markup) == ["Memes", "❤️", "⏬"]
 
 
 def test_keyboard_renders_share_button_above_reactions(monkeypatch):
@@ -23,8 +24,7 @@ def test_keyboard_renders_share_button_above_reactions(monkeypatch):
     markup = meme_reaction_keyboard(
         meme_id=1,
         user_id=2,
-        referral_button_text="Send to a friend",
-        share_button=True,
+        share_button_text="Send to a friend",
         interface_lang="en",
     )
 
@@ -44,8 +44,7 @@ def test_keyboard_assigns_random_styles_to_buttons_under_meme(monkeypatch):
     markup = meme_reaction_keyboard(
         meme_id=1,
         user_id=2,
-        referral_button_text="Send to a friend",
-        share_button=True,
+        share_button_text="Send to a friend",
         interface_lang="en",
     )
 
@@ -62,9 +61,10 @@ def test_keyboard_can_mark_reaction_context(monkeypatch):
     markup = meme_reaction_keyboard(
         meme_id=1,
         user_id=2,
-        referral_button_text="Memes",
+        share_button_text="Memes",
+        interface_lang="en",
         reaction_context="onboard",
     )
 
-    assert markup.inline_keyboard[0][0].callback_data == "r:1:1:onboard"
-    assert markup.inline_keyboard[0][1].callback_data == "r:1:2:onboard"
+    assert markup.inline_keyboard[1][0].callback_data == "r:1:1:onboard"
+    assert markup.inline_keyboard[1][1].callback_data == "r:1:2:onboard"

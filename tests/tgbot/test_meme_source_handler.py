@@ -69,6 +69,7 @@ def test_meme_source_status_keyboard_uses_stable_callback_values() -> None:
     keyboard = meme_source_change_status_keyboard(
         meme_source_id=203,
         current_status=MemeSourceStatus.PARSING_ENABLED.value,
+        lang="ru",
     )
 
     buttons = [row[0] for row in keyboard.inline_keyboard]

@@ -3,7 +3,7 @@
 import asyncio
 import copy
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import BackgroundTasks
@@ -86,8 +86,8 @@ async def _tap(
     meme = MemeData(id=2, type=MemeType.IMAGE, telegram_file_id="new", caption=None)
     monkeypatch.setattr(next_message, "get_next_meme_for_user", AsyncMock(return_value=meme))
     keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("next", callback_data="r:2:2")]])
-    prepared = PreparedMemeDelivery("<b>caption</b>", keyboard, frozenset({"en"}))
-    monkeypatch.setattr(next_message, "prepare_meme_delivery", AsyncMock(return_value=prepared))
+    prepared = PreparedMemeDelivery("<b>caption</b>", keyboard)
+    monkeypatch.setattr(next_message, "prepare_meme_delivery", Mock(return_value=prepared))
 
     request = RecordingRequest(rejected)
     bot = Bot("1:token", request=request)
