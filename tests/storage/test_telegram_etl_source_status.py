@@ -64,7 +64,7 @@ async def test_telegram_etl_applies_freshness_before_top_view_ranking(monkeypatc
         captured_queries.append((str(query), params))
         return []
 
-    async def fake_create_new_memes(transformed_memes, memes_not_in_memes_table):
+    async def fake_create_new_memes(new_memes):
         return None
 
     monkeypatch.setattr(telegram_etl, "fetch_all", fake_fetch_all)

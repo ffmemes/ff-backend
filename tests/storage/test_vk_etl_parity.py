@@ -73,7 +73,7 @@ async def test_vk_etl_sql_requires_parsing_enabled(monkeypatch):
         captured.append((str(query), params))
         return []
 
-    async def fake_create_new_memes(transformed, missing):
+    async def fake_create_new_memes(new_memes):
         return None
 
     monkeypatch.setattr(vk_etl, "fetch_all", fake_fetch_all)
@@ -240,11 +240,9 @@ async def test_etl_keeps_corrected_caption_and_language(conn: AsyncConnection):
         "published_at": datetime.utcnow(),
     }
     new_raw_id = TEST_ID_START + 3111
-    missing = [{"meme_source_id": ENABLED_SOURCE_ID, "raw_meme_id": new_raw_id}]
 
     await create_new_memes(
-        [{**post, "raw_meme_id": known["raw_meme_id"]}, {**post, "raw_meme_id": new_raw_id}],
-        missing,
+        [{**post, "raw_meme_id": known["raw_meme_id"]}, {**post, "raw_meme_id": new_raw_id}]
     )
 
     rows = await conn.execute(

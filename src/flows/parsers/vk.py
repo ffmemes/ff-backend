@@ -6,10 +6,10 @@ from prefect import flow, get_run_logger
 
 from src.flows.hooks import notify_telegram_on_failure
 from src.storage.etl import insert_parsed_posts_from_vk
+from src.storage.moderation import maybe_auto_snooze_source
 from src.storage.parsers.vk import VkGroupScraper
 from src.storage.service import (
     get_vk_sources_to_parse,
-    maybe_auto_snooze_source,
     update_meme_source,
 )
 from src.tgbot.logs import log

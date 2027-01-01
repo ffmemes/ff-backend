@@ -16,7 +16,7 @@ async def test_only_a_moderator_lets_an_upload_into_the_feed(source_type, pendin
         await create_meme(conn, id=SOURCE_ID, meme_source_id=SOURCE_ID, status=status)
         await conn.commit()
         try:
-            await create_new_memes([], [])
+            await create_new_memes([])
             assert (SOURCE_ID in [row["id"] for row in await get_pending_memes()]) is pending
         finally:
             await cleanup_test_data(conn)
