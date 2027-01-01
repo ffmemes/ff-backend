@@ -24,6 +24,6 @@ WORKDIR /src
 
 # Coolify keeps the old container until this passes, and removes the new one if it never does.
 HEALTHCHECK --interval=10s --timeout=5s --start-period=90s --retries=6 \
-    CMD python -c "import os, urllib.request as r; r.urlopen('http://127.0.0.1:' + ('8080/health' if os.getenv('PROCESS') == 'flows' else '9000/healthcheck'), timeout=4)"
+    CMD python -c "import os, urllib.request as r; r.urlopen('http://127.0.0.1:' + ('8080/health' if os.getenv('PROCESS') == 'flows' else os.getenv('PORT', '9000') + '/healthcheck'), timeout=4)"
 
 CMD ["./scripts/start-prod.sh"]
