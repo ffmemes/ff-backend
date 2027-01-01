@@ -19,7 +19,7 @@
 
 ### Broadcast HQ meme pick — SHIPPING
 **What:** retention pushes pick affinity×LR meme (`broadcast_reengagement_hq`) vs queue fallback.
-**SQL:** `docs/analyst/broadcast-reengagement.sql`. Kill switch `BROADCAST_HIGH_QUALITY_PICK_ENABLED`.
+**SQL:** `docs/analyst/broadcast-reengagement.sql`.
 
 ### Per-engine session continuation rate (dashboard)
 **What:** SQL/readout for % of times a user continues scrolling after a meme from each `recommended_by` engine.

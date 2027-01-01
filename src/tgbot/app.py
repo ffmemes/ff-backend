@@ -232,9 +232,8 @@ async def _post_init(application: Application) -> None:
 
 
 def setup_application() -> Application:
-    """httpx drops an idle connection after 5 s and most taps then pay for a new one (48 ms
-    instead of 15). Telegram keeps idle connections for at least 55 s, so stay below that.
-    """
+    """httpx drops idle connections after 5 s, and a new one costs a tap 33 ms; Telegram keeps
+    them for 55 s. Without an updater (webhook), a skip is answered in the webhook reply."""
     limits = httpx.Limits(max_connections=TELEGRAM_POOL_SIZE, keepalive_expiry=50)
     request = HTTPXRequest(
         connection_pool_size=TELEGRAM_POOL_SIZE,
@@ -246,6 +245,8 @@ def setup_application() -> Application:
     application_builder = Application.builder().token(settings.TELEGRAM_BOT_TOKEN)
     application_builder.rate_limiter(AIORateLimiter(max_retries=10))
     application_builder.post_init(_post_init).request(request)
+    if settings.ENVIRONMENT.is_deployed:
+        application_builder.updater(None)
     application = application_builder.build()
     add_handlers(application)
     return application

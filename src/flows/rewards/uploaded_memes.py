@@ -132,6 +132,7 @@ async def get_weekly_uploaded_memes(language_code: str) -> list[UploadedMeme]:
           AND M.created_at >= NOW() - INTERVAL '7 days'
           AND M.language_code = :language_code
           AND MS.nmemes_sent >= 10
+        ORDER BY M.id
     """
     return await fetch_all_as(text(query), {"language_code": language_code}, row=UploadedMeme)
 

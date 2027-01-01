@@ -10,8 +10,10 @@ from fastapi import BackgroundTasks
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.request import BaseRequest
 
+from src.constants import Environment
 from src.storage.constants import MemeType
 from src.storage.schemas import MemeData
+from src.tgbot import app
 from src.tgbot.handlers import reaction
 from src.tgbot.router import tgbot_webhook_events
 from src.tgbot.senders import next_message
@@ -197,3 +199,9 @@ def test_replacing_media_keeps_the_html_caption(meme_type):
 )
 def test_is_skip_callback(data, expected):
     assert is_skip_callback(data) is expected
+
+
+def test_the_production_app_has_no_updater(monkeypatch):
+    """A skip is answered in the webhook reply only when there is no updater."""
+    monkeypatch.setattr(app.settings, "ENVIRONMENT", Environment.PRODUCTION)
+    assert app.setup_application().updater is None

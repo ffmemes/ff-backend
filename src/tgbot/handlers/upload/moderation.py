@@ -243,7 +243,7 @@ async def handle_uploaded_meme_review_button(
     )
     verdict = decision.verdict.format(reviewer.name)
     with ignore_not_modified():
-        await message.edit_caption(caption=f"{message.caption}\n{verdict}", reply_markup=None)
+        await message.edit_caption(caption=f"{message.caption or ''}\n{verdict}", reply_markup=None)
 
     if decision.status is MemeStatus.OK:
         await _auto_like(uploader_id, meme_id)
