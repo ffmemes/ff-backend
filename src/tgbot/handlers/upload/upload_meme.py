@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from dataclasses import dataclass
+from functools import partial
 
 from telegram import (
     InlineKeyboardButton,
@@ -18,6 +19,7 @@ from src.recommendations.meme_queue import check_queue
 from src.redis import UserInfo
 from src.tgbot.constants import UserType
 from src.tgbot.exceptions import UserNotFound
+from src.tgbot.handlers.start import handle_start
 from src.tgbot.handlers.upload.constants import SUPPORTED_LANGUAGES
 from src.tgbot.handlers.upload.forwarded_meme import (
     extract_meme_id_from_message,
@@ -112,26 +114,14 @@ async def _reply_with_rules(message: Message, lang: str | None, upload_id: int) 
     )
     markup = InlineKeyboardMarkup([[button]])
     if message.photo:
-        await message.reply_photo(
-            photo=message.photo[-1].file_id,
-            caption=caption,
-            parse_mode=ParseMode.HTML,
-            reply_markup=markup,
-        )
+        send = partial(message.reply_photo, message.photo[-1].file_id)
     elif message.video:
-        await message.reply_video(
-            video=message.video,
-            caption=caption,
-            parse_mode=ParseMode.HTML,
-            reply_markup=markup,
-        )
+        send = partial(message.reply_video, message.video)
     elif message.animation:
-        await message.reply_animation(
-            animation=message.animation,
-            caption=caption,
-            parse_mode=ParseMode.HTML,
-            reply_markup=markup,
-        )
+        send = partial(message.reply_animation, message.animation)
+    else:
+        return
+    await send(caption=caption, parse_mode=ParseMode.HTML, reply_markup=markup)
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,8 +167,6 @@ async def handle_message_with_meme(update: Update, context: ContextTypes.DEFAULT
     if update.effective_user is None:
         return
     user_id = update.effective_user.id
-
-    from src.tgbot.handlers.start import handle_start  # avoid import cycle
 
     try:
         user = await get_user_info(user_id)

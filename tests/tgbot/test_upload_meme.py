@@ -81,7 +81,7 @@ async def test_picture_from_a_newcomer_continues_the_feed(user_info, replies):
         patch.object(upload_meme, "was_forwarded_from_bot", return_value=False),
         patch.object(upload_meme, "get_user_info", AsyncMock(**user_info)),
         patch.object(upload_meme, "get_user_upload_ban_status", AsyncMock(return_value=None)),
-        patch("src.tgbot.handlers.start.handle_start", new=AsyncMock()) as handle_start,
+        patch.object(upload_meme, "handle_start", new=AsyncMock()) as handle_start,
     ):
         await upload_meme.handle_message_with_meme(update, context)
 

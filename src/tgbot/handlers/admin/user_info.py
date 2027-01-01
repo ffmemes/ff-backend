@@ -17,6 +17,7 @@ DELETE_USER_DATA_CONFIRMATION_CALLBACK = "user_delete_confirm"
 
 
 async def handle_show_user_info(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """For anybody but an admin, "@..." is ordinary text and continues the feed."""
     if update.message is None:
         return
     try:
@@ -24,7 +25,7 @@ async def handle_show_user_info(update: Update, context: ContextTypes.DEFAULT_TY
         is_admin = user["type"] == UserType.ADMIN
     except UserNotFound:
         is_admin = False
-    if not is_admin:  # any other text continues the feed, this one too
+    if not is_admin:
         return await handle_start(update, context)
 
     await context.bot.send_chat_action(

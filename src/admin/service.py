@@ -87,7 +87,7 @@ def media_filename(meme_id: int, meme_type: str | None) -> str:
 async def switch_meme(meme_id: int, on: bool, reason: str) -> bool:
     """Take a live meme out of the feed, or bring back one that was taken out here.
 
-    The marker is what tells our own `rejected` from a moderator's: those never come back.
+    The marker, set before the commit, tells our `rejected` from a moderator's, which stays.
     """
     marker = f"admin_switched_off:{meme_id}"
     old, new = (MemeStatus.REJECTED, MemeStatus.OK) if on else (MemeStatus.OK, MemeStatus.REJECTED)
@@ -96,7 +96,7 @@ async def switch_meme(meme_id: int, on: bool, reason: str) -> bool:
     async with engine.begin() as conn:
         if not await move_locked_meme(conn, meme_id, new, {old}):
             return False
-        if not on:  # before the commit: no marker, no change
+        if not on:
             await redis_client.set(marker, reason, ex=SWITCHED_OFF_TTL_SECONDS)
     if on:
         await redis_client.delete(marker)

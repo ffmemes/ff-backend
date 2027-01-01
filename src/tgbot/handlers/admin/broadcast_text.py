@@ -54,6 +54,5 @@ async def handle_broadcast_text_ru_trigger(
             )
         except Exception as e:
             print(f"Failed to send message to {user_id}: {e}")
-            # TODO: proper hanlder & logging
 
         await asyncio.sleep(1)

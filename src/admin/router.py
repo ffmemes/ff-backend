@@ -41,12 +41,7 @@ async def inspect_meme(
         ),
     ),
 ) -> InspectPayload:
-    """Compact meme card: status, source, stats, OCR, media availability.
-
-    Use this to understand what a meme is without SQL joins across meme /
-    meme_source / meme_stats / ocr_result. Media itself requires a second hop
-    (or include_media=1 for small images).
-    """
+    """Compact meme card: status, source, stats, OCR, media availability."""
     payload = await build_meme_inspect_payload(meme_id)
     if payload is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meme not found")
@@ -94,11 +89,9 @@ async def change_meme_status(meme_id: int, change: MemeStatusChange) -> dict[str
 
 @router.get("/memes/{meme_id}/media")
 async def download_meme_media(meme_id: int) -> Response:
-    """Download meme image/video bytes via the production Telegram bot token.
+    """Media bytes by the production bot: a Telegram file_id only resolves with it.
 
-    This is the piece agents cannot do with SQL alone: Telegram file_id only
-    resolves with the bot that uploaded the file.
-    """
+    A file over the Bot API limit is a 413, not a 502, so nobody retries it."""
     meme_row = await get_meme_by_id(meme_id)
     if meme_row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meme not found")
@@ -114,7 +107,6 @@ async def download_meme_media(meme_id: int) -> Response:
         content = await download_meme_content_from_tg(file_id)
     except Exception as exc:
         if isinstance(exc, BadRequest) and "too big" in str(exc).lower():
-            # Permanent Bot API limit, not an outage: 4xx keeps it out of Sentry and client retries.
             raise HTTPException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail="File is over the 20 MB Telegram Bot API download limit",
