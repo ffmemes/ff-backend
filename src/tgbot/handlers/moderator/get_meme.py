@@ -18,15 +18,12 @@ from src.recommendations.service import (
 )
 from src.storage.schemas import MemeData
 from src.tgbot.constants import UserType
+from src.tgbot.repo.meme_sources import get_meme_source_by_id
+from src.tgbot.repo.memes import get_meme_by_id, get_meme_stats
 from src.tgbot.senders.meme import (
     send_album_with_memes,
     send_meme_to_user,
     send_new_message_with_meme,
-)
-from src.tgbot.service import (
-    get_meme_by_id,
-    get_meme_source_by_id,
-    get_meme_stats,
 )
 from src.tgbot.user_info import get_user_info
 

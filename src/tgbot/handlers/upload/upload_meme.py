@@ -33,13 +33,9 @@ from src.tgbot.handlers.upload.service import (
     update_meme_raw_upload,
 )
 from src.tgbot.logs import log
+from src.tgbot.repo.meme_sources import get_meme_source_by_id, get_meme_source_stats_by_id
+from src.tgbot.repo.memes import get_meme_by_id, get_meme_stats
 from src.tgbot.senders.next_message import next_message
-from src.tgbot.service import (
-    get_meme_by_id,
-    get_meme_source_by_id,
-    get_meme_source_stats_by_id,
-    get_meme_stats,
-)
 from src.tgbot.user_info import get_user_info
 from src.tgbot.utils import (
     check_if_user_follows_related_channel,

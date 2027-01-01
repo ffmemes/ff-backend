@@ -16,10 +16,11 @@ from src.tgbot.handlers.treasury.service import (
     get_user_balance,
     get_user_place_in_leaderboard,
 )
-from src.tgbot.senders.utils import get_random_emoji
 
 # get_user_place_in_leaderboard,
-from src.tgbot.service import get_user_languages, update_user
+from src.tgbot.repo.languages import get_user_languages
+from src.tgbot.repo.users import update_user
+from src.tgbot.senders.utils import get_random_emoji
 from src.tgbot.user_info import update_user_info_cache
 
 

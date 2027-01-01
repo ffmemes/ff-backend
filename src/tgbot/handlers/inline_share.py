@@ -20,7 +20,8 @@ from telegram.ext import ContextTypes
 from src.localizer import t
 from src.storage.constants import MemeType
 from src.tgbot.exceptions import UserNotFound
-from src.tgbot.service import get_shareable_meme_by_id, log_user_deep_link
+from src.tgbot.repo.deep_links import log_user_deep_link
+from src.tgbot.repo.memes import get_shareable_meme_by_id
 from src.tgbot.sharing import (
     MEME_INLINE_SHARE_PICK_PREFIX,
     MEME_INLINE_SHARE_SENT_PREFIX,

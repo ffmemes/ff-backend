@@ -14,12 +14,9 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
 from src.tgbot.constants import TELEGRAM_MODERATOR_CHAT_ID, UserType
+from src.tgbot.repo.languages import get_user_languages
+from src.tgbot.repo.users import add_user_tg_chat_membership, update_user
 from src.tgbot.senders.next_message import next_message
-from src.tgbot.service import (
-    add_user_tg_chat_membership,
-    get_user_languages,
-    update_user,
-)
 from src.tgbot.user_info import update_user_info_cache
 
 INVITE_VARIANTS = (

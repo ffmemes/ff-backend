@@ -15,7 +15,7 @@ from src.tgbot.constants import (
     TELEGRAM_CHANNEL_RU_LINK,
     Reaction,
 )
-from src.tgbot.service import add_user_tg_chat_membership
+from src.tgbot.repo.users import add_user_tg_chat_membership
 
 logger = logging.getLogger(__name__)
 

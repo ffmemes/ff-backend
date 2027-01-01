@@ -7,11 +7,7 @@ from telegram.ext import ContextTypes
 
 from src.tgbot.constants import TELEGRAM_MODERATOR_CHAT_ID, UserType
 from src.tgbot.handlers.admin.service import get_user_by_tg_username
-from src.tgbot.service import (
-    add_user_tg_chat_membership,
-    get_user_by_id,
-    update_user,
-)
+from src.tgbot.repo.users import add_user_tg_chat_membership, get_user_by_id, update_user
 from src.tgbot.user_info import update_user_info_cache
 
 

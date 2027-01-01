@@ -17,14 +17,14 @@ from src.tgbot.constants import (
     ONBOARDING_LANG_CALLBACK_DATA_PATTERN,
 )
 from src.tgbot.exceptions import UserNotFound
-from src.tgbot.senders.next_message import next_message
-from src.tgbot.service import (
+from src.tgbot.repo.languages import (
     add_user_language,
     add_user_languages,
     del_user_language,
     get_user_languages,
     set_user_languages_exclusive,
 )
+from src.tgbot.senders.next_message import next_message
 from src.tgbot.user_info import get_user_info, update_user_info_cache
 
 RUSSIAN_ALPHABET = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"

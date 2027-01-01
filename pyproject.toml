@@ -81,7 +81,6 @@ layers = [
     ["stats", "feed_turn", "tgbot.logs"],
     ["storage"],
     ["tgbot.repo"],
-    ["tgbot.service"],
     ["tgbot.user_info"],
     ["recommendations", "crossposting", "tgbot.sharing", "tgbot.utils"],
     ["tgbot.senders"],

@@ -18,18 +18,16 @@ from src.tgbot.handlers.treasury.commands import (
     handle_show_kitchen,
 )
 from src.tgbot.logs import log
-from src.tgbot.senders.meme import send_meme_to_user
-from src.tgbot.senders.next_message import next_message
-from src.tgbot.service import (
+from src.tgbot.repo.deep_links import log_user_deep_link
+from src.tgbot.repo.languages import (
     add_user_language,
-    create_or_update_user,
-    get_shareable_meme_by_id,
-    get_tg_user_by_id,
     get_user_languages,
-    log_user_deep_link,
-    save_tg_user,
     set_user_languages_exclusive,
 )
+from src.tgbot.repo.memes import get_shareable_meme_by_id
+from src.tgbot.repo.users import create_or_update_user, get_tg_user_by_id, save_tg_user
+from src.tgbot.senders.meme import send_meme_to_user
+from src.tgbot.senders.next_message import next_message
 from src.tgbot.sharing import (
     MEME_REACTION_CONTEXT_ONBOARD,
     parse_meme_share_deep_link,

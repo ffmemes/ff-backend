@@ -6,7 +6,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from src.tgbot.logs import html_escape, log
-from src.tgbot.service import mark_user_blocked, mark_user_unblocked
+from src.tgbot.repo.users import mark_user_blocked, mark_user_unblocked
 
 
 async def handle_user_blocked_bot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

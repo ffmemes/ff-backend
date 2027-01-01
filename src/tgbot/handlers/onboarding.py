@@ -7,9 +7,10 @@ from telegram.error import BadRequest
 
 from src.recommendations.meme_queue import check_queue
 from src.storage.schemas import MemeData
+from src.tgbot.repo.languages import get_user_languages
+from src.tgbot.repo.memes import get_shareable_meme_by_id
 from src.tgbot.senders.meme import send_meme_to_user
 from src.tgbot.senders.next_message import next_message
-from src.tgbot.service import get_shareable_meme_by_id, get_user_languages
 
 logger = logging.getLogger(__name__)
 

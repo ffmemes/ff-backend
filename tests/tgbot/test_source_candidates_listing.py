@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from tests.factories import TEST_ID_START, cleanup_test_data, create_meme_source
 
 from src.database import engine, meme_source_candidate
-from src.tgbot.service import list_pending_source_candidates
+from src.tgbot.repo.meme_sources import list_pending_source_candidates
 
 ORPHAN_CANDIDATE_URL = "https://t.me/ffm938_orphan_candidate"
 PROMOTED_CANDIDATE_URL = "https://t.me/ffm938_promoted_candidate"

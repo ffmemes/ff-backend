@@ -5,16 +5,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.tgbot import service
 from src.tgbot.constants import UserType
 from src.tgbot.handlers import block
+from src.tgbot.repo import users
 from src.tgbot.repo import users as users_repo
 
 
 def test_blocked_bot_at_timestamp_converts_aware_datetime_to_naive_utc() -> None:
     aware_time = datetime(2026, 4, 27, 23, 0, 27, tzinfo=timezone(timedelta(hours=3)))
 
-    result = service._blocked_bot_at_timestamp(aware_time)
+    result = users._blocked_bot_at_timestamp(aware_time)
 
     assert result == datetime(2026, 4, 27, 20, 0, 27)
     assert result.tzinfo is None
@@ -43,7 +43,7 @@ async def test_mark_user_blocked_sends_naive_timestamp_to_db(monkeypatch) -> Non
         SimpleNamespace(update_user_info_cache=AsyncMock()),
     )
 
-    await service.mark_user_blocked(
+    await users.mark_user_blocked(
         user_id=10001,
         source="my_chat_member",
         when=datetime(2026, 4, 27, 20, 0, 27, tzinfo=timezone.utc),
@@ -78,7 +78,7 @@ async def test_mark_user_blocked_preserves_admin_type(monkeypatch) -> None:
         SimpleNamespace(update_user_info_cache=AsyncMock()),
     )
 
-    await service.mark_user_blocked(
+    await users.mark_user_blocked(
         user_id=49820636,
         source="my_chat_member",
         when=datetime(2026, 4, 27, 20, 0, 27, tzinfo=timezone.utc),

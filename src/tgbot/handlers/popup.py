@@ -10,8 +10,8 @@ from telegram.ext import (
 )
 
 from src.recommendations.service import update_user_last_active_at
+from src.tgbot.repo.popups import update_user_popup_log
 from src.tgbot.senders.next_message import next_message
-from src.tgbot.service import update_user_popup_log
 from src.tgbot.utils import safe_answer_callback_query
 
 

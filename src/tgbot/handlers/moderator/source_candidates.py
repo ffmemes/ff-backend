@@ -6,15 +6,15 @@ from src.storage.source_voting import record_source_candidate_vote
 from src.tgbot.handlers.moderator.meme_source import meme_source_admin_pipeline
 from src.tgbot.handlers.moderator.permissions import get_moderator_user_info
 from src.tgbot.logs import log
-from src.tgbot.senders.keyboards import (
-    source_candidate_actions_keyboard,
-    source_candidate_vote_keyboard,
-)
-from src.tgbot.service import (
+from src.tgbot.repo.meme_sources import (
     dismiss_source_candidate,
     get_source_candidate_by_id,
     list_pending_source_candidates,
     promote_source_candidate,
+)
+from src.tgbot.senders.keyboards import (
+    source_candidate_actions_keyboard,
+    source_candidate_vote_keyboard,
 )
 
 _LIST_LIMIT = 20

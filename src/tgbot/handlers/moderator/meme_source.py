@@ -19,15 +19,12 @@ from src.storage.moderation import (
 )
 from src.tgbot.handlers.moderator.permissions import get_moderator_user_info
 from src.tgbot.logs import log
+from src.tgbot.repo.meme_sources import get_meme_source_stats_by_id, get_or_create_meme_source
 from src.tgbot.senders.keyboards import (
     meme_source_change_status_keyboard,
     meme_source_language_selection_keyboard,
 )
 from src.tgbot.senders.utils import send_or_edit
-from src.tgbot.service import (
-    get_meme_source_stats_by_id,
-    get_or_create_meme_source,
-)
 
 MEME_SOURCE_LINK_REGEXP = (
     r"(?i)(?:https?://)?(?:t\.me|telegram\.me|vk\.com|(?:www\.)?instagram\.com)/[^\s<>()]+"

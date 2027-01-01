@@ -6,12 +6,8 @@ from src.tgbot.constants import UserType
 from src.tgbot.handlers.treasury.constants import PAYOUTS, TrxType
 from src.tgbot.handlers.treasury.payments import pay_if_not_paid, pay_if_not_paid_with_alert
 from src.tgbot.logs import log
+from src.tgbot.repo.users import get_tg_user_by_id, get_user_by_id, update_user
 from src.tgbot.senders.invite import send_successfull_invitation_alert
-from src.tgbot.service import (
-    get_tg_user_by_id,
-    get_user_by_id,
-    update_user,
-)
 from src.tgbot.sharing import parse_meme_share_deep_link
 
 

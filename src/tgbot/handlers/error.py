@@ -11,7 +11,8 @@ from src.tgbot.constants import (
     TELEGRAM_CHANNEL_RU_LINK,
 )
 from src.tgbot.logs import log
-from src.tgbot.service import get_user_languages, mark_user_blocked
+from src.tgbot.repo.languages import get_user_languages
+from src.tgbot.repo.users import mark_user_blocked
 
 
 async def send_stacktrace_to_tg_chat(update: Update, context: ContextTypes.DEFAULT_TYPE):

@@ -6,12 +6,9 @@ from telegram.constants import ParseMode
 from src import localizer
 from src.tgbot.bot import bot
 from src.tgbot.constants import POPUP_BUTTON_CALLBACK_DATA_PATTERN
+from src.tgbot.repo.popups import create_user_popup_log, user_popup_already_sent
 from src.tgbot.schemas import Popup
 from src.tgbot.senders.utils import get_random_emoji
-from src.tgbot.service import (
-    create_user_popup_log,
-    user_popup_already_sent,
-)
 
 PopupFactory = Callable[[str, dict], Popup]
 PopupPredicate = Callable[[int], bool]

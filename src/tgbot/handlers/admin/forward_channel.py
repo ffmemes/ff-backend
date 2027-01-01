@@ -17,7 +17,8 @@ from src.broadcasts.service import (
 from src.storage.schemas import MemeData
 from src.tgbot.constants import TELEGRAM_CHANNEL_RU_CHAT_ID, UserType
 from src.tgbot.logs import log
-from src.tgbot.service import get_meme_by_id, mark_user_blocked
+from src.tgbot.repo.memes import get_meme_by_id
+from src.tgbot.repo.users import mark_user_blocked
 from src.tgbot.user_info import get_user_info
 from src.tgbot.utils import check_if_user_chat_member
 

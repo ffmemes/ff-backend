@@ -36,7 +36,8 @@ from src.tgbot.handlers.upload.service import (
     get_meme_id_by_upload_id,
     get_meme_raw_upload_by_id,
 )
-from src.tgbot.service import get_tg_user_by_id
+from src.tgbot.repo.memes import get_meme_by_id
+from src.tgbot.repo.users import get_tg_user_by_id
 from src.tgbot.user_info import get_user_info
 
 UPLOADED_MEME_REIVIEW_CALLBACK_DATA_PATTERN = "upload:{upload_id}:review:{action}"
@@ -167,8 +168,6 @@ async def _deduplicate_upload_via_ocr(
         status = status[0]
     if status != "ok":
         return meme, None
-
-    from src.tgbot.service import get_meme_by_id
 
     refreshed = await get_meme_by_id(meme["id"])
     if not refreshed:

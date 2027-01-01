@@ -245,10 +245,7 @@ async def test_inline_ocr_duplicate_uses_dedup_resolver(monkeypatch):
 
     with (
         patch.object(moderation, "describe_single_meme", new=AsyncMock(return_value="ok")),
-        patch(
-            "src.tgbot.service.get_meme_by_id",
-            new=AsyncMock(return_value=refreshed),
-        ),
+        patch.object(moderation, "get_meme_by_id", new=AsyncMock(return_value=refreshed)),
         patch.object(
             moderation,
             "find_duplicate_by_ocr_text",

@@ -70,14 +70,14 @@ async def test_db_user_info_has_the_keys_the_cache_requires():
     from tests.factories import cleanup_test_data, create_user
 
     from src.database import engine
-    from src.tgbot import service
+    from src.tgbot.repo import users
     from src.tgbot.user_info import USER_INFO_CACHE_REQUIRED_KEYS
 
     async with engine.connect() as conn:
         await create_user(conn, id=10001)
         await conn.commit()
     try:
-        row = await service.get_user_info(10001)
+        row = await users.get_user_info(10001)
         assert USER_INFO_CACHE_REQUIRED_KEYS <= row.keys()
     finally:
         async with engine.connect() as conn:

@@ -8,7 +8,8 @@ from telegram.error import BadRequest, Forbidden, RetryAfter
 from src.database import fetch_all
 from src.redis import redis_client
 from src.tgbot.bot import bot
-from src.tgbot.service import assign_experiment, mark_user_blocked
+from src.tgbot.repo.experiments import assign_experiment
+from src.tgbot.repo.users import mark_user_blocked
 
 logger = logging.getLogger(__name__)
 

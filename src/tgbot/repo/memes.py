@@ -73,10 +73,6 @@ async def get_last_reacted_meme_for_user(user_id: int) -> dict[str, Any] | None:
     )
 
 
-# Back-compat alias for older imports/tests.
-get_last_sent_meme_for_user = get_last_reacted_meme_for_user
-
-
 async def get_meme_stats(meme_id: int) -> dict[str, Any] | None:
     select_statement = select(meme_stats).where(meme_stats.c.meme_id == meme_id)
     return await fetch_one(select_statement)

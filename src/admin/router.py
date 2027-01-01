@@ -20,7 +20,7 @@ from src.admin.service import (
     switch_meme,
 )
 from src.storage.upload import download_meme_content_from_tg
-from src.tgbot.service import get_meme_by_id
+from src.tgbot.repo.memes import get_meme_by_id
 
 logger = logging.getLogger(__name__)
 

@@ -5,8 +5,8 @@ Cache user info in redis
 from collections import defaultdict
 
 from src import redis
-from src.tgbot import service
 from src.tgbot.exceptions import UserNotFound
+from src.tgbot.repo import users
 
 USER_INFO_CACHE_REQUIRED_KEYS = frozenset(
     {
@@ -31,7 +31,7 @@ async def cache_user_info(user_id: int, user_info: dict):
 
 
 async def update_user_info_cache(user_id: int) -> defaultdict:
-    user_info = await service.get_user_info(user_id)
+    user_info = await users.get_user_info(user_id)
     if user_info is None:
         raise UserNotFound(user_id)
 

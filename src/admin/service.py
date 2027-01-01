@@ -9,7 +9,8 @@ from src.database import engine
 from src.redis import redis_client
 from src.storage.constants import MemeStatus, MemeType
 from src.storage.meme_status import move_locked_meme
-from src.tgbot.service import get_meme_by_id, get_meme_source_by_id, get_meme_stats
+from src.tgbot.repo.meme_sources import get_meme_source_by_id
+from src.tgbot.repo.memes import get_meme_by_id, get_meme_stats
 
 # Cap for optional base64 embedding so agents don't pull multi‑MB videos into JSON.
 MAX_INLINE_MEDIA_BYTES = 4 * 1024 * 1024
