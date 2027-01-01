@@ -1,7 +1,3 @@
-"""
-Shared Prefect flow hooks for failure notifications.
-"""
-
 import logging
 import traceback
 
@@ -13,7 +9,6 @@ logger = logging.getLogger(__name__)
 
 
 def _extract_error_msg(state) -> str:
-    """Extract error message from a Prefect flow run state."""
     if state.message:
         return state.message[:500]
     if state.result:
@@ -28,7 +23,6 @@ def _extract_error_msg(state) -> str:
 
 
 def notify_telegram_on_failure(flow, flow_run, state):
-    """Send failure alert to Telegram admin chat when a flow fails."""
     error_msg = _extract_error_msg(state)
 
     bot_token = settings.TELEGRAM_BOT_TOKEN

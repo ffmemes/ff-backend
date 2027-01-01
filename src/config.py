@@ -1,5 +1,3 @@
-from typing import Any
-
 from pydantic import PostgresDsn, RedisDsn
 from pydantic_settings import BaseSettings
 
@@ -9,17 +7,12 @@ from src.constants import Environment
 class Config(BaseSettings):
     DATABASE_URL: PostgresDsn
     DATABASE_POOL_SIZE: int = 20
-    DATABASE_POOL_TTL: int = 60 * 20  # 20 minutes
-    # Off: the DB helpers in src/database.py retry stale connections; a ping per
-    # checkout cost 3 extra round trips on every query. Direct engine.begin() has no retry.
+    DATABASE_POOL_TTL: int = 60 * 20
     DATABASE_POOL_PRE_PING: bool = False
-    DATABASE_POOL_TIMEOUT: int = 15  # seconds; wait up to 15s for a free connection before failing
+    DATABASE_POOL_TIMEOUT: int = 15
     DATABASE_POOL_MAX_OVERFLOW: int = 20
 
     REDIS_URL: RedisDsn
-    REDIS_HEALTH_CHECK_INTERVAL: int = 30
-
-    SITE_DOMAIN: str = "myapp.com"
 
     ENVIRONMENT: Environment = Environment.PRODUCTION
 
@@ -29,19 +22,13 @@ class Config(BaseSettings):
     CORS_ORIGINS_REGEX: str | None = None
     CORS_HEADERS: list[str]
 
-    APP_VERSION: str = "1"
-
     TELEGRAM_BOT_TOKEN: str | None = None
     TELEGRAM_BOT_USERNAME: str | None = None
-    # The share button sends the meme itself. False brings the link back. Needs inline mode
-    # on in BotFather: without it Telegram rejects the button.
     INLINE_SHARE_ENABLED: bool = True
     TELEGRAM_BOT_WEBHOOK_SECRET: str | None = None
     MEME_STORAGE_TELEGRAM_CHAT_ID: str | None = None
     UPLOADED_MEMES_REVIEW_CHAT_ID: str | None = None
     ADMIN_LOGS_CHAT_ID: str | None = None
-    # Shared secret for internal /admin/* HTTP inspect endpoints (agents/operators).
-    # When unset, those routes return 503. Prefer a long random token; never commit it.
     ADMIN_API_TOKEN: str | None = None
 
     VK_TOKEN: str | None = None
@@ -49,7 +36,6 @@ class Config(BaseSettings):
     REDIS_MAX_CONNECTIONS: int = 128
 
     OPENROUTER_API_KEY: str | None = None
-    # Optional independent account for free-only OCR redundancy.
     OPENROUTER_API_KEY_SECONDARY: str | None = None
 
     # Source affinity policies (skip/dislike ≈ "next", not "ban channel").
@@ -81,22 +67,9 @@ class Config(BaseSettings):
     # Owner's Telegram user id for the daily channel digest; unset → ADMIN_LOGS_CHAT_ID.
     CHANNEL_DIGEST_CHAT_ID: str | None = None
 
-    PREFECT_API_URL: str | None = None
-
     TELEGRAM_API_ID: int | None = None
     TELEGRAM_API_HASH: str | None = None
     TELEGRAM_SESSION_STRING: str | None = None
 
-    # @model_validator(mode="after")
-    # def validate_sentry_non_local(self) -> "Config":
-    #     if self.ENVIRONMENT.is_deployed and not self.SENTRY_DSN:
-    #         raise ValueError("Sentry is not set")
-
-    #     return self
-
 
 settings = Config()
-
-app_configs: dict[str, Any] = {"title": "FFmemes API"}
-if not settings.ENVIRONMENT.is_debug:
-    app_configs["openapi_url"] = None  # hide docs

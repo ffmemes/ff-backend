@@ -1,10 +1,5 @@
-"""Sentry scrubbing and safe-context helpers.
-
-Sentry's default EventScrubber (send_default_pii=False) only filters a fixed key
-denylist in request/extra/user/breadcrumb data. It does not touch free-form
-strings, scope contexts, Sentry Logs, the webhook request body (Telegram message
-text) or the Telegram secret-token header, so those are handled here.
-"""
+"""Sentry's default scrubber misses free-form strings, contexts, Sentry Logs, the webhook
+body (Telegram message text) and the secret-token header. Those are handled here."""
 
 import logging
 import re
@@ -39,7 +34,6 @@ RAW_FILE_ID_KEYS = {"file_id", "telegram_file_id", "raw_file_id"}
 MAX_CONTEXT_STRING_LENGTH = 500
 MAX_LOG_BODY_LENGTH = 2000
 TEXT_SCRUBBERS = (
-    # URLs carry bot tokens (api.telegram.org/bot<token>/...) and signed params.
     (re.compile(r"https?://[^\s)>\]]+"), "[Filtered]"),
     (re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE), "Bearer [Filtered]"),
     (
@@ -49,8 +43,7 @@ TEXT_SCRUBBERS = (
         ),
         r"\1=[Filtered]",
     ),
-    (re.compile(r"\b\d{6,}:[A-Za-z0-9_-]{20,}\b"), "[Filtered]"),  # bare bot token
-    # Telegram file IDs and other opaque tokens.
+    (re.compile(r"\b\d{6,}:[A-Za-z0-9_-]{20,}\b"), "[Filtered]"),
     (
         re.compile(r"\b(?=[A-Za-z0-9_-]{32,}\b)(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_-]+\b"),
         "[Filtered]",
@@ -59,12 +52,10 @@ TEXT_SCRUBBERS = (
 
 
 def before_send(event: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any] | None:
-    """Strip payloads Sentry's default scrubber keeps: webhook body, frame vars, URLs."""
     request = event.get("request")
     if isinstance(request, dict):
-        request.pop("data", None)  # raw Telegram update: message text, contacts, names
-        if isinstance(request.get("url"), str):
-            request["url"] = _scrub_text(request["url"])
+        request.pop("data", None)
+        _scrub_field(request, "url")
         headers = request.get("headers")
         if isinstance(headers, dict):
             request["headers"] = {
@@ -72,28 +63,24 @@ def before_send(event: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any] 
             }
 
     for exc in (event.get("exception") or {}).get("values") or []:
-        if isinstance(exc.get("value"), str):
-            exc["value"] = _scrub_text(exc["value"])
+        _scrub_field(exc, "value")
         for frame in (exc.get("stacktrace") or {}).get("frames") or []:
             frame.pop("vars", None)
 
     logentry = event.get("logentry")
     if isinstance(logentry, dict):
         logentry.pop("params", None)
-        for key in ("message", "formatted"):
-            if isinstance(logentry.get(key), str):
-                logentry[key] = _scrub_text(logentry[key])
+        _scrub_field(logentry, "message")
+        _scrub_field(logentry, "formatted")
 
     for crumb in (event.get("breadcrumbs") or {}).get("values") or []:
-        if isinstance(crumb.get("message"), str):
-            crumb["message"] = _scrub_text(crumb["message"])
+        _scrub_field(crumb, "message")
         crumb.pop("data", None)
 
     return event
 
 
 def before_send_log(log: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any] | None:
-    """Scrub searchable Sentry Logs before they leave the process."""
     attributes = log.get("attributes")
     if isinstance(attributes, dict):
         log["attributes"] = {
@@ -104,14 +91,12 @@ def before_send_log(log: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any
             else value
             for key, value in attributes.items()
         }
-    if isinstance(log.get("body"), str):
-        log["body"] = _scrub_text(log["body"])
+    _scrub_field(log, "body")
     return log
 
 
 @contextmanager
 def telegram_update_scope(update: Any) -> Iterator[None]:
-    """Attach Telegram update context to Sentry events produced by one webhook."""
     with sentry_sdk.new_scope() as scope:
         user_id = getattr(getattr(update, "effective_user", None), "id", None)
         if user_id is not None:
@@ -149,7 +134,6 @@ def user_upload_observability_context(
     meme: dict[str, Any],
     meme_upload: dict[str, Any],
 ) -> dict[str, Any]:
-    """Build safe user-upload context without raw Telegram payloads or file IDs."""
     media = meme_upload.get("media") or {}
     forward_origin = meme_upload.get("forward_origin") or {}
     return {
@@ -189,7 +173,6 @@ def capture_handled_issue(
     contexts: dict[str, Any] | None = None,
     error: BaseException | None = None,
 ) -> str | None:
-    """Capture a handled backend failure as a Sentry event with safe context."""
     if error is not None:
         contexts = {
             **(contexts or {}),
@@ -209,7 +192,6 @@ def capture_handled_exception(
     tags: dict[str, Any] | None = None,
     contexts: dict[str, Any] | None = None,
 ) -> str | None:
-    """Capture a handled exception with stack trace and safe context."""
     contexts = {
         **(contexts or {}),
         "handled_failure": {"message": message, "type": type(error).__name__},
@@ -254,7 +236,6 @@ def capture_telegram_storage_upload_failure(
 
 
 def sentry_log_extra(context: dict[str, Any] | None = None, **values: Any) -> dict[str, Any]:
-    """Flatten safe context into LogRecord extras for Sentry Logs and JSON logs."""
     items = [
         (f"{namespace}_{key}", value)
         for namespace, namespace_values in (context or {}).items()
@@ -264,7 +245,8 @@ def sentry_log_extra(context: dict[str, Any] | None = None, **values: Any) -> di
     return {
         f"ff_{key}": _clean_scalar(value)
         for key, value in items
-        if _is_scalar(value) and not _is_sensitive_key(key)
+        if (value is None or isinstance(value, (Enum, str, int, float)))
+        and not _is_sensitive_key(key)
     }
 
 
@@ -326,9 +308,11 @@ def _scrub_text(text: str) -> str:
     return text
 
 
+def _scrub_field(holder: dict[str, object], key: str) -> None:
+    value = holder.get(key)
+    if isinstance(value, str):
+        holder[key] = _scrub_text(value)
+
+
 def _is_sensitive_key(key: str) -> bool:
     return any(part in key.lower() for part in SENSITIVE_KEY_PARTS)
-
-
-def _is_scalar(value: Any) -> bool:
-    return value is None or isinstance(value, (Enum, str, int, float, bool))

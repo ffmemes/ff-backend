@@ -34,7 +34,7 @@ _pool_kwargs: dict = dict(
 )
 if settings.ENVIRONMENT != Environment.TESTING:
     _pool_kwargs.update(
-        health_check_interval=settings.REDIS_HEALTH_CHECK_INTERVAL,
+        health_check_interval=30,
         socket_keepalive=True,
     )
 
