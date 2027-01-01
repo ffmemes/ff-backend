@@ -13,11 +13,14 @@ from src.config import settings
 from src.observability.sentry import before_send, before_send_log
 from src.tgbot import app as tgbot_app
 from src.tgbot.router import router as tgbot_router
+from src.tgbot.telegram_retry import telegram_call_with_retry
 
 
 @asynccontextmanager
 async def lifespan(_application: FastAPI) -> AsyncGenerator:
-    await tgbot_app.application.initialize()
+    await telegram_call_with_retry(
+        tgbot_app.application.initialize, action="startup", pauses=(1, 2, 4, 8, 16)
+    )
 
     yield
 
