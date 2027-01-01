@@ -1,5 +1,6 @@
-# Needs the owner's approval once "Require review from Code Owners" is on for production:
-# migrations (applied by hand), and everything that decides whether a change passes or starts.
+# The owner is asked to review these: migrations (applied by hand), and everything that decides
+# whether a change passes or starts. It blocks a merge only with "Require review from Code Owners",
+# which would also lock the owner's own pull requests: GitHub does not let an author approve.
 /.github/                 @ohld
 /alembic/                 @ohld
 /alembic.ini              @ohld
