@@ -12,13 +12,7 @@ async def refresh_user_meme_source_stats_on_connection(
     user_ids: Collection[int],
     meme_source_ids: Collection[int],
 ) -> None:
-    """Recompute a small, known set of user/source preference rows.
-
-    Duplicate resolution changes historic reactions outside the seven-day
-    batch window.  Rebuild only the users whose duplicate-side history was
-    removed and the two sources involved in that merge, including deletion of
-    rows which no longer have an explicit reaction.
-    """
+    """Rebuild what a duplicate merge touched: it changes reactions older than the batch window."""
     affected_user_ids = list(set(user_ids))
     affected_source_ids = list(set(meme_source_ids))
     if not affected_user_ids or not affected_source_ids:
@@ -81,12 +75,7 @@ async def refresh_user_meme_source_stats_on_connection(
 
 
 async def calculate_user_meme_source_stats() -> None:
-    """Recompute per-user per-source stats for the scheduled batch.
-
-    Normally the scheduled batch is the sole writer to user_meme_source_stats,
-    but Prefect retries can cause concurrent runs. Use the deduplication lock so its full-batch
-    snapshot cannot overwrite a targeted duplicate-merge refresh.
-    """
+    """Takes the dedup lock, so this full snapshot cannot overwrite a merge refresh."""
     query = """
         INSERT INTO user_meme_source_stats (
             user_id,
