@@ -41,6 +41,7 @@ services:
     env_file:
       - .env
     environment:
+      PROCESS: flows
       PREFECT_API_URL: "http://prefect-server:4200/api"
       PREFECT_API_AUTH_STRING: "${PREFECT_AUTH_STRING}"
       PYTHONPATH: "/src"
