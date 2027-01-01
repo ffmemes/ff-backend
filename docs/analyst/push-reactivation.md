@@ -1,5 +1,8 @@
 # Dormant-user push response
 
+> The scripts below were deleted on 2027-01-01: the last run was in November 2026 and no model of theirs
+> chooses a push. To run them again, take `scripts/analysis/` from commit `c9100637`.
+
 A historical example is one accepted reengagement push to an ordinary user with a recorded callback 7–365 days earlier. Its binary outcome is a stored like or dislike on the pushed meme within the next 24 hours. Telegram does not expose a message-open event. A later reaction correction can overwrite the original callback.
 
 ## Run the monthly evaluation
