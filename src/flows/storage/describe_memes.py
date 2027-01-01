@@ -32,7 +32,7 @@ from src.flows.storage.openrouter_vision import (
     run_attempt_cap,
 )
 from src.redis import redis_client
-from src.storage.deduplication.policies import deduplicate_described_meme
+from src.storage.deduplication import deduplicate_described_meme
 from src.storage.upload import download_meme_content_from_tg
 from src.tgbot.logs import log as admin_log
 
@@ -98,14 +98,9 @@ async def describe_single_meme(
 
 
 async def _deduplicate_by_text(queued: QueuedMeme, ocr_text: str, log: Log) -> None:
-    result = await deduplicate_described_meme(queued.id, ocr_text, status=queued.status)
-    if result.duplicate_found:
-        log.info(
-            "Meme %s resolved as OCR duplicate of %s after describe: %s",
-            result.meme_id,
-            result.duplicate_of,
-            result.resolution,
-        )
+    merge = await deduplicate_described_meme(queued.id, ocr_text, status=queued.status)
+    if merge is not None:
+        log.info("Same text after describe: %s", merge)
 
 
 async def _alert_if_silent(described: int) -> None:

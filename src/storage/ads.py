@@ -66,17 +66,10 @@ STOP_WORDS = [
 MENTION_WORDS = ["@", "http", "t.me/"]
 
 
-def text_is_adverisement(original_text: str | None) -> bool:
-    if original_text is None:
-        return False
+def text_is_adverisement(original_text: str) -> bool:
     text = original_text.lower().strip()
     return len(text) > MAX_MEME_CAPTION_LENGTH or any(word in text for word in STOP_WORDS)
 
 
-def filter_caption(original_text: str | None) -> str | None:
-    """None for an ad or a caption with a link or mention."""
-    if original_text is None or text_is_adverisement(original_text):
-        return None
-    if any(word in original_text for word in MENTION_WORDS):
-        return None
-    return original_text
+def has_mention(caption: str) -> bool:
+    return any(word in caption for word in MENTION_WORDS)

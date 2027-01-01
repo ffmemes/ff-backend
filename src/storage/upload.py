@@ -1,221 +1,122 @@
 import asyncio
-import io
 import logging
-from typing import Any
+from datetime import timedelta
 
 import httpx
-import telegram
-from pydantic import AnyHttpUrl
-from telegram.error import BadRequest, RetryAfter
+from telegram import Animation, Document, PhotoSize, Video
+from telegram.error import BadRequest, RetryAfter, TimedOut
 
 from src.config import settings
-from src.observability.sentry import (
-    capture_telegram_storage_upload_failure,
-    sentry_log_extra,
-)
+from src.observability.sentry import capture_telegram_storage_upload_failure
 from src.storage.constants import MemeStatus, MemeType
-from src.storage.deduplication.finder import find_duplicate_by_file_id
-from src.storage.deduplication.image_hash import dhash
+from src.storage.deduplication import dhash, find_duplicate_by_file_id
 from src.storage.meme_status import set_meme_status
-from src.storage.parsers.constants import USER_AGENT
+from src.storage.parsers.base import USER_AGENT
 from src.tgbot.bot import bot
 
 logger = logging.getLogger(__name__)
+MAX_ATTEMPTS = 3
+SECONDS_BETWEEN_ATTEMPTS = 3
+DEAD_LINK_STATUSES = (400, 403, 404, 500)
+
+type StoredMedia = PhotoSize | Video | Animation | Document
 
 
-async def download_meme_content_file(
-    url: AnyHttpUrl,
-) -> bytes | None:
-    async with httpx.AsyncClient(timeout=20.0) as client:
+async def download_meme_content_file(url: str) -> bytes | None:
+    """None when the link is dead or too slow; another failure is raised and tried again later."""
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
         try:
-            response = await client.get(
-                url,
-                headers={"User-Agent": USER_AGENT},
-                follow_redirects=True,
-            )
+            response = await client.get(url, headers={"User-Agent": USER_AGENT})
         except (httpx.ConnectTimeout, httpx.ReadTimeout, httpx.ConnectError):
             return None
-
-        if response.status_code in (400, 403, 404, 500):
-            return None
-
-        response.raise_for_status()
-
-        if not response.content:
-            logging.warning("Empty content from URL: %s", url)
-            return None
-
-        return response.content
+    if response.status_code in DEAD_LINK_STATUSES:
+        return None
+    response.raise_for_status()
+    return response.content or None
 
 
-async def download_meme_content_from_tg(
-    file_id: str,
-) -> bytes:
+async def download_meme_content_from_tg(file_id: str) -> bytes:
     file = await bot.get_file(file_id)
-    file_bytearray = await file.download_as_bytearray()
-    return bytes(file_bytearray)
+    return bytes(await file.download_as_bytearray())
 
 
-async def _image_hash(meme_id: int, meme_type: MemeType, content: bytes, media: Any) -> int | None:
-    """dHash of the uploaded image, or of Telegram's thumbnail for video/animation.
-
-    Never raises: a hash failure must not break the upload.
-    """
+async def _image_hash(content: bytes, media: StoredMedia) -> int | None:
+    """Hash the picture or the video thumbnail; a failure must not break the upload."""
     try:
-        if meme_type == MemeType.IMAGE:
+        if isinstance(media, PhotoSize):
             return dhash(content)
-        thumbnail = getattr(media, "thumbnail", None)
-        if thumbnail:
-            return dhash(await download_meme_content_from_tg(thumbnail.file_id))
+        if media.thumbnail:
+            return dhash(await download_meme_content_from_tg(media.thumbnail.file_id))
     except Exception:
-        logger.warning("image_hash failed for meme %s", meme_id, exc_info=True)
+        logger.warning("image_hash failed for file %s", media.file_id, exc_info=True)
     return None
 
 
-async def _upload_meme_content_to_tg(
-    meme_id: int,
-    meme_type: MemeType,
-    content: bytes,
-) -> dict[str, Any] | None:
-    file_id = None
-    media = None
-
-    if meme_type == MemeType.IMAGE:
-        try:
-            msg = await bot.send_photo(
-                chat_id=settings.MEME_STORAGE_TELEGRAM_CHAT_ID, photo=content
-            )
-        except telegram.error.TimedOut:
-            return None
-        media = msg.photo[-1]
-        file_id = media.file_id
-
-    if meme_type == MemeType.VIDEO:
-        try:
-            msg = await bot.send_video(
-                chat_id=settings.MEME_STORAGE_TELEGRAM_CHAT_ID, video=content
-            )
-        except telegram.error.TimedOut:
-            return None
-        media = msg.video
-        file_id = media.file_id
-
-    if meme_type == MemeType.ANIMATION:
-        try:
-            animation_stream = io.BytesIO(content)
-            animation_stream.name = "animation.mp4"
-            animation_stream.seek(0)
-            msg = await bot.send_animation(
-                chat_id=settings.MEME_STORAGE_TELEGRAM_CHAT_ID,
-                animation=animation_stream,
-            )
-        except telegram.error.TimedOut:
-            return None
-
-        media = msg.animation or msg.video or msg.document
-        if not media:
-            logging.warning(
-                "Telegram did not return animation/video/document for meme %s upload.",
-                meme_id,
-            )
-            return None
-        file_id = media.file_id
-
-    if not file_id:
+async def _send_to_storage(meme_type: MemeType, content: bytes) -> StoredMedia | None:
+    chat_id = str(settings.MEME_STORAGE_TELEGRAM_CHAT_ID)
+    try:
+        match meme_type:
+            case MemeType.IMAGE:
+                return (await bot.send_photo(chat_id=chat_id, photo=content)).photo[-1]
+            case MemeType.VIDEO:
+                return (await bot.send_video(chat_id=chat_id, video=content)).video
+            case MemeType.ANIMATION:
+                message = await bot.send_animation(
+                    chat_id=chat_id, animation=content, filename="animation.mp4"
+                )
+                return message.animation or message.video or message.document
+    except TimedOut:
         return None
 
-    image_hash = await _image_hash(meme_id, meme_type, content, media)
 
+async def _store(meme_id: int, meme_type: MemeType, content: bytes) -> dict[str, object] | None:
+    media = await _send_to_storage(meme_type, content)
+    if media is None:
+        return None
+    file_id = media.file_id
+    image_hash = await _image_hash(content, media)
     duplicate_of = await find_duplicate_by_file_id(meme_id, file_id)
-    status = MemeStatus.CREATED
-    columns: dict[str, object] = {"telegram_file_id": file_id, "image_hash": image_hash}
-    if duplicate_of:
-        logging.info(
-            "Meme %s is a file_id duplicate of meme %s, marking as duplicate.",
-            meme_id,
-            duplicate_of,
-        )
-        status = MemeStatus.DUPLICATE
-        columns["duplicate_of"] = duplicate_of
-    return await set_meme_status(meme_id, status, **columns)
+    status, link = MemeStatus.CREATED, {}
+    if duplicate_of is not None:
+        status, link = MemeStatus.DUPLICATE, {"duplicate_of": duplicate_of}
+    return await set_meme_status(
+        meme_id, status, telegram_file_id=file_id, image_hash=image_hash, **link
+    )
 
 
 async def upload_meme_content_to_tg(
-    meme: dict[str, Any],
+    meme_id: int,
+    meme_type: MemeType,
     content: bytes,
     *,
-    observability_context: dict[str, Any] | None = None,
-) -> dict[str, Any] | None:
-    max_attempts = 3
-    content_size = len(content)
-    for attempt in range(1, max_attempts + 1):
+    observability_context: dict[str, object] | None = None,
+) -> dict[str, object] | None:
+    """Store the file in Telegram and return the meme row; None means the meme is now broken."""
+    rejected = None
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        pause = SECONDS_BETWEEN_ATTEMPTS
         try:
-            meme_result = await _upload_meme_content_to_tg(
-                meme_id=meme["id"],
-                meme_type=meme["type"],
-                content=content,
-            )
-            if meme_result:
-                return meme_result
-        except RetryAfter as e:
-            logger.warning(
-                "Flood control exceeded while uploading meme to Telegram",
-                extra=sentry_log_extra(
-                    observability_context,
-                    meme_id=meme["id"],
-                    meme_type=meme["type"],
-                    attempt=attempt,
-                    max_attempts=max_attempts,
-                    retry_after=e.retry_after,
-                    content_size=content_size,
-                    error_type=type(e).__name__,
-                ),
-            )
-            await asyncio.sleep(e.retry_after)
-        except BadRequest as e:
-            logger.warning(
-                "Telegram rejected meme upload: %s",
-                e,
-                extra=sentry_log_extra(
-                    observability_context,
-                    meme_id=meme["id"],
-                    meme_type=meme["type"],
-                    attempt=attempt,
-                    max_attempts=max_attempts,
-                    content_size=content_size,
-                    error_type=type(e).__name__,
-                ),
-            )
-            capture_telegram_storage_upload_failure(
-                meme,
-                reason="bad_request",
-                attempt=attempt,
-                max_attempts=max_attempts,
-                content_size=content_size,
-                error=e,
-                observability_context=observability_context,
-            )
-            await set_meme_status(meme["id"], MemeStatus.BROKEN_CONTENT_LINK)
-            return None
+            stored = await _store(meme_id, meme_type, content)
+            if stored is not None:
+                return stored
+        except RetryAfter as error:
+            logger.warning("Meme %s, attempt %s: %s", meme_id, attempt, error)
+            asked = error.retry_after
+            pause += int(asked.total_seconds() if isinstance(asked, timedelta) else asked)
+        except BadRequest as error:
+            rejected = error
+            break
+        await asyncio.sleep(pause)
 
-        await asyncio.sleep(3)
-
-    logger.warning(
-        "Meme failed to upload to Telegram after retries",
-        extra=sentry_log_extra(
-            observability_context,
-            meme_id=meme["id"],
-            meme_type=meme["type"],
-            max_attempts=max_attempts,
-            content_size=content_size,
-        ),
-    )
+    logger.warning("Meme %s is not stored after %s attempts: %s", meme_id, attempt, rejected)
     capture_telegram_storage_upload_failure(
-        meme,
-        reason="retry_exhausted",
-        max_attempts=max_attempts,
-        content_size=content_size,
+        {"id": meme_id, "type": meme_type},
+        reason="bad_request" if rejected else "retry_exhausted",
+        attempt=attempt if rejected else None,
+        max_attempts=MAX_ATTEMPTS,
+        content_size=len(content),
+        error=rejected,
         observability_context=observability_context,
     )
-    await set_meme_status(meme["id"], MemeStatus.BROKEN_CONTENT_LINK)
+    await set_meme_status(meme_id, MemeStatus.BROKEN_CONTENT_LINK)
     return None

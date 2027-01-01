@@ -9,8 +9,6 @@ from telegram.ext import (
 )
 
 from src import localizer
-from src.flows.parsers.tg import parse_telegram_source
-from src.flows.parsers.vk import parse_vk_source
 from src.redis import UserInfo
 from src.storage.constants import MemeSourceStatus, MemeSourceType
 from src.storage.etl import normalize_telegram_channel_url
@@ -18,6 +16,7 @@ from src.storage.moderation import (
     MemeSourceNotFoundError,
     advance_meme_source,
 )
+from src.storage.source_parsing import parse_telegram_source, parse_vk_source
 from src.tgbot.handlers.moderator.permissions import get_moderator_user_info
 from src.tgbot.logs import log
 from src.tgbot.repo.meme_sources import get_meme_source_stats_by_id, get_or_create_meme_source
@@ -140,7 +139,6 @@ async def handle_meme_source_language_selection(
             meme_source_id,
             moderator_id=str(user.id),
             language_code=lang_code,
-            trigger_parse=False,
         )
     except MemeSourceNotFoundError:
         await query.answer(_t("moderator.meme_source.not_found", lang))
@@ -152,7 +150,7 @@ async def handle_meme_source_language_selection(
     )
 
     await query.answer(_t("moderator.meme_source.language_updated", lang, language=lang_code))
-    await meme_source_admin_pipeline(result["source"], update, lang)
+    await meme_source_admin_pipeline(dict(result["source"]), update, lang)
 
 
 async def handle_meme_source_change_status(
@@ -178,7 +176,6 @@ async def handle_meme_source_change_status(
             meme_source_id,
             moderator_id=str(user.id),
             status=status,
-            trigger_parse=False,
         )
     except MemeSourceNotFoundError:
         await query.answer(
@@ -202,7 +199,7 @@ async def handle_meme_source_change_status(
         _t("moderator.meme_source.status_updated", lang, status=_status_label(status, lang))
     )
     meme_source = result["source"]
-    await meme_source_admin_pipeline(meme_source, update, lang)
+    await meme_source_admin_pipeline(dict(meme_source), update, lang)
 
     parse = _PARSERS.get(str(meme_source["type"]))
     if status == MemeSourceStatus.PARSING_ENABLED and parse:

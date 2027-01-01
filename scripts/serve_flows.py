@@ -38,8 +38,7 @@ from src.flows.moderator.source_voting import daily_moderator_source_voting
 from src.flows.monitors.ghost_users import monitor_ghost_users
 
 # Parsers
-from src.flows.parsers.tg import parse_telegram_sources
-from src.flows.parsers.vk import parse_vk_sources
+from src.flows.parsers import parse_telegram_sources, parse_vk_sources
 
 # Rewards
 from src.flows.rewards.uploaded_memes import (

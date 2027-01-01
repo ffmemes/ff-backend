@@ -4,6 +4,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import pytest
 from telegram import Message
 
+from src.storage.deduplication import Merge
 from src.tgbot.handlers.upload import moderation
 
 
@@ -258,9 +259,7 @@ async def test_inline_ocr_duplicate_uses_dedup_resolver(monkeypatch):
         patch.object(
             moderation,
             "resolve_duplicate",
-            new=AsyncMock(
-                return_value=SimpleNamespace(original_id=10000, reason="upload_ocr_text")
-            ),
+            new=AsyncMock(return_value=Merge(10002, 10000, 0)),
         ) as resolve_duplicate,
     ):
         refreshed_result, duplicate = await moderation._deduplicate_upload_via_ocr(meme)
@@ -269,7 +268,7 @@ async def test_inline_ocr_duplicate_uses_dedup_resolver(monkeypatch):
     assert duplicate is not None
     assert duplicate.duplicate_of == 10000
     find_duplicate.assert_awaited_once_with(10002, "same visible meme text")
-    resolve_duplicate.assert_awaited_once_with(10002, 10000, reason="upload_ocr_text")
+    resolve_duplicate.assert_awaited_once_with(10002, 10000)
 
 
 @pytest.mark.parametrize("stats_error", [None, RuntimeError("stats are down")])

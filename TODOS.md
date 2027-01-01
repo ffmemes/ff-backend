@@ -34,7 +34,7 @@
 
 ### ~~Align VK ETL guards with TG~~ — SHIPPED
 **What:** VK ETL `parsing_enabled` + top-view gate; unload broken-link retry; parse auto-snooze (same as TG).
-**Files:** `src/storage/etl.py`, `src/storage/service.py`, `src/flows/parsers/vk.py`
+**Files:** `src/storage/etl.py`, `src/storage/service.py`, `src/storage/source_parsing.py`
 **Tests:** `tests/storage/test_vk_etl_parity.py`
 
 ### Auto-discover sources from forwards

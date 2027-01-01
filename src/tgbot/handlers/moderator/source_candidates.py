@@ -2,11 +2,8 @@ from telegram import Update
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
-from src.storage.source_voting import (
-    VoteRecorded,
-    VoteRefused,
-    record_source_candidate_vote,
-)
+from src.storage.source_voting import VoteRecorded, VoteRefused, record_source_candidate_vote
+from src.tgbot.constants import TELEGRAM_MODERATOR_CHAT_ID
 from src.tgbot.handlers.moderator.meme_source import meme_source_admin_pipeline
 from src.tgbot.handlers.moderator.permissions import get_moderator_user_info
 from src.tgbot.logs import log
@@ -21,12 +18,9 @@ from src.tgbot.senders.keyboards import (
     source_candidate_vote_keyboard,
 )
 
-_LIST_LIMIT = 20
 _VOTE_REFUSALS = {
     "closed": "Голосование уже закрыто",
-    "wrong_chat": "Это голосование работает только в модераторском чате",
     "not_found": "Не удалось учесть голос",
-    "invalid_vote": "Не удалось учесть голос",
 }
 
 
@@ -45,7 +39,7 @@ async def handle_discovered_sources_command(
         await message.reply_text("Only moderators can list source candidates.")
         return
 
-    candidates = await list_pending_source_candidates(limit=_LIST_LIMIT)
+    candidates = await list_pending_source_candidates()
     if not candidates:
         await message.reply_text("No discovered TG source candidates pending.")
         return
@@ -114,29 +108,23 @@ async def handle_source_candidate_vote(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
-    query = update.callback_query
-    if query is None or update.effective_user is None or update.effective_chat is None:
+    query, user, chat = update.callback_query, update.effective_user, update.effective_chat
+    if query is None or query.data is None or user is None or chat is None:
+        return
+    if chat.id != TELEGRAM_MODERATOR_CHAT_ID:
+        await query.answer("Это голосование работает только в модераторском чате")
         return
 
-    _, poll_id, vote = query.data.split(":")
-    match await record_source_candidate_vote(
-        poll_id=int(poll_id),
-        user_id=update.effective_user.id,
-        vote=int(vote),
-        chat_id=update.effective_chat.id,
-    ):
-        case VoteRecorded(counts=counts, changed=changed):
+    poll_id, vote = map(int, query.data.split(":")[1:])
+    match await record_source_candidate_vote(poll_id, user.id, vote):
+        case VoteRefused(reason):
+            await query.answer(_VOTE_REFUSALS[reason])
+        case VoteRecorded(counts, changed):
             await query.answer("Голос изменен" if changed else "Голос учтен")
             try:
                 await query.edit_message_reply_markup(
-                    reply_markup=source_candidate_vote_keyboard(
-                        int(poll_id),
-                        yes_count=counts.yes,
-                        no_count=counts.no,
-                    )
+                    source_candidate_vote_keyboard(poll_id, counts.yes, counts.no)
                 )
             except BadRequest as e:
                 if "Message is not modified" not in str(e):
                     raise
-        case VoteRefused(reason=reason):
-            await query.answer(_VOTE_REFUSALS[reason])

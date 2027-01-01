@@ -1,246 +1,165 @@
-import datetime
 import logging
 import re
-import urllib.parse
-from typing import Optional
+from datetime import datetime
+from urllib.parse import urljoin
 
-import bs4
+from bs4 import BeautifulSoup, Tag
 
-from src.storage.parsers.base import Scraper, ScraperException
-from src.storage.parsers.constants import USER_AGENT
+from src.storage.parsers.base import PageError, get_page
 from src.storage.parsers.schemas import TgChannelPostParsingResult
 
 logger = logging.getLogger(__name__)
-_SINGLE_MEDIA_LINK_PATTERN = re.compile(r"^https://t\.me/[^/]+/\d+\?single$")
-_STYLE_MEDIA_URL_PATTERN = re.compile(r"url\(\'(.*?)\'\)")
-_TRAILING_NUM_PATTERN = re.compile(r"[\d.]+[KM]?$")
+BASE_URL = "https://t.me"
+POSTS_PER_PAGE = 10
+PAGE_STEP = 20
+AUTHOR_CLASSES = {"tgme_widget_message_user", "tgme_widget_message_author"}
+_ALBUM_ITEM_URL = re.compile(r"^https://t\.me/[^/]+/\d+\?single$")
+_STYLE_URL = re.compile(r"url\(\'(.*?)\'\)")
+_TRAILING_NUMBER = re.compile(r"[\d.]+[KM]?$")
 
 
-class TelegramChannelScraper(Scraper):
-    def __init__(self, tg_username: str, **kwargs):
-        super().__init__(**kwargs)
-        self._name = tg_username
-        self._headers = {"User-Agent": USER_AGENT}
-        self.base_url = "https://t.me"
+async def fetch_telegram_posts(channel: str, count: int) -> list[TgChannelPostParsingResult]:
+    """The latest posts from the public web page of the channel, newest first."""
+    response = await get_page(f"{BASE_URL}/s/{channel}")
+    if "/s/" not in str(response.url):
+        logger.warning("No public post list for @%s", channel)
+        return []
+    page = BeautifulSoup(response.content, "lxml", from_encoding="utf-8")
+    found: list[Tag] = []
+    url = ""
+    for _ in range(count // POSTS_PER_PAGE):
+        found.extend(page.find_all("div", class_="tgme_widget_message", attrs={"data-post": True}))
+        url = _older_page_url(page, url)
+        if not url:
+            break
+        try:
+            response = await get_page(url)
+        except PageError as error:
+            logger.warning("Only %s posts of @%s: %s", len(found), channel, error)
+            break
+        page = BeautifulSoup(response.content, "lxml", from_encoding="utf-8")
 
-    async def _initial_page(self):
-        req = await self._request(f"{self.base_url}/s/{self._name}", headers=self._headers)
-        if req.status_code != 200:
-            raise ScraperException(f"Got status code {req.status_code}")
-        r = await req.aread()
-        return req, bs4.BeautifulSoup(r.decode("utf-8"), "lxml")
-
-    async def get_items(
-        self, num_of_posts: Optional[int] = None
-    ) -> list[TgChannelPostParsingResult]:
-        r, soup = await self._initial_page()
-        if "/s/" not in str(r.url):
-            logger.warning("No public post list for this user")
-            return []
-        next_page_url = ""
-        raw_posts, posts = [], []
-        if num_of_posts:
-            total_posts = num_of_posts
-        else:
-            total_posts = int(
-                soup.find("a", attrs={"class": "tgme_widget_message_date"}, href=True)[
-                    "href"
-                ].split("/")[-1]
-            )
-        for _ in range(total_posts // 10):
-            raw_posts.extend(
-                soup.find_all("div", attrs={"class": "tgme_widget_message", "data-post": True})
-            )
-            page_link = soup.find("a", attrs={"class": "tme_messages_more", "data-before": True})
-            if not page_link:
-                if "=" not in next_page_url:
-                    next_page_url = soup.find("link", attrs={"rel": "canonical"}, href=True)["href"]
-                next_post_index = int(next_page_url.split("=")[-1]) - 20
-                if next_post_index > 20:
-                    page_link = {"href": next_page_url.split("=")[0] + f"={next_post_index}"}
-                else:
-                    break
-            next_page_url = urllib.parse.urljoin(self.base_url, page_link["href"])
-            req = await self._request(next_page_url, headers=self._headers)
-            r = await req.aread()
-            if req.status_code != 200:
-                logger.fatal(f"Status: {req.status_code}. Got {len(raw_posts)} / {total_posts}.")
-                break
-            soup = bs4.BeautifulSoup(r.decode("utf-8"), "lxml")
-        raw_posts = reversed(raw_posts)
-        if num_of_posts:
-            counter = 0
-            for post in raw_posts:
-                try:
-                    posts.append(await self.get_post_details(post))
-                except Exception as e:
-                    post_id = post.get("data-post", "unknown")
-                    logger.warning(f"Failed to parse post {post_id}: {e}")
-                    continue
-                counter += 1
-                if counter == num_of_posts:
-                    break
-        else:
-            for post in raw_posts:
-                try:
-                    posts.append(await self.get_post_details(post))
-                except Exception as e:
-                    post_id = post.get("data-post", "unknown")
-                    logger.warning(f"Failed to parse post {post_id}: {e}")
-        return posts
-
-    async def get_post_details(self, post) -> TgChannelPostParsingResult:
-        post_date_obj = post.find("div", class_="tgme_widget_message_footer").find(
-            "a", class_="tgme_widget_message_date"
-        )
-
-        raw_url = post_date_obj["href"]
-        if (
-            not raw_url.startswith(self.base_url)
-            or sum(x == "/" for x in raw_url) != 4
-            or raw_url.rsplit("/", 1)[1].strip("0123456789") != ""
-        ):
-            logger.warning(f"Possibly incorrect URL: {raw_url!r}")
-
-        post_date = datetime.datetime.strptime(
-            post_date_obj.find("time", datetime=True)["datetime"]
-            .replace("-", "", 2)
-            .replace(":", ""),
-            "%Y%m%dT%H%M%S%z",
-        ).replace(tzinfo=None)
-
-        url = raw_url.replace("//t.me/", "//t.me/s/")
-
-        media = []
-        outlinks = []
-        mentions = []
-        hashtags = []
-        forwarded = None
-        forwarded_url = None
-
-        if forward_tag := post.find("a", class_="tgme_widget_message_forwarded_from_name"):
-            forwarded_url = forward_tag["href"]
-            forwarded_name = forwarded_url.split("t.me/")[1].split("/")[0]
-            forwarded = {"username": forwarded_name}
-
-        if message := post.find("div", class_="tgme_widget_message_text"):
-            content = message.get_text(separator="\n")
-        else:
-            content = None
-
-        for link in post.find_all("a"):
-            if any(
-                x in link.parent.attrs.get("class", [])
-                for x in ("tgme_widget_message_user", "tgme_widget_message_author")
-            ):
-                continue
-
-            if link["href"] == raw_url or link["href"] == url:
-                style = link.attrs.get("style", "")
-                if style != "":
-                    imge_urls = _STYLE_MEDIA_URL_PATTERN.findall(style)
-                    imge_urls = [{"url": i} for i in imge_urls]
-                    media.extend(imge_urls)
-                    continue
-
-            if _SINGLE_MEDIA_LINK_PATTERN.match(link["href"]):
-                style = link.attrs.get("style", "")
-                imge_urls = _STYLE_MEDIA_URL_PATTERN.findall(style)
-                imge_urls = [{"url": i} for i in imge_urls]
-                media.extend(imge_urls)
-                continue
-
-            if link.text.startswith("@"):
-                mentions.append(link.text.strip("@"))
-                continue
-
-            if link.text.startswith("#"):
-                hashtags.append(link.text.strip("#"))
-                continue
-
-            href = urllib.parse.urljoin(self.base_url, link["href"])
-
-            if (href not in outlinks) and (href != raw_url) and (href != forwarded_url):
-                outlinks.append(href)
-
-        for videoplayer in post.find_all("a", {"class": "tgme_widget_message_video_player"}):
-            itag = videoplayer.find("i")
-            if itag is None:
-                video_url = None
-                video_thumbnail_url = None
-            else:
-                style = itag["style"]
-                video_thumbnail_url = _STYLE_MEDIA_URL_PATTERN.findall(style)[0]
-                video_tag = videoplayer.find("video")
-                video_url = None if video_tag is None else video_tag["src"]
-
-            video_data = {
-                "thumbnailUrl": video_thumbnail_url,
-                "url": video_url,
-            }
-            time_tag = videoplayer.find("time")
-            if time_tag is not None:
-                video_data["duration"] = _duration_str_to_seconds(videoplayer.find("time").text)
-
-            media.append(video_data)
-
-        link_preview = {}
-        if link_preview_a := post.find("a", class_="tgme_widget_message_link_preview"):
-            link_preview = {}
-            link_preview["href"] = urllib.parse.urljoin(self.base_url, link_preview_a["href"])
-            if site_name_div := link_preview_a.find("div", class_="link_preview_site_name"):
-                link_preview["siteName"] = site_name_div.text
-            if title_div := link_preview_a.find("div", class_="link_preview_title"):
-                link_preview["title"] = title_div.text
-            if description_div := link_preview_a.find("div", class_="link_preview_description"):
-                link_preview["description"] = description_div.text
-            if image_i := link_preview_a.find("i", class_="link_preview_image"):
-                if image_i["style"].startswith("background-image:url('"):
-                    link_preview["image"] = image_i["style"][22 : image_i["style"].index("'", 22)]
-                else:
-                    logger.warning(f"Could not process link preview image on {url}")
-            if link_preview["href"] in outlinks:
-                outlinks.remove(link_preview["href"])
-
-        views_span = post.find("span", class_="tgme_widget_message_views")
-        views = 0 if views_span is None else _parse_num(views_span.text)
-
-        reactions = None
-        if reactions_div := post.find("div", class_="tgme_widget_message_reactions"):
-            try:
-                reactions = sum(
-                    _parse_num(_TRAILING_NUM_PATTERN.search(span.text.strip()).group())
-                    for span in reactions_div.find_all("span", class_="tgme_reaction")
-                )
-            except (AttributeError, ValueError):
-                logger.warning("Unparsed reactions block in %s", url)
-
-        return TgChannelPostParsingResult(
-            post_id=int(url.split("/")[-1]),
-            url=url,
-            date=post_date,
-            content=content,
-            media=media,
-            mentions=mentions,
-            hashtags=hashtags,
-            forwarded=forwarded,
-            forwarded_url=forwarded_url,
-            link_preview=link_preview,
-            out_links=outlinks,
-            views=views,
-            reactions=reactions,
-        )
+    posts: list[TgChannelPostParsingResult] = []
+    for post in reversed(found):
+        if len(posts) == count:
+            break
+        try:
+            posts.append(parse_post(post))
+        except Exception:
+            logger.warning("Failed to parse post %s", post.get("data-post"), exc_info=True)
+    return posts
 
 
-def _duration_str_to_seconds(duration_str: str):
-    duration_list = duration_str.split(":")
-    return sum([int(s) * int(g) for s, g in zip([1, 60, 3600], reversed(duration_list))])
+def _older_page_url(page: BeautifulSoup, current_url: str) -> str:
+    """Some pages have no link to older posts: count 20 posts back from the page's own address."""
+    more = page.find("a", class_="tme_messages_more", attrs={"data-before": True})
+    if more is not None:
+        return urljoin(BASE_URL, str(more["href"]))
+    if "=" not in current_url:
+        current_url = str(page.select("link[rel=canonical][href]")[0]["href"])
+    before = int(current_url.split("=")[-1]) - PAGE_STEP
+    return urljoin(BASE_URL, f"{current_url.split('=')[0]}={before}") if before > PAGE_STEP else ""
 
 
-def _parse_num(s: str):
-    s = s.replace(" ", "")
-    if s.endswith("M"):
-        return int(float(s[:-1]) * 1e6)
-    elif s.endswith("K"):
-        return int(float(s[:-1]) * 1000)
-    return int(s)
+def parse_post(post: Tag) -> TgChannelPostParsingResult:
+    date_link = post.select(".tgme_widget_message_footer a.tgme_widget_message_date")[0]
+    raw_url = str(date_link["href"])
+    url = raw_url.replace("//t.me/", "//t.me/s/")
+    text = post.select_one("div.tgme_widget_message_text")
+    forwarded_from = post.select_one("a.tgme_widget_message_forwarded_from_name")
+    forwarded_url = None if forwarded_from is None else str(forwarded_from["href"])
+
+    media: list[dict[str, str | int | None]] = []
+    out_links: list[str] = []
+    mentions = []
+    hashtags = []
+    for link in post.find_all("a"):
+        if link.parent is not None and AUTHOR_CLASSES.intersection(link.parent.get("class") or []):
+            continue
+        href, style = str(link["href"]), str(link.get("style", ""))
+        target = urljoin(BASE_URL, href)
+        if _ALBUM_ITEM_URL.match(href) or (style and href in (raw_url, url)):
+            media.extend({"url": photo} for photo in _STYLE_URL.findall(style))
+        elif link.text.startswith("@"):
+            mentions.append(link.text.strip("@"))
+        elif link.text.startswith("#"):
+            hashtags.append(link.text.strip("#"))
+        elif target not in (*out_links, raw_url, forwarded_url):
+            out_links.append(target)
+    media.extend(map(_parse_video, post.select("a.tgme_widget_message_video_player")))
+
+    link_preview = _parse_link_preview(post)
+    if link_preview.get("href") in out_links:
+        out_links.remove(link_preview["href"])
+    views = post.select_one("span.tgme_widget_message_views")
+    return TgChannelPostParsingResult(
+        post_id=int(url.split("/")[-1]),
+        url=url,
+        date=datetime.fromisoformat(str(date_link.select("time[datetime]")[0]["datetime"])).replace(
+            tzinfo=None
+        ),
+        content=None if text is None else text.get_text(separator="\n"),
+        media=media,
+        mentions=mentions,
+        hashtags=hashtags,
+        forwarded=None
+        if forwarded_url is None
+        else {"username": forwarded_url.split("t.me/")[1].split("/")[0]},
+        forwarded_url=forwarded_url,
+        link_preview=link_preview,
+        out_links=out_links,
+        views=0 if views is None else _parse_number(views.text),
+        reactions=_count_reactions(post),
+    )
+
+
+def _parse_video(player: Tag) -> dict[str, str | int | None]:
+    thumbnail, video, time = player.find("i"), player.find("video"), player.find("time")
+    parsed: dict[str, str | int | None] = {"thumbnailUrl": None, "url": None}
+    if thumbnail is not None:
+        parsed["thumbnailUrl"] = _STYLE_URL.findall(str(thumbnail["style"]))[0]
+        parsed["url"] = None if video is None else str(video["src"])
+    if time is not None:
+        units = zip((1, 60, 3600), reversed(time.text.split(":")), strict=False)
+        parsed["duration"] = sum(seconds * int(value) for seconds, value in units)
+    return parsed
+
+
+def _parse_link_preview(post: Tag) -> dict[str, str]:
+    link = post.select_one("a.tgme_widget_message_link_preview")
+    if link is None:
+        return {}
+    preview = {"href": urljoin(BASE_URL, str(link["href"]))}
+    parts = {"siteName": "site_name", "title": "title", "description": "description"}
+    for key, name in parts.items():
+        part = link.select_one(f"div.link_preview_{name}")
+        if part is not None:
+            preview[key] = part.text
+    image = link.select_one("i.link_preview_image")
+    if image is not None and str(image["style"]).startswith("background-image:url('"):
+        preview["image"] = str(image["style"]).split("'")[1]
+    return preview
+
+
+def _count_reactions(post: Tag) -> int | None:
+    block = post.select_one("div.tgme_widget_message_reactions")
+    if block is None:
+        return None
+    numbers = [
+        _TRAILING_NUMBER.search(reaction.text.strip())
+        for reaction in block.select("span.tgme_reaction")
+    ]
+    try:
+        return sum(_parse_number(number.group() if number else "") for number in numbers)
+    except ValueError:
+        logger.warning("Unparsed reactions block: %s", block.text)
+        return None
+
+
+def _parse_number(text: str) -> int:
+    """12.3K is 12300."""
+    compact = text.replace(" ", "")
+    for suffix, scale in (("K", 1e3), ("M", 1e6)):
+        if compact.endswith(suffix):
+            return int(float(compact[:-1]) * scale)
+    return int(compact)

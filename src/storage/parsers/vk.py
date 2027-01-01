@@ -1,118 +1,96 @@
 import asyncio
-import datetime
-import json
 import logging
-from typing import Optional
+from datetime import UTC, datetime
+from typing import NotRequired, TypedDict
 
 from src.config import settings
-from src.storage.parsers.base import Scraper, ScraperException
+from src.storage.parsers.base import get_page
 from src.storage.parsers.schemas import VkGroupPostParsingResult
 
 logger = logging.getLogger(__name__)
+PAGE_SIZE = 100
+MAX_TEXT_LENGTH = 200
 
 
-class VkGroupScraper(Scraper):
-    def __init__(self, source_link, **kwargs):
-        super().__init__(**kwargs)
-        self.source_link = source_link
-        self.vk_source_link = None
-        self.VK_TOKEN = settings.VK_TOKEN
-        self.base_url = "https://api.vk.com/method/wall.get?access_token={vk_token}&v={v}&domain={domain}&count={count}&offset={offset}"  # noqa: E501
-
-    async def get_items(self, num_of_posts: Optional[int] = None) -> list[VkGroupPostParsingResult]:
-        logger.info(f"Going to parse VK: {self.source_link}")
-        vk_source = _extract_username_from_url(self.source_link)
-        self.vk_source_link = "https://vk.com/%s" % vk_source
-        page_size = min(num_of_posts or 100, 100)
-        r = await self._get_vk_wall(vk_source, count=page_size)
-        if r is None or "response" not in r:
-            logger.error(f"Can't parse vk, got response: {r}")
-            return []
-
-        posts = r["response"]["items"]
-        posts_count = r["response"]["count"]
-        if num_of_posts:
-            posts_count = num_of_posts
-
-        offset = len(posts)
-        while posts_count > len(posts):
-            r = await self._get_vk_wall(vk_source, offset, count=min(posts_count - len(posts), 100))
-            if r is None:
-                break
-            posts.extend(r["response"]["items"])
-            offset += len(r["response"]["items"])
-            await asyncio.sleep(5)
-            if not r["response"]["items"]:
-                break
-
-        results = []
-        for post in posts[:posts_count]:
-            post_details = await self.get_post_details(post)
-            if post_details:
-                results.append(post_details)
-
-        return results
-
-    async def _get_vk_wall(
-        self,
-        vk_source: str,
-        offset: int = 0,
-        count: int = 100,
-    ) -> Optional[dict]:
-        if self.VK_TOKEN is None:
-            logger.error("Can't parse vk without VK_TOKEN")
-            return None
-        req = await self._request(
-            self.base_url.format(
-                vk_token=self.VK_TOKEN,
-                v="5.92",
-                domain=vk_source,
-                count=count,
-                offset=offset,
-            )
-        )
-        if req.status_code != 200:
-            raise ScraperException(f"Got status code {req.status_code}")
-        r = await req.aread()
-        return json.loads(r.decode("utf-8"))
-
-    async def get_post_details(self, post: dict) -> VkGroupPostParsingResult | None:
-        if post["marked_as_ads"] or "attachments" not in post:
-            return
-        if set(["photo"]) != set(
-            post["attachments"][i]["type"] for i in range(len(post["attachments"]))
-        ):
-            return
-
-        if post["text"] and len(post["text"]) >= 200:
-            return
-
-        images = get_best_img(post)
-        return VkGroupPostParsingResult(
-            post_id=f"{post['from_id']}_{post['id']}",
-            content=post["text"],
-            date=datetime.datetime.fromtimestamp(post["date"]),
-            media=images,
-            url=get_post_link(post, self.vk_source_link),
-            comments=post["comments"]["count"],
-            likes=post["likes"]["count"],
-            views=post["views"]["count"] if post.get("views") else 0,
-            reposts=post["reposts"]["count"],
-        )
+class _Size(TypedDict):
+    width: int
+    url: str
 
 
-def _extract_username_from_url(vk_source: str) -> str:
-    return vk_source[vk_source.find("vk.com/") + 7 :].replace("/", "")
+class _Photo(TypedDict):
+    sizes: list[_Size]
 
 
-def get_best_img(post: dict) -> list[str]:
-    return [
-        sorted(i["photo"]["sizes"], key=lambda x: -x["width"])[0]["url"]
-        for i in post["attachments"]
-    ]
+class _Attachment(TypedDict):
+    type: str
+    photo: _Photo
 
 
-def get_post_link(post: dict, vk_source_link: str) -> str:
-    return "{vk_source_link}?w=wall{source_id}_{id}".format(
-        vk_source_link=vk_source_link, source_id=post["from_id"], id=post["id"]
+class _Count(TypedDict):
+    count: int
+
+
+class _Post(TypedDict):
+    id: int
+    from_id: int
+    marked_as_ads: int
+    text: str
+    date: int
+    comments: _Count
+    likes: _Count
+    reposts: _Count
+    views: NotRequired[_Count]
+    attachments: NotRequired[list[_Attachment]]
+
+
+async def fetch_vk_posts(group_url: str, count: int) -> list[VkGroupPostParsingResult]:
+    domain = group_url.split("vk.com/", 1)[-1].replace("/", "")
+    posts = await _get_wall(domain, 0, count)
+    while 0 < len(posts) < count:
+        page = await _get_wall(domain, len(posts), count - len(posts))
+        await asyncio.sleep(5)
+        if not page:
+            break
+        posts.extend(page)
+    return [parse_post(post, domain) for post in posts[:count] if is_short_photo_post(post)]
+
+
+async def _get_wall(domain: str, offset: int, count: int) -> list[_Post]:
+    response = await get_page(
+        "https://api.vk.com/method/wall.get",
+        {
+            "access_token": settings.VK_TOKEN or "",
+            "v": "5.92",
+            "domain": domain,
+            "count": min(count, PAGE_SIZE),
+            "offset": offset,
+        },
+    )
+    body = response.json()
+    if "response" not in body:
+        logger.error("VK refused %s: %s", domain, body)
+        return []
+    items: list[_Post] = body["response"]["items"]
+    return items
+
+
+def is_short_photo_post(post: _Post) -> bool:
+    attached = {attachment["type"] for attachment in post.get("attachments", [])}
+    return (
+        not post["marked_as_ads"] and attached == {"photo"} and len(post["text"]) < MAX_TEXT_LENGTH
+    )
+
+
+def parse_post(post: _Post, domain: str) -> VkGroupPostParsingResult:
+    photos = [attachment["photo"]["sizes"] for attachment in post["attachments"]]
+    return VkGroupPostParsingResult(
+        post_id=f"{post['from_id']}_{post['id']}",
+        content=post["text"],
+        date=datetime.fromtimestamp(post["date"], UTC).replace(tzinfo=None),
+        media=[max(sizes, key=lambda size: size["width"])["url"] for sizes in photos],
+        url=f"https://vk.com/{domain}?w=wall{post['from_id']}_{post['id']}",
+        comments=post["comments"]["count"],
+        likes=post["likes"]["count"],
+        views=(post.get("views") or {"count": 0})["count"],
+        reposts=post["reposts"]["count"],
     )

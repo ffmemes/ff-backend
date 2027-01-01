@@ -18,7 +18,7 @@ from src.recommendations.service import (
     create_user_meme_reaction,
     update_user_meme_reaction,
 )
-from src.storage.deduplication.resolver import resolve_duplicate
+from src.storage.deduplication import resolve_duplicate
 
 
 @pytest_asyncio.fixture()
@@ -124,7 +124,7 @@ async def test_update_reaction_allows_change_skip_to_like(setup):
 async def test_update_reaction_on_merged_duplicate_is_recorded(setup):
     """Dedup merged the delivered meme away; its button still records and advances."""
     await create_user_meme_reaction(10001, 10002, "test")
-    await resolve_duplicate(10002, 10001, reason="test")
+    await resolve_duplicate(10002, 10001)
 
     assert await update_user_meme_reaction(10001, 10002, reaction_id=2) is True
     assert await update_user_meme_reaction(10001, 10002, reaction_id=2) is False

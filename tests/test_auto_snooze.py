@@ -9,8 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from src.database import engine, fetch_one, meme, meme_raw_telegram, meme_source
 from src.storage.constants import MemeSourceStatus, MemeSourceType, MemeStatus
-from src.storage.moderation import maybe_auto_snooze_source
-from src.storage.service import auto_snooze_stale_sources
+from src.storage.moderation import auto_snooze_stale_sources, maybe_auto_snooze_source
 from tests.factories import (
     TEST_ID_START,
     cleanup_test_data,
@@ -198,7 +197,8 @@ async def test_auto_snooze_stale_source_without_recent_raw_posts(conn: AsyncConn
     )
     await conn.commit()
 
-    result = await auto_snooze_stale_sources(meme_source_ids=[STALE_INSTAGRAM_SOURCE_ID])
+    snoozed = await auto_snooze_stale_sources(7)
+    result = [row for row in snoozed if row["id"] == STALE_INSTAGRAM_SOURCE_ID]
 
     assert [source["id"] for source in result] == [STALE_INSTAGRAM_SOURCE_ID]
     source = await fetch_one(
@@ -226,7 +226,8 @@ async def test_auto_snooze_stale_source_snoozes_existing_ok_memes(conn: AsyncCon
     )
     await conn.commit()
 
-    result = await auto_snooze_stale_sources(meme_source_ids=[STALE_INSTAGRAM_SOURCE_ID])
+    snoozed = await auto_snooze_stale_sources(7)
+    result = [row for row in snoozed if row["id"] == STALE_INSTAGRAM_SOURCE_ID]
 
     assert [source["id"] for source in result] == [STALE_INSTAGRAM_SOURCE_ID]
     stored_meme = await fetch_one(meme.select().where(meme.c.id == STALE_SOURCE_MEME_ID))
@@ -248,7 +249,8 @@ async def test_no_stale_snooze_for_recently_parsed_source(conn: AsyncConnection)
     )
     await conn.commit()
 
-    result = await auto_snooze_stale_sources(meme_source_ids=[RECENT_TELEGRAM_SOURCE_ID])
+    snoozed = await auto_snooze_stale_sources(7)
+    result = [row for row in snoozed if row["id"] == RECENT_TELEGRAM_SOURCE_ID]
 
     assert result == []
     source = await fetch_one(
@@ -268,7 +270,8 @@ async def test_no_stale_snooze_when_source_has_recent_raw_posts(conn: AsyncConne
     await _insert_recent_raw_telegram(conn, RAW_ACTIVE_SOURCE_ID)
     await conn.commit()
 
-    result = await auto_snooze_stale_sources(meme_source_ids=[RAW_ACTIVE_SOURCE_ID])
+    snoozed = await auto_snooze_stale_sources(7)
+    result = [row for row in snoozed if row["id"] == RAW_ACTIVE_SOURCE_ID]
 
     assert result == []
     source = await fetch_one(meme_source.select().where(meme_source.c.id == RAW_ACTIVE_SOURCE_ID))

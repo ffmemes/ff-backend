@@ -99,6 +99,7 @@ async def create_meme(
         "telegram_file_id": telegram_file_id,
         "caption": caption,
         "ocr_result": ocr_result,
+        "image_hash": None,
         "published_at": published_at,
         "created_at": created_at,
     }

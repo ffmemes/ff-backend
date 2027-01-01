@@ -16,7 +16,7 @@ from sqlalchemy import text
 from telegram.error import RetryAfter
 
 from src.database import fetch_all
-from src.storage.deduplication.image_hash import dhash
+from src.storage.deduplication import dhash
 from src.storage.service import update_meme
 from src.storage.upload import download_meme_content_from_tg
 

@@ -49,14 +49,13 @@ async def move_locked_meme(
     conn: AsyncConnection,
     meme_id: int,
     status: MemeStatus,
-    allowed: Collection[str] | None,
+    allowed: Collection[str],
     **columns: object,
 ) -> bool:
     """Inside the caller's transaction, move the meme if its status is allowed now."""
-    where = [meme.c.id == meme_id]
-    if allowed is not None:
-        where.append(meme.c.status.in_(allowed))
-    result = await conn.execute(_move(status, *where, **columns))
+    result = await conn.execute(
+        _move(status, meme.c.id == meme_id, meme.c.status.in_(allowed), **columns)
+    )
     return result.rowcount == 1
 
 

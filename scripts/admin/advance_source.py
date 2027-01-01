@@ -5,12 +5,18 @@ import asyncio
 import json
 import sys
 
-from src.storage.constants import MemeSourceStatus
+from src.storage.constants import MemeSourceStatus, MemeSourceType
 from src.storage.moderation import (
     MemeSourceNotFoundError,
     advance_meme_source,
     get_source,
 )
+from src.storage.source_parsing import parse_telegram_source, parse_vk_source
+
+PARSERS = {
+    MemeSourceType.TELEGRAM.value: parse_telegram_source,
+    MemeSourceType.VK.value: parse_vk_source,
+}
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -88,7 +94,6 @@ async def _run(args: argparse.Namespace) -> int:
             moderator_id=args.moderator_id,
             language_code=args.language_code,
             status=args.status,
-            trigger_parse=args.trigger_parse,
         )
     except MemeSourceNotFoundError as e:
         print(json.dumps({"ok": False, "error": "not_found", "message": str(e)}))
@@ -97,16 +102,24 @@ async def _run(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "error": "bad_request", "message": str(e)}))
         return 2
 
+    source = result["source"]
+    parse = PARSERS.get(source["type"]) if args.trigger_parse else None
+    if parse is not None and args.status == MemeSourceStatus.PARSING_ENABLED:
+        await parse(args.meme_source_id, source["url"])
+        parsed = True
+    else:
+        parsed = False
+
     payload = {
         "ok": True,
         "id": args.meme_source_id,
         "before_status": result["before_status"],
         "before_language_code": result["before_language_code"],
-        "after_status": result["source"]["status"],
-        "after_language_code": result["source"]["language_code"],
+        "after_status": source["status"],
+        "after_language_code": source["language_code"],
         "snoozed_count": result["snoozed_count"],
         "unsnoozed_count": result["unsnoozed_count"],
-        "parsed": result["parsed"],
+        "parsed": parsed,
         "moderator_id": args.moderator_id,
     }
     print(json.dumps(payload, indent=2))

@@ -15,8 +15,10 @@ import logging
 from sqlalchemy import text
 
 from src.database import fetch_all
-from src.storage.deduplication.finder import same_caption_sql
-from src.storage.deduplication.resolver import resolve_duplicate_if_current_status
+from src.storage.constants import MemeStatus
+from src.storage.deduplication import resolve_duplicate, same_caption_sql
+
+logger = logging.getLogger(__name__)
 
 COPIES_SQL = f"""
     SELECT id, original_id FROM (
@@ -42,17 +44,11 @@ async def merge(limit: int) -> dict[str, int]:
     rows = await fetch_all(text(COPIES_SQL), {"limit": limit})
     counts = {"found": len(rows), "merged": 0, "reactions_moved": 0}
     for row in rows:
-        resolution = await resolve_duplicate_if_current_status(
-            row["id"],
-            row["original_id"],
-            reason="image_hash_sweep",
-            allowed_dupe_statuses={"ok"},
-            prefer_canonical=True,  # skip when the original was hidden after the list was read
-        )
-        if resolution:
-            logging.info("meme %s merged into %s", resolution.dupe_id, resolution.original_id)
+        merge = await resolve_duplicate(row["id"], row["original_id"], expected=MemeStatus.OK)
+        if merge:
+            logger.info("meme %s merged into %s", merge.dupe_id, merge.original_id)
             counts["merged"] += 1
-            counts["reactions_moved"] += resolution.reactions_moved
+            counts["reactions_moved"] += merge.reactions_moved
     return counts
 
 

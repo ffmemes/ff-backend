@@ -6,7 +6,7 @@ from sqlalchemy import case, text
 
 from src.database import execute, fetch_all, fetch_one, meme
 from src.flows.storage.openrouter_vision import BOOL_TAGS, Described
-from src.storage.deduplication.models import OCR_WATERMARK_PATTERN
+from src.storage.deduplication import OCR_WATERMARK_PATTERN
 
 KNOWN_LANGUAGES = {
     "ru",

@@ -48,11 +48,11 @@ Cron definitions: `scripts/serve_flows.py`
 1. **Single-media only**: safe `JSONB_ARRAY_LENGTH` when media is an array — removes carousels
 2. **Type detection**: video / animation / image (TG); VK currently forces image
 3. **Repost dedup (TG only)**: `DISTINCT ON (COALESCE(forwarded_url, …))`
-4. **24h window**: only recent raw posts (`fresh_only`, default true)
+4. **24h window**: only recent raw posts, unless one just-enabled source is processed
 5. **Ad filter**: stop words + length > 200 chars (`src/storage/ads.py`)
 6. **Link cleanup**: removes @mentions / http / t.me from captions
 7. **Engagement filters (TG + VK)**: among latest 10 posts per source, promote top 5 by views; drop posts with views &lt; 30% of source median (when views &gt; 0)
-8. **Unload path**: `get_unloaded_tg_memes` / `get_unloaded_vk_memes` only `parsing_enabled`; retry `broken_content_link`
+8. **Unload path**: `get_unloaded_memes` only `parsing_enabled`; retry `broken_content_link`
 
 ## Status Progression
 
@@ -66,7 +66,7 @@ created (initial ETL)
 ```
 
 Only `status='ok'` memes are served to users.
-Only `src/storage/meme_status.py` changes a status. `auto_snooze_stale_sources` still does it in its own SQL.
+Only `src/storage/meme_status.py` changes a status.
 
 ## Repost Detection Gap
 
@@ -87,8 +87,9 @@ See [dedup.md](dedup.md).
 | `src/storage/parsers/tg.py` | Telegram HTML scraper |
 | `src/storage/parsers/vk.py` | VK API parser |
 | `src/storage/etl.py` | Raw → processed meme transformation |
-| `src/storage/service.py` | Shared DB queries and meme status updates |
-| `src/storage/deduplication/` | File ID / OCR duplicate detection |
+| `src/storage/source_parsing.py` | Flows that parse one source |
+| `src/storage/service.py` | Shared DB queries |
+| `src/storage/deduplication.py` | File ID / OCR duplicate detection |
 | `src/storage/watermark.py` | Image watermarking (Pillow) |
 | `src/storage/ads.py` | Ad keyword detection |
 | `src/flows/storage/memes.py` | `tg_meme_pipeline` / `vk_meme_pipeline` / `final_meme_pipeline` |

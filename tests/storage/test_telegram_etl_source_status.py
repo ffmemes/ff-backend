@@ -2,14 +2,13 @@ from datetime import datetime, timedelta
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from src.database import engine, fetch_one, meme, meme_raw_telegram, meme_source
-from src.storage import etl as telegram_etl
-from src.storage.constants import MemeSourceStatus
-from src.storage.etl import etl_memes_from_raw_telegram_posts, insert_parsed_posts_from_telegram
+from src.storage.constants import MemeSourceStatus, MemeSourceType
+from src.storage.etl import create_memes_from_posts, insert_parsed_posts_from_telegram
 from src.storage.parsers.schemas import TgChannelPostParsingResult
 from tests.factories import TEST_ID_START, cleanup_test_data, create_meme_source
 
@@ -57,31 +56,31 @@ async def conn():
 
 
 @pytest.mark.asyncio
-async def test_telegram_etl_applies_freshness_before_top_view_ranking(monkeypatch):
-    captured_queries = []
-
-    async def fake_fetch_all(query, params=None):
-        captured_queries.append((str(query), params))
-        return []
-
-    async def fake_create_new_memes(new_memes):
-        return None
-
-    monkeypatch.setattr(telegram_etl, "fetch_all", fake_fetch_all)
-    monkeypatch.setattr(telegram_etl, "create_new_memes", fake_create_new_memes)
-
-    await etl_memes_from_raw_telegram_posts(fresh_only=True)
-
-    transform_query, transform_params = captured_queries[0]
-    latest_source_posts_query = transform_query.split("latest_source_posts AS (", 1)[1].split(
-        "),\n                top_viewed_recent_posts", 1
-    )[0]
-
-    assert transform_params["fresh_only"] is True
-    assert "NOT :fresh_only" in latest_source_posts_query
-    assert "COALESCE(MRT.updated_at, MRT.created_at) >= NOW() - INTERVAL '24 hours'" in (
-        latest_source_posts_query
+async def test_telegram_etl_applies_freshness_before_top_view_ranking(conn: AsyncConnection):
+    await create_meme_source(
+        conn, id=ENABLED_SOURCE_ID, status=MemeSourceStatus.PARSING_ENABLED.value
     )
+    await conn.commit()
+    now = datetime.utcnow()
+    stale = [_post(ENABLED_SOURCE_ID, 5000 + n, views=9000, date=now) for n in range(10)]
+    await insert_parsed_posts_from_telegram(ENABLED_SOURCE_ID, stale, discover_candidates=False)
+    await conn.execute(
+        update(meme_raw_telegram)
+        .where(meme_raw_telegram.c.meme_source_id == ENABLED_SOURCE_ID)
+        .values(created_at=now - timedelta(days=3), updated_at=now - timedelta(days=2))
+    )
+    await conn.commit()
+    fresh = _post(ENABLED_SOURCE_ID, 4999, views=1, date=now - timedelta(hours=5))
+    await insert_parsed_posts_from_telegram(ENABLED_SOURCE_ID, [fresh], discover_candidates=False)
+
+    await create_memes_from_posts(MemeSourceType.TELEGRAM)
+
+    rows = await conn.execute(
+        select(meme_raw_telegram.c.post_id)
+        .join(meme, meme.c.raw_meme_id == meme_raw_telegram.c.id)
+        .where(meme.c.meme_source_id == ENABLED_SOURCE_ID)
+    )
+    assert [row.post_id for row in rows] == [4999]
 
 
 @pytest.mark.asyncio
@@ -100,7 +99,7 @@ async def test_telegram_etl_skips_raw_posts_from_in_moderation_source(
         [_post(IN_MODERATION_SOURCE_ID, 3001)],
         discover_candidates=False,
     )
-    await etl_memes_from_raw_telegram_posts()
+    await create_memes_from_posts(MemeSourceType.TELEGRAM)
 
     row = await fetch_one(
         select(func.count().label("n"))
@@ -126,7 +125,7 @@ async def test_telegram_etl_processes_raw_posts_from_enabled_source(
         [_post(ENABLED_SOURCE_ID, 3002)],
         discover_candidates=False,
     )
-    await etl_memes_from_raw_telegram_posts()
+    await create_memes_from_posts(MemeSourceType.TELEGRAM)
 
     created = await fetch_one(select(meme).where(meme.c.meme_source_id == ENABLED_SOURCE_ID))
     assert created is not None
@@ -154,7 +153,7 @@ async def test_telegram_etl_ignores_malformed_media_rows(conn: AsyncConnection):
     )
     await conn.commit()
 
-    await etl_memes_from_raw_telegram_posts()
+    await create_memes_from_posts(MemeSourceType.TELEGRAM)
 
     created = await fetch_one(select(meme).where(meme.c.meme_source_id == MALFORMED_SOURCE_ID))
     assert created is None
@@ -194,7 +193,7 @@ async def test_telegram_etl_promotes_top_five_views_from_latest_ten_posts(
         posts,
         discover_candidates=False,
     )
-    await etl_memes_from_raw_telegram_posts([TOP_VIEWED_SOURCE_ID], fresh_only=False)
+    await create_memes_from_posts(MemeSourceType.TELEGRAM, TOP_VIEWED_SOURCE_ID)
 
     created = await fetch_one(
         select(func.count().label("n"))

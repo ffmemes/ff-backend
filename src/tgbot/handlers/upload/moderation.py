@@ -26,8 +26,7 @@ from src.observability.sentry import (
 from src.recommendations.service import create_user_meme_reaction
 from src.stats.meme import calculate_meme_reactions_and_engagement
 from src.storage.constants import MemeStatus, MemeType
-from src.storage.deduplication.finder import find_duplicate_by_ocr_text
-from src.storage.deduplication.resolver import resolve_duplicate
+from src.storage.deduplication import find_duplicate_by_ocr_text, resolve_duplicate
 from src.storage.meme_status import set_meme_status
 from src.storage.upload import download_meme_content_from_tg, upload_meme_content_to_tg
 from src.storage.watermark import add_watermark_to_meme_content
@@ -164,14 +163,11 @@ async def _deduplicate_upload_via_ocr(
 
     ocr_text = str((refreshed.get("ocr_result") or {}).get("text") or "")
     dup_id = await find_duplicate_by_ocr_text(refreshed["id"], ocr_text)
-    if dup_id is None:
+    merge = None if dup_id is None else await resolve_duplicate(refreshed["id"], dup_id)
+    if merge is None:
         return refreshed, None
-
-    resolution = await resolve_duplicate(refreshed["id"], dup_id, reason="upload_ocr_text")
     return refreshed, UploadAutoReviewDuplicate(
-        meme_id=refreshed["id"],
-        duplicate_of=resolution.original_id,
-        reason=resolution.reason,
+        refreshed["id"], merge.original_id, "upload_ocr_text"
     )
 
 
@@ -259,7 +255,8 @@ async def _uploaded_meme_auto_review(
 
     logging.info(f"Uploading watermarked meme {meme['id']} content to Telegram")
     uploaded = await upload_meme_content_to_tg(
-        dict(meme),
+        meme["id"],
+        MemeType(meme["type"]),
         watermarked,
         observability_context=observability_context,
     )

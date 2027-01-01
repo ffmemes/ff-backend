@@ -18,14 +18,16 @@ from src.database import (
 )
 from src.stats.meme import calculate_meme_reactions_and_engagement, calculate_meme_scores
 from src.storage.constants import MemeStatus
-from src.storage.deduplication.finder import (
+from src.storage.deduplication import (
+    Merge,
+    deduplicate_described_meme,
+    deduplicate_pending_meme,
     find_duplicate_by_file_id,
     find_duplicate_by_ocr_text,
     ocr_text_from_meme,
+    resolve_duplicate,
+    sweep_file_id_duplicates,
 )
-from src.storage.deduplication.policies import deduplicate_described_meme, deduplicate_pending_meme
-from src.storage.deduplication.resolver import resolve_duplicate
-from src.storage.deduplication.sweep import sweep_file_id_duplicates
 from tests.factories import (
     cleanup_test_data,
     create_meme,
@@ -112,12 +114,6 @@ async def test_find_duplicate_by_ocr_text_skips_short_text(dedup_setup):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("image_text", [None, 123, {"text": "visible meme text"}])
-async def test_find_duplicate_by_ocr_text_skips_non_string_text(image_text):
-    assert await find_duplicate_by_ocr_text(10001, image_text) is None
-
-
-@pytest.mark.asyncio
 async def test_find_duplicate_by_ocr_text_ignores_watermark_and_loose_matches(dedup_setup):
     contract = "когда устроился на работу и подписал трудовой договор"
     async with engine.begin() as conn:
@@ -156,7 +152,7 @@ async def test_find_duplicate_by_ocr_text_ignores_watermark_and_loose_matches(de
 
 
 def test_ocr_text_from_meme_skips_non_string_values():
-    assert ocr_text_from_meme({"ocr_result": {"text": None, "raw_result": {"ocr_text": 123}}}) == ""
+    assert ocr_text_from_meme({"text": None, "raw_result": {"ocr_text": 123}}) == ""
 
 
 @pytest.mark.asyncio
@@ -181,10 +177,9 @@ async def test_resolve_duplicate_moves_reactions_and_refreshes_stats(dedup_setup
         await create_reaction(conn, user_id=10004, meme_id=10002, reaction_id=2)
         await conn.commit()
 
-    result = await resolve_duplicate(10002, 10001, reason="test")
+    result = await resolve_duplicate(10002, 10001)
 
     assert result.reactions_moved == 2
-    assert result.reactions_archived == 3
 
     # The merge itself no longer recomputes the original's stats inline: the
     # pre-merge row survives until the scheduled incremental flow runs.
@@ -267,7 +262,7 @@ async def test_resolve_duplicate_recomputes_derived_original_stats(dedup_setup):
             )
         await conn.commit()
 
-    await resolve_duplicate(10002, 10001, reason="test")
+    await resolve_duplicate(10002, 10001)
     await calculate_meme_reactions_and_engagement(lookback_hours=3)
     await calculate_meme_scores()
 
@@ -303,7 +298,7 @@ async def test_incremental_stats_pick_up_original_after_merge_outside_lookback(d
             conn, user_id=10004, meme_id=10003, reaction_id=1, sent_at=stale_sent_at
         )
 
-    await resolve_duplicate(10002, 10001, reason="test")
+    await resolve_duplicate(10002, 10001)
 
     dupe = await _row(meme, id=10002)
     assert dupe["duplicate_of"] == 10001
@@ -333,7 +328,7 @@ async def test_resolve_duplicate_reparents_existing_duplicate_children(dedup_set
         await create_reaction(conn, user_id=10001, meme_id=10002, reaction_id=1)
         await conn.commit()
 
-    await resolve_duplicate(10002, 10001, reason="test")
+    await resolve_duplicate(10002, 10001)
 
     dupe = await _row(meme, id=10002)
     child = await _row(meme, id=10003)
@@ -356,10 +351,7 @@ async def test_resolve_duplicate_moves_chat_reactions(dedup_setup):
         )
         await conn.commit()
 
-    result = await resolve_duplicate(10002, 10001, reason="test")
-
-    assert result.chat_reactions_moved == 1
-    assert result.chat_reactions_dropped == 2
+    await resolve_duplicate(10002, 10001)
 
     async with engine.connect() as conn:
         original_rows = await conn.execute(
@@ -464,10 +456,9 @@ async def test_resolve_duplicate_keeps_first_explicit_user_reaction_and_refreshe
         await create_user_meme_source_stats(conn, 10001, 10002, nlikes=1, ndislikes=0)
         await create_user_meme_source_stats(conn, 10001, 10003, nlikes=7, ndislikes=8)
 
-    result = await resolve_duplicate(10002, 10001, reason="test")
+    result = await resolve_duplicate(10002, 10001)
 
     assert result.reactions_moved == 3
-    assert result.reactions_archived == 5
 
     first_reaction = await _row(user_meme_reaction, user_id=10001, meme_id=10001)
     assert first_reaction["recommended_by"] == "duplicate"
@@ -542,10 +533,9 @@ async def test_resolve_duplicate_keeps_first_chat_reaction(dedup_setup):
             ],
         )
 
-    result = await resolve_duplicate(10002, 10001, reason="test")
+    await resolve_duplicate(10002, 10001)
 
-    assert result.chat_reactions_moved == 2
-    assert result.chat_reactions_dropped == 3
+    assert await _row(chat_meme_reaction, meme_id=10002) is None
     first_chat_reaction = await _row(chat_meme_reaction, chat_id=1, user_id=10001, meme_id=10001)
     assert first_chat_reaction["reaction"] == 1
     assert first_chat_reaction["reacted_at"] == base_time + timedelta(seconds=10)
@@ -620,8 +610,8 @@ async def test_sequential_duplicate_merges_keep_the_earliest_coherent_reaction(
             ],
         )
 
-    await resolve_duplicate(10002, 10001, reason="test")
-    await resolve_duplicate(10003, 10001, reason="test")
+    await resolve_duplicate(10002, 10001)
+    await resolve_duplicate(10003, 10001)
 
     reaction = await _row(user_meme_reaction, user_id=10001, meme_id=10001)
     assert reaction["recommended_by"] == "first-duplicate"
@@ -654,9 +644,7 @@ async def test_deduplicate_pending_meme_resolves_file_id_before_ok_promotion(ded
 
     result = await deduplicate_pending_meme(pending)
 
-    assert result.duplicate_found is True
-    assert result.duplicate_of == 10001
-    assert result.reason == "telegram_file_id"
+    assert result == Merge(10002, 10001, reactions_moved=0)
     dupe = await _row(meme, id=10002)
     assert dupe["status"] == MemeStatus.DUPLICATE.value
 
@@ -690,39 +678,10 @@ async def test_deduplicate_described_meme_resolves_only_ok_memes(dedup_setup):
         status=MemeStatus.WAITING_REVIEW.value,
     )
 
-    assert ok_result.duplicate_found is True
-    assert ok_result.duplicate_of == 10001
-    assert review_result.duplicate_found is False
+    assert ok_result == Merge(10002, 10001, reactions_moved=0)
+    assert review_result is None
     review_meme = await _row(meme, id=10003)
     assert review_meme["status"] == MemeStatus.WAITING_REVIEW.value
-
-
-@pytest.mark.asyncio
-async def test_deduplicate_described_meme_skips_when_current_status_changed(monkeypatch):
-    resolver = AsyncMock(return_value=None)
-    monkeypatch.setattr(
-        "src.storage.deduplication.policies.find_duplicate_by_ocr_text",
-        AsyncMock(return_value=10001),
-    )
-    monkeypatch.setattr(
-        "src.storage.deduplication.policies.resolve_duplicate_if_current_status",
-        resolver,
-    )
-
-    result = await deduplicate_described_meme(
-        10002,
-        "same visible meme text",
-        status=MemeStatus.OK.value,
-    )
-
-    assert result.duplicate_found is False
-    resolver.assert_awaited_once_with(
-        10002,
-        10001,
-        reason="ocr_text",
-        allowed_dupe_statuses={MemeStatus.OK.value},
-        prefer_canonical=True,
-    )
 
 
 @pytest.mark.asyncio
@@ -748,7 +707,7 @@ async def test_deduplicate_described_meme_rechecks_current_status(dedup_setup):
         status=MemeStatus.OK.value,
     )
 
-    assert result.duplicate_found is False
+    assert result is None
     published_meme = await _row(meme, id=10002)
     assert published_meme["status"] == MemeStatus.PUBLISHED.value
     assert published_meme["duplicate_of"] is None
@@ -775,8 +734,7 @@ async def test_sweep_file_id_duplicates_resolves_ok_exact_duplicates(dedup_setup
 
     result = await sweep_file_id_duplicates()
 
-    assert result["resolved"] == 1
-    assert result["reactions_moved"] == 1
+    assert result == [Merge(10002, 10001, reactions_moved=1)]
 
     await calculate_meme_reactions_and_engagement(lookback_hours=3)
     original_stats = await _row(meme_stats, meme_id=10001)
@@ -810,7 +768,7 @@ async def test_sweep_file_id_duplicates_resolves_ok_meme_to_published_original(d
 
     result = await sweep_file_id_duplicates()
 
-    assert result["resolved"] == 1
+    assert result == [Merge(10001, 10002, reactions_moved=1)]
     dupe = await _row(meme, id=10001)
     assert dupe["status"] == MemeStatus.DUPLICATE.value
     assert dupe["duplicate_of"] == 10002
@@ -839,7 +797,7 @@ async def test_reverse_ocr_order_keeps_oldest_and_preserves_seen_history(dedup_s
         )
 
     first = await deduplicate_described_meme(10002, ocr_text, status="ok")
-    assert not first.duplicate_found
+    assert first is None
 
     async with engine.begin() as conn:
         await conn.execute(
@@ -848,8 +806,7 @@ async def test_reverse_ocr_order_keeps_oldest_and_preserves_seen_history(dedup_s
 
     second = await deduplicate_described_meme(10001, ocr_text, status="ok")
 
-    assert second.meme_id == 10002
-    assert second.duplicate_of == 10001
+    assert second == Merge(10002, 10001, reactions_moved=2)
     assert (await _row(meme, id=10001))["status"] == "ok"
     assert (await _row(meme, id=10001))["duplicate_of"] is None
     assert (await _row(meme, id=10002))["duplicate_of"] == 10001
@@ -877,7 +834,7 @@ async def test_ocr_dedup_prefers_newer_published_original(dedup_setup):
 
     result = await deduplicate_described_meme(10001, ocr_text, status="ok")
 
-    assert result.duplicate_of == 10002
+    assert result.original_id == 10002
     assert (await _row(meme, id=10001))["duplicate_of"] == 10002
     assert (await _row(meme, id=10002))["status"] == "published"
     assert (await _row(meme, id=10002))["duplicate_of"] is None
@@ -905,7 +862,7 @@ async def test_pending_ocr_dedup_keeps_approved_match_over_older_pending_copy(de
 
     result = await deduplicate_pending_meme(pending)
 
-    assert result.duplicate_of == 10002
+    assert result.original_id == 10002
     assert (await _row(meme, id=10002))["status"] == "ok"
 
 
@@ -929,7 +886,7 @@ async def test_concurrent_ocr_dedup_cannot_create_opposite_links(dedup_setup, mo
         return candidate
 
     monkeypatch.setattr(
-        "src.storage.deduplication.policies.find_duplicate_by_ocr_text",
+        "src.storage.deduplication.find_duplicate_by_ocr_text",
         select_before_either_merge,
     )
     results = await asyncio.wait_for(
@@ -940,7 +897,7 @@ async def test_concurrent_ocr_dedup_cannot_create_opposite_links(dedup_setup, mo
         timeout=10,
     )
 
-    assert sum(result.duplicate_found for result in results) == 1
+    assert sum(result is not None for result in results) == 1
     assert (await _row(meme, id=10001))["status"] == "ok"
     assert (await _row(meme, id=10001))["duplicate_of"] is None
     assert (await _row(meme, id=10002))["duplicate_of"] == 10001
@@ -954,8 +911,8 @@ async def test_stale_opposite_merge_preserves_original_and_history(dedup_setup):
         await create_meme(conn, id=10002, meme_source_id=10001)
         await create_reaction(conn, user_id=10001, meme_id=10002, reaction_id=1)
 
-    await resolve_duplicate(10002, 10001, reason="first")
-    await resolve_duplicate(10001, 10002, reason="stale_opposite")
+    await resolve_duplicate(10002, 10001)
+    await resolve_duplicate(10001, 10002)
 
     assert (await _row(meme, id=10001))["status"] == "ok"
     assert (await _row(meme, id=10001))["duplicate_of"] is None
@@ -969,13 +926,13 @@ async def test_ocr_dedup_rechecks_candidate_status(dedup_setup, monkeypatch):
         await create_meme(conn, id=10001, meme_source_id=10001)
         await create_meme(conn, id=10002, meme_source_id=10001, status="rejected")
     monkeypatch.setattr(
-        "src.storage.deduplication.policies.find_duplicate_by_ocr_text",
+        "src.storage.deduplication.find_duplicate_by_ocr_text",
         AsyncMock(return_value=10002),
     )
 
     result = await deduplicate_described_meme(10001, "some distinctive text", status="ok")
 
-    assert not result.duplicate_found
+    assert result is None
     assert (await _row(meme, id=10001))["status"] == "ok"
     assert (await _row(meme, id=10002))["status"] == "rejected"
 
@@ -990,7 +947,7 @@ async def test_existing_duplicate_cycle_aborts_without_losing_history(dedup_setu
         await conn.execute(meme.update().where(meme.c.id == 10002).values(duplicate_of=10001))
 
     with pytest.raises(ValueError, match="cycle"):
-        await resolve_duplicate(10003, 10001, reason="existing_cycle")
+        await resolve_duplicate(10003, 10001)
 
     assert (await _row(meme, id=10003))["status"] == "ok"
     assert (await _row(meme, id=10003))["duplicate_of"] is None
@@ -1035,7 +992,7 @@ async def test_new_copy_of_a_picture_is_merged_on_arrival(dedup_setup, existing,
 
     result = await deduplicate_pending_meme(await _row(meme, id=10009))
 
-    assert result.duplicate_of == original_id
+    assert (result and result.original_id) == original_id
     stored = await _row(meme, id=10009)
     assert stored["duplicate_of"] == original_id
     assert stored["status"] == ("duplicate" if original_id else "created")
@@ -1051,7 +1008,7 @@ async def test_a_meme_marked_as_ad_meanwhile_stays_an_ad(dedup_setup):
         await conn.execute(meme.update().where(meme.c.id == 10009).values(status="ad"))
         await conn.commit()
 
-    assert (await deduplicate_pending_meme(pending)).duplicate_of is None
+    assert await deduplicate_pending_meme(pending) is None
     assert (await _row(meme, id=10009))["status"] == "ad"
 
 
@@ -1062,7 +1019,7 @@ async def test_blank_frames_are_not_copies(dedup_setup):
         await _hashed_meme(conn, 10002, image_hash=0, status="created")
         await conn.commit()
 
-    assert (await deduplicate_pending_meme(await _row(meme, id=10002))).duplicate_of is None
+    assert await deduplicate_pending_meme(await _row(meme, id=10002)) is None
 
 
 @pytest.mark.asyncio

@@ -197,7 +197,7 @@ Order matters:
 3. If the closed poll passed, enable the prepared source:
    - load `poll.prepared_meme_source_id` or the candidate's `promoted_meme_source_id`;
    - set `language_code='ru'`;
-   - call `advance_meme_source(status='parsing_enabled', trigger_parse=False)`;
+   - call `advance_meme_source(status='parsing_enabled')`;
    - run the normal Telegram storage pipeline from cached raw posts;
    - write vote metadata into `meme_source.data`.
 4. Select at most one new candidate:
@@ -256,7 +256,7 @@ Do not infer English/non-Russian sources into this flow. Non-Russian sources can
 
 Prepared sources intentionally have raw Telegram posts before moderators approve them. Therefore the storage pipeline must gate raw-to-meme transformation on source status.
 
-`etl_memes_from_raw_telegram_posts()` must only create or update `meme` rows from raw posts where:
+`create_memes_from_posts()` must only create or update `meme` rows from raw posts where:
 
 ```sql
 meme_source.status = 'parsing_enabled'
@@ -301,7 +301,6 @@ On pass:
    - `moderator_id='source-vote:{poll_id}'`
    - `language_code='ru'`
    - `status='parsing_enabled'`
-   - `trigger_parse=False`
 5. Run the normal Telegram storage pipeline from cached raw posts. The pass path must not parse Telegram again.
 6. Merge vote metadata into `meme_source.data`:
 
@@ -355,7 +354,7 @@ It avoids unnecessary Telegram parsing:
 
 - the Cyrillic check and raw-post cache happen in the same fetch;
 - passing a vote enables the prepared source and reuses cached raw posts;
-- the pass path uses `trigger_parse=False`.
+- the pass path calls `process_cached_telegram_source()` and not the parser.
 
 It protects users from unapproved sources:
 
