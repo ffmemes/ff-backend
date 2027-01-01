@@ -19,6 +19,9 @@ def test_digest_shows_yesterdays_posts_and_forwards_by_algorithm():
             "f24": f24,
             "telegram_message_id": msg,
             "model_version": version,
+            "score_version": 9,
+            "policy": None,
+            "candidate_pool_size": None,
         }
 
     ru = [post(200, 9, 1), post(190, 11, 2), post(30, 12, 3, 1), post(28, 7, 4)]
@@ -29,13 +32,16 @@ def test_digest_shows_yesterdays_posts_and_forwards_by_algorithm():
                 "channel": "tgchannelru",
                 "now": now,
                 "posts": ru,
-                "health": {**health, "posts_to_label": 2},
+                **health,
+                "posts_to_label": 2,
             },
             {
                 "channel": "tgchannelen",
                 "now": now,
                 "posts": [],
-                "health": {**health, "last_snapshot": None, "posts_to_label": 0},
+                **health,
+                "last_snapshot": None,
+                "posts_to_label": 0,
             },
         ]
     )
@@ -76,9 +82,10 @@ async def test_digest_is_sent_only_when_something_is_broken(
             "f24": 1,
             "telegram_message_id": 1,
             "model_version": None,
+            "score_version": 2,
         }
         posts_ = [slot] * fallbacks if channel == "tgchannelen" else []
-        return {"channel": channel, "now": now, "posts": posts_, "health": health}
+        return {"channel": channel, "now": now, "posts": posts_, **health}
 
     send = AsyncMock()
     monkeypatch.setattr(model_loop, "_channel_digest", digest)

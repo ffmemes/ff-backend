@@ -1,5 +1,6 @@
 import math
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -9,10 +10,8 @@ from sqlalchemy.dialects.postgresql import insert
 from src.crossposting import scoring
 from src.crossposting.scoring import LIVE, SCORE_VERSION, score
 from src.crossposting.service import (
-    Pick,
     fetch_labels,
     get_next_meme_for_channel,
-    log_ranker_decision,
 )
 from src.database import (
     crossposting,
@@ -22,7 +21,6 @@ from src.database import (
     user_deep_link_log,
 )
 from src.flows.crossposting.meme import _clean_caption
-from src.storage.schemas import MemeData
 from tests.factories import (
     TEST_ID_START,
     cleanup_test_data,
@@ -82,7 +80,7 @@ def test_like_volume_factor_raises_score_for_more_likes():
         "invited_count": 0,
         "src_signal": 10.0,
         "median_signal": 10.0,
-        "has_caption": False,
+        "caption_present": False,
     }
     v4 = score({**base, "nlikes": 80}, "tgchannelru", "v4q", None)
     assert v4 > score(base, "tgchannelru", "v4q", None)
@@ -456,8 +454,6 @@ async def test_ranker_decision_log_records_top5(clean_xpost):
 
     pick = await get_next_meme_for_channel("tgchannelru")
     assert pick is not None
-    # Persist via the actual logger (exercising the SQL path)
-    await log_ranker_decision(pick)
 
     async with engine.connect() as conn:
         rows = (
@@ -553,23 +549,16 @@ async def test_labels_take_the_snapshot_nearest_24h(clean_xpost):
 
 
 @pytest.mark.asyncio
-async def test_ranker_decision_log_does_not_propagate_db_errors(clean_xpost):
-    """Caller wraps log_ranker_decision in try/except. Smoke-test that obviously
-    invalid args (missing required key) raise — caller is responsible for catching.
-    Ensures the logger doesn't silently swallow programmer errors."""
-    with pytest.raises(Exception):
-        # Missing channel — DB-level NOT NULL violation
-        await log_ranker_decision(
-            Pick(
-                meme=MemeData(id=99999, type="image", telegram_file_id="x", caption=None),
-                channel=None,  # type: ignore[arg-type]  # DB-level NOT NULL violation
-                score_version=2,
-                median_signal=1.0,
-                pool_size=1,
-                candidates=[{"rank": 1, "meme_id": 99999}],
-                policy="score_topN_v1",
-            )
-        )
+async def test_a_failed_decision_log_does_not_block_the_post(clean_xpost, monkeypatch):
+    async with engine.connect() as conn:
+        await create_meme_source(conn, id=10700, language_code="ru")
+        await create_meme(conn, id=10701, meme_source_id=10700, language_code="ru")
+        await create_meme_stats(conn, meme_id=10701, nlikes=20, ndislikes=5)
+        await conn.commit()
+    monkeypatch.setattr(
+        "src.crossposting.service.execute", AsyncMock(side_effect=RuntimeError("no database"))
+    )
+    assert (await get_next_meme_for_channel("tgchannelru")).meme.id == 10701
 
 
 @pytest.mark.asyncio

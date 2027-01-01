@@ -1,7 +1,5 @@
 """Crosspost scoring — pure functions, no DB."""
 
-import math
-
 import pytest
 
 from src.crossposting.scoring import factors, score
@@ -9,7 +7,7 @@ from src.crossposting.scoring import factors, score
 
 def _cand(mid, nlikes, **kw):
     return {
-        "id": mid,
+        "meme_id": mid,
         "nlikes": nlikes,
         "ndislikes": 10,
         "nmemes_sent": 40,
@@ -18,8 +16,8 @@ def _cand(mid, nlikes, **kw):
         "invited_count": 0,
         "src_signal": 10.0,
         "median_signal": 10.0,
-        "has_caption": False,
-        "meme_source_id": 1,
+        "caption_present": False,
+        "source_id": 1,
         **kw,
     }
 
@@ -61,6 +59,16 @@ def test_src_proven_mult_reranks_only_with_a_read():
     assert score(row, "tgchannelru", "v4qf", 0.0) == pytest.approx(0.25 * base)
 
 
+def _post(posted_at, f24, version, policy=None, pool=None):
+    return {
+        "posted_at": posted_at,
+        "f24": f24,
+        "score_version": version,
+        "policy": policy,
+        "candidate_pool_size": pool,
+    }
+
+
 @pytest.mark.asyncio
 async def test_duel_arm_alternates_by_posts_today(monkeypatch):
     from unittest.mock import AsyncMock
@@ -81,26 +89,17 @@ def test_duel_line_reads_both_arms():
     from src.flows.crossposting.model_loop import duel_line
 
     t = datetime(2026, 12, 20)
-    posts = [
-        {"posted_at": t, "f24": f, "score_version": v}
-        for f, v in [(8, 9), (10, 9), (12, 11), (14, 11), (5, 2)]
-    ]
+    posts = [_post(t, f, v) for f, v in [(8, 9), (10, 9), (12, 11), (14, 11), (5, 2)]]
     line = duel_line("tgchannelru", posts)
     assert line.startswith("Дуэль: v4q n=2 9.0 · v4qf n=2 13.0; Δln +")
     assert "n=0" in duel_line("tgchannelen", posts)  # RU labels are not EN arms
 
 
 def test_duel_status_boundaries():
-    import math
-
     from src.flows.crossposting.model_loop import duel_status
 
-    def arm(fs):
-        return [math.log1p(f) for f in fs], fs
-
-    def status(fa, fb):
-        (a, ra), (b, rb) = arm(fa), arm(fb)
-        return duel_status(a, b, ra, rb)
+    def status(raw_a, raw_b):
+        return duel_status(raw_a, raw_b, "tgchannelru")
 
     assert status([8, 9], [9, 10]).startswith("рано")
     assert status([8, 10] * 15, [8, 10] * 15) == "ГРАНИЦА: B не догонит +0.09, закрыть"
@@ -117,7 +116,7 @@ def test_duel_line_excludes_fallback_and_flags_it():
 
     t = datetime(2026, 12, 20)
     posts = [
-        {"posted_at": t, "f24": f, "score_version": v, "policy": pol, "candidate_pool_size": n}
+        _post(t, f, v, pol, n)
         for f, v, pol, n in [
             (8, 9, None, 1),
             (10, 9, None, 1),
@@ -137,9 +136,7 @@ def test_en_duel_rule_and_start_date():
     from src.flows.crossposting.model_loop import duel_line, duel_status
 
     def status(fa, fb):
-        return duel_status(
-            [math.log1p(f) for f in fa], [math.log1p(f) for f in fb], fa, fb, "tgchannelen"
-        )
+        return duel_status(fa, fb, "tgchannelen")
 
     assert status([2, 3] * 20, [2, 3] * 20).startswith("рано")  # no futility look before 50
     assert status([2, 3] * 25, [2, 3] * 25) == "ГРАНИЦА: B не лучше на 50/50, закрыть"
@@ -148,5 +145,5 @@ def test_en_duel_rule_and_start_date():
     assert status([2, 3] * 50, [3, 4] * 50).startswith("ФИНИШ: B побеждает")
 
     before = datetime(2026, 12, 30, 23)
-    posts = [{"posted_at": before, "f24": 5, "score_version": v} for v in (2, 12)]
+    posts = [_post(before, 5, v) for v in (2, 12)]
     assert duel_line("tgchannelen", posts).startswith("Дуэль: v2 n=0 · v2t n=0")

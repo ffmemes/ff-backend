@@ -44,11 +44,13 @@ def test_channel_rules_still_load_from_the_digest():
             "posted_at": rules["AB_SINCE"]["tgchannelru"] + dt.timedelta(hours=i),
             "score_version": rules["SCORE_VERSION"][rules["AB_ARMS"]["tgchannelru"][i % 2]],
             "f24": 5 + i % 2,
+            "policy": None,
+            "candidate_pool_size": None,
         }
         for i in range(8)
     ]
     assert "n=4" in rules["duel_line"]("tgchannelru", posts)
-    assert "::int" in ff.bind(rules["_PICKED_QUERY"], channel="c", since="2026-01-01")
+    assert "::int" in ff.bind("SELECT '1'::int, :since", since="2026-01-01")
 
 
 def test_placebo_has_the_same_shape_and_ends_before_the_change():
@@ -95,7 +97,6 @@ def test_queries_match_the_schema(monkeypatch):
         *ff.weekly_queries(2).values(),
         *(ff.ab_query(*s) for s in spans.values()),
         ff.bind(rules["_LABELS_QUERY"], **values),
-        ff.bind(rules["_PICKED_QUERY"], **values),
     ]
     for query in queries:
         ff.run(query)

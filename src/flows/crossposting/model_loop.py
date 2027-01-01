@@ -2,78 +2,29 @@
 
 import math
 import statistics
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
-from html import escape
 from typing import TypedDict
 
 from prefect import flow
-from pydantic import TypeAdapter
 from sqlalchemy import text
 from telegram.constants import ParseMode
 
 from src.config import settings
+from src.crossposting.constants import Channel
 from src.crossposting.scoring import AB_ARMS, AB_SINCE, SCORE_VERSION
 from src.crossposting.service import DUEL_FALLBACK_POLICY as FALLBACK
 from src.crossposting.service import Post, fetch_labels
-from src.database import fetch_all, fetch_one
+from src.database import fetch_all_as
 from src.flows.hooks import notify_telegram_on_failure
 from src.tgbot.bot import bot
 from src.tgbot.constants import TELEGRAM_CHANNEL_EN_LINK, TELEGRAM_CHANNEL_RU_LINK
 
-CHANNELS = {"tgchannelru": TELEGRAM_CHANNEL_RU_LINK, "tgchannelen": TELEGRAM_CHANNEL_EN_LINK}
-ALGO_DAYS = timedelta(days=30)
-
-_PICKED_QUERY = """
-    SELECT DISTINCT ON (dl.picked_meme_id)
-           dl.picked_meme_id AS meme_id, dl.decided_at, dl.policy, dl.model_version,
-           dl.candidate_pool_size
-    FROM crossposting_decision_log dl
-    CROSS JOIN LATERAL jsonb_array_elements(dl.candidates) c
-    WHERE dl.channel = :channel
-      AND dl.decided_at >= :since
-      AND (c->>'meme_id')::int = dl.picked_meme_id
-    ORDER BY dl.picked_meme_id, dl.decided_at DESC
-"""
-
-
-class Health(TypedDict):
-    last_snapshot: datetime | None
-    posts_24h: int
-    decisions_24h: int
-    posts_to_label: int
-
-
-_HEALTH = TypeAdapter(Health)
-
-
-class Digest(TypedDict):
-    channel: str
-    now: datetime
-    posts: list[Post]
-    health: Health
-
-
-async def _picked(channel: str, labels: list[Post], since: datetime) -> list[Post]:
-    """Labeled posts joined to the decision that picked them (decided <= 1h before posting)."""
-    by_meme = {r["meme_id"]: r for r in labels}
-    out = []
-    for d in await fetch_all(text(_PICKED_QUERY), {"channel": channel, "since": since}):
-        lab = by_meme.get(d["meme_id"])
-        if lab and timedelta(0) <= lab["posted_at"] - d["decided_at"] <= timedelta(hours=1):
-            decision: Post = {
-                **lab,
-                "policy": d["policy"],
-                "model_version": d["model_version"],
-                "candidate_pool_size": d["candidate_pool_size"],
-            }
-            out.append(decision)
-    return out
-
-
-def _diff_se(a: list[float], b: list[float]) -> tuple[float, float]:
-    diff = statistics.fmean(a) - statistics.fmean(b)
-    return diff, math.sqrt(statistics.variance(a) / len(a) + statistics.variance(b) / len(b))
-
+CHANNELS = {
+    Channel.TG_CHANNEL_RU.value: ("RU", TELEGRAM_CHANNEL_RU_LINK, "дуэль формула / источник"),
+    Channel.TG_CHANNEL_EN.value: ("EN", TELEGRAM_CHANNEL_EN_LINK, "дуэль формула / техно"),
+}
+ALGO_DAYS = 30
 
 _HEALTH_QUERY = """
     SELECT
@@ -91,36 +42,25 @@ _HEALTH_QUERY = """
 """
 
 
+class Health(TypedDict):
+    last_snapshot: datetime | None
+    posts_24h: int
+    decisions_24h: int
+    posts_to_label: int
+
+
+class Digest(Health):
+    channel: str
+    now: datetime
+    posts: list[Post]
+
+
 async def _channel_digest(channel: str) -> Digest:
     now = datetime.now(UTC).replace(tzinfo=None)
-    since = min(now - ALGO_DAYS, AB_SINCE[channel])
-    labels = await fetch_labels(channel, since=since)
-    picked = {p["meme_id"]: p for p in await _picked(channel, labels, since=since)}
-    return {
-        "channel": channel,
-        "now": now,
-        "posts": [picked.get(r["meme_id"], r) for r in sorted(labels, key=_posted_at)],
-        "health": _HEALTH.validate_python(
-            await fetch_one(text(_HEALTH_QUERY), {"channel": channel})
-        ),
-    }
-
-
-_DUEL_NAMES = {
-    "tgchannelru": "дуэль формула / источник",
-    "tgchannelen": "дуэль формула / техно",
-}
-
-
-def _posted_at(r: Post) -> datetime:
-    return r["posted_at"]
-
-
-def _algo(p: Post) -> str:
-    if p.get("model_version"):
-        return f"модель v{p['model_version']}"
-    names = {SCORE_VERSION["v4qf"]: "источник", SCORE_VERSION["v2t"]: "техно"}
-    return names.get(p.get("score_version"), "формула")
+    since = min(now - timedelta(days=ALGO_DAYS), AB_SINCE[channel])
+    posts = await fetch_labels(channel, since)
+    [health] = await fetch_all_as(text(_HEALTH_QUERY), {"channel": channel}, row=Health)
+    return {"channel": channel, "now": now, "posts": posts, **health}
 
 
 DUEL_HORIZON = 100
@@ -129,126 +69,126 @@ DUEL_SHIP_Z = 2.8
 DUEL_MIN_GAIN = {"tgchannelru": 0.09, "tgchannelen": 0.12}
 DUEL_EN_LOOK = 50
 DUEL_BROKEN_N = 20
+DUEL_MAX_IMBALANCE = 3
 
 
-def duel_status(
-    a: list[float],
-    b: list[float],
-    raw_a: list[int],
-    raw_b: list[int],
-    channel: str = "tgchannelru",
-) -> str:
-    """Pre-registered boundary of the duel, see AB_ARMS (a, b: ln(1+f24), oldest first)."""
-    n = min(len(a), len(b))
-    if n < 2:
+def duel_gain(raw_a: list[int], raw_b: list[int]) -> tuple[float, float]:
+    """Mean ln(1+f24) of B minus A, and its standard error."""
+    a, b = ([math.log1p(f24) for f24 in raw] for raw in (raw_a, raw_b))
+    gain = statistics.fmean(b) - statistics.fmean(a)
+    return gain, math.sqrt(statistics.variance(b) / len(b) + statistics.variance(a) / len(a))
+
+
+def duel_status(raw_a: list[int], raw_b: list[int], channel: str) -> str:
+    """Pre-registered boundary of the duel, see AB_ARMS (f24 per post, oldest first)."""
+    n = min(len(raw_a), len(raw_b))
+    if n <= 1:
         return "рано"
-    diff, se = _diff_se(b, a)
-    z = diff / se if se else 0.0
+    gain, se = duel_gain(raw_a, raw_b)
+    z = gain / se if se else 0.0
     raw_ok = statistics.fmean(raw_b) >= statistics.fmean(raw_a)
     if n >= DUEL_BROKEN_N and z <= -DUEL_SHIP_Z:
         return "СТОП: B сильно хуже, откатить AB_ARMS"
     if n >= DUEL_HORIZON:
-        ok = diff >= DUEL_MIN_GAIN[channel] and raw_ok
+        ok = gain >= DUEL_MIN_GAIN[channel] and raw_ok
         return "ФИНИШ: B побеждает, выкатить" if ok else "ФИНИШ: B не лучше, закрыть"
+    look, first = DUEL_FIRST_LOOK, "первый "
     if channel == "tgchannelen":
-        if n >= DUEL_EN_LOOK and _diff_se(b[:DUEL_EN_LOOK], a[:DUEL_EN_LOOK])[0] <= 0:
-            return "ГРАНИЦА: B не лучше на 50/50, закрыть"
-        return (
-            "продолжаем" if n >= DUEL_EN_LOOK else f"рано (взгляд на {DUEL_EN_LOOK}/{DUEL_EN_LOOK})"
-        )
-    if n >= DUEL_FIRST_LOOK:
-        if z >= DUEL_SHIP_Z and raw_ok:
-            return "ГРАНИЦА: B побеждает досрочно, выкатить"
-        if diff + 1.28 * se < DUEL_MIN_GAIN[channel]:
-            return "ГРАНИЦА: B не догонит +0.09, закрыть"
-        return "продолжаем"
-    return f"рано (первый взгляд на {DUEL_FIRST_LOOK}/{DUEL_FIRST_LOOK})"
+        look, first = DUEL_EN_LOOK, ""
+    if n < look:
+        return f"рано ({first}взгляд на {look}/{look})"
+    if look == DUEL_EN_LOOK:
+        lost = duel_gain(raw_a[:look], raw_b[:look])[0] <= 0
+        return "ГРАНИЦА: B не лучше на 50/50, закрыть" if lost else "продолжаем"
+    if z >= DUEL_SHIP_Z and raw_ok:
+        return "ГРАНИЦА: B побеждает досрочно, выкатить"
+    lost = gain + 1.28 * se < DUEL_MIN_GAIN[channel]
+    return "ГРАНИЦА: B не догонит +0.09, закрыть" if lost else "продолжаем"
 
 
 def duel_line(channel: str, posts: list[Post], now: datetime | None = None) -> str | None:
     """Per-arm readout of the running duel and its boundary; fallback slots are excluded."""
     if channel not in AB_ARMS:
         return None
-    arms = [SCORE_VERSION[a] for a in AB_ARMS[channel]]
     duel = [p for p in posts if p["posted_at"] >= AB_SINCE[channel]]
-    by = {
-        v: [p for p in duel if p.get("score_version") == v and p.get("policy") != FALLBACK]
-        for v in arms
-    }
-    a, b = ([math.log1p(p["f24"]) for p in by[v]] for v in arms)
-    raw_a, raw_b = ([p["f24"] for p in by[v]] for v in arms)
-    parts = [
-        f"{name} n={len(raw)}" + (f" {statistics.fmean(raw):.1f}" if raw else "")
-        for name, raw in zip(AB_ARMS[channel], (raw_a, raw_b))
+    fallbacks = [p for p in duel if p["policy"] == FALLBACK]
+    arm_posts = [
+        [p for p in duel if p["score_version"] == SCORE_VERSION[arm] and p["policy"] != FALLBACK]
+        for arm in AB_ARMS[channel]
     ]
-    line = "Дуэль: " + " · ".join(parts)
-    if min(len(a), len(b)) >= 2:
-        diff, se = _diff_se(b, a)
-        line += f"; Δln {diff:+.3f}" + (f", z {diff / se:+.1f}" if se else "")
-    line += f" → {duel_status(a, b, raw_a, raw_b, channel)}"
-    b_posts = sorted(by[arms[1]], key=_posted_at)
-    if b_posts and b_posts[-1].get("candidate_pool_size") is not None:
-        line += f"\nПул B: {b_posts[-1]['candidate_pool_size']} мемов"
+    raw_a, raw_b = ([p["f24"] for p in arm] for arm in arm_posts)
+    line = "Дуэль: " + " · ".join(
+        f"{name} n={len(raw)}" + (f" {statistics.fmean(raw):.1f}" if raw else "")
+        for name, raw in zip(AB_ARMS[channel], (raw_a, raw_b), strict=True)
+    )
+    if min(len(raw_a), len(raw_b)) > 1:
+        gain, se = duel_gain(raw_a, raw_b)
+        line += f"; Δln {gain:+.3f}" + (f", z {gain / se:+.1f}" if se else "")
+    line += f" → {duel_status(raw_a, raw_b, channel)}"
+    if arm_posts[1] and arm_posts[1][-1]["candidate_pool_size"] is not None:
+        line += f"\nПул B: {arm_posts[1][-1]['candidate_pool_size']} мемов"
     alarms = []
-    week = [p for p in duel if now is None or p["posted_at"] >= now - timedelta(days=7)]
-    fb = sum(p.get("policy") == FALLBACK for p in week)
-    if fb:
-        alarms.append(f"слотов B без пула за 7 дней: {fb}")
-    if abs(len(a) - len(b)) > 3:
-        alarms.append(f"дисбаланс веток {len(a)}/{len(b)}")
-    if alarms:
-        line += "\n⚠️ " + "; ".join(alarms)
-    return line
+    week = [p for p in fallbacks if now is None or p["posted_at"] >= now - timedelta(days=7)]
+    if week:
+        alarms.append(f"слотов B без пула за 7 дней: {len(week)}")
+    if abs(len(raw_a) - len(raw_b)) > DUEL_MAX_IMBALANCE:
+        alarms.append(f"дисбаланс веток {len(raw_a)}/{len(raw_b)}")
+    return line + ("\n⚠️ " + "; ".join(alarms) if alarms else "")
 
 
 def _new_posts(d: Digest) -> list[Post]:
-    lo, hi = d["now"] - timedelta(hours=48), d["now"] - timedelta(hours=24)
-    return [p for p in d["posts"] if lo <= p["posted_at"] < hi]
+    day = timedelta(days=1)
+    return [p for p in d["posts"] if 2 * day >= d["now"] - p["posted_at"] > day]
 
 
 def pipeline_problems(d: Digest) -> list[str]:
     """What is broken in one channel's posting or labeling, as digest lines."""
-    h, problems = d["health"], []
-    snap = h["last_snapshot"]
-    if snap is None or d["now"] - snap >= timedelta(hours=2):
-        problems.append("снапшоты не обновляются")
-    if h["posts_24h"] == 0:
-        problems.append("за 24 ч ни одного поста")
-    if h["decisions_24h"] < h["posts_24h"]:
-        problems.append(f"решений {h['decisions_24h']} на {h['posts_24h']} постов")
-    fallbacks = sum(p.get("policy") == FALLBACK for p in _new_posts(d))
-    if fallbacks >= 2:
-        problems.append(f"ветка B без мемов: {fallbacks} слота за сутки")
-    if len(_new_posts(d)) < h["posts_to_label"]:
-        problems.append(f"метки {len(_new_posts(d))}/{h['posts_to_label']}")
-    return problems
+    labeled = len(_new_posts(d))
+    fallbacks = sum(p["policy"] == FALLBACK for p in _new_posts(d))
+    stale = d["last_snapshot"] is None or d["now"] - d["last_snapshot"] >= timedelta(hours=2)
+    checks = (
+        (stale, "снапшоты не обновляются"),
+        (d["posts_24h"] == 0, "за 24 ч ни одного поста"),
+        (
+            d["decisions_24h"] < d["posts_24h"],
+            f"решений {d['decisions_24h']} на {d['posts_24h']} постов",
+        ),
+        (fallbacks > 1, f"ветка B без мемов: {fallbacks} слота за сутки"),
+        (labeled < d["posts_to_label"], f"метки {labeled}/{d['posts_to_label']}"),
+    )
+    return [problem for broken, problem in checks if broken]
+
+
+_ALGO_NAMES = {SCORE_VERSION["v4qf"]: "источник", SCORE_VERSION["v2t"]: "техно"}
+
+
+def _algo(p: Post) -> str:
+    if p["model_version"]:
+        return f"модель v{p['model_version']}"
+    return _ALGO_NAMES.get(p["score_version"], "формула")
 
 
 def format_digest(digests: list[Digest]) -> str:
     lines = ["📈 <b>Репосты на пост</b> за первые 24 ч"]
     for d in digests:
-        ch, now = d["channel"], d["now"]
-        algo = _DUEL_NAMES[ch] if ch in AB_ARMS else "формула"
-        lines += ["", f"<b>{'RU' if ch == 'tgchannelru' else 'EN'}</b> · сейчас выбирает {algo}"]
-        new = _new_posts(d)
-        if new:
-            links = " · ".join(
-                f'<a href="{escape(CHANNELS[ch])}/{p["telegram_message_id"]}">{p["f24"]}</a>'
-                + ("" if _algo(p) == algo else f" ({_algo(p)})")
-                for p in new
-            )
-            lines.append(f"Вчера: {links}")
-        by_algo: dict[str, list[int]] = {}
+        channel = d["channel"]
+        title, link, duel_name = CHANNELS[channel]
+        algo = duel_name if channel in AB_ARMS else "формула"
+        lines += ["", f"<b>{title}</b> · сейчас выбирает {algo}"]
+        links = [
+            f'<a href="{link}/{p["telegram_message_id"]}">{p["f24"]}</a>'
+            + ("" if _algo(p) == algo else f" ({_algo(p)})")
+            for p in _new_posts(d)
+        ]
+        if links:
+            lines.append(f"Вчера: {' · '.join(links)}")
+        by_algo: dict[str, list[int]] = defaultdict(list)
         for p in d["posts"]:
-            if p["posted_at"] >= now - ALGO_DAYS:
-                by_algo.setdefault(_algo(p), []).append(p["f24"])
-        lines.append(
-            f"За {ALGO_DAYS.days} дней: "
-            + " · ".join(
-                f"{a} {statistics.fmean(fs):.1f} (n={len(fs)})" for a, fs in by_algo.items()
-            )
-        )
-        if duel := duel_line(ch, d["posts"], now):
+            if p["posted_at"] >= d["now"] - timedelta(days=ALGO_DAYS):
+                by_algo[_algo(p)].append(p["f24"])
+        means = [f"{a} {statistics.fmean(fs):.1f} (n={len(fs)})" for a, fs in by_algo.items()]
+        lines.append(f"За {ALGO_DAYS} дней: {' · '.join(means)}")
+        if duel := duel_line(channel, d["posts"], d["now"]):
             lines.append(duel)
         if problems := pipeline_problems(d):
             lines.append("⚠️ " + "; ".join(problems))
@@ -258,16 +198,15 @@ def format_digest(digests: list[Digest]) -> str:
 @flow(
     retries=1, retry_delay_seconds=60, timeout_seconds=300, on_failure=[notify_telegram_on_failure]
 )
-async def send_channel_digest():
-    digests = [await _channel_digest(ch) for ch in CHANNELS]
-    text_ = format_digest(digests)
-    verdict = any(f"→ {word}:" in text_ for word in ("СТОП", "ФИНИШ", "ГРАНИЦА"))
-    broken = any(pipeline_problems(d) for d in digests)
-    if not (verdict or broken):
-        return
-    await bot.send_message(
-        chat_id=settings.CHANNEL_DIGEST_CHAT_ID or settings.ADMIN_LOGS_CHAT_ID,
-        text=text_,
-        parse_mode=ParseMode.HTML,
-        disable_web_page_preview=True,
-    )
+async def send_channel_digest() -> None:
+    """Silent while the duel goes on and nothing is broken."""
+    digests = [await _channel_digest(channel) for channel in CHANNELS]
+    message = format_digest(digests)
+    verdict = any(f"→ {word}:" in message for word in ("СТОП", "ФИНИШ", "ГРАНИЦА"))
+    if verdict or any(pipeline_problems(d) for d in digests):
+        await bot.send_message(
+            chat_id=settings.CHANNEL_DIGEST_CHAT_ID or settings.ADMIN_LOGS_CHAT_ID,
+            text=message,
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+        )

@@ -3,116 +3,84 @@
 from html import escape
 from typing import TypedDict
 
-from prefect import flow, get_run_logger
-from pydantic import TypeAdapter
+from prefect import flow
 from sqlalchemy import text
 from telegram.constants import ParseMode
 
-from src.database import fetch_all, fetch_one
+from src.database import fetch_all_as
 from src.flows.hooks import notify_telegram_on_failure
 from src.tgbot.bot import bot
 from src.tgbot.constants import TELEGRAM_CHANNEL_RU_CHAT_ID
 
+_TOTALS_QUERY = """
+    WITH week AS (
+        SELECT * FROM treasury_trx WHERE created_at > now() - interval '7 days'
+    )
+    SELECT
+        (SELECT COALESCE(SUM(amount), 0) FROM week WHERE amount > 0) AS minted,
+        (SELECT COALESCE(SUM(ABS(amount)), 0) FROM week WHERE amount < 0) AS spent,
+        (SELECT COUNT(DISTINCT user_id) FROM week WHERE amount > 0) AS active_earners,
+        (SELECT COALESCE(SUM(amount), 0) FROM treasury_trx) AS total_supply
+"""
+_TOP_EARNERS_QUERY = """
+    SELECT u.nickname, SUM(trx.amount) AS earned
+    FROM treasury_trx trx
+    JOIN "user" u ON u.id = trx.user_id
+    WHERE trx.amount > 0
+      AND trx.created_at > now() - interval '7 days'
+    GROUP BY u.id
+    ORDER BY earned DESC, u.id
+    LIMIT 5
+"""
 
-class Earner(TypedDict):
-    user_id: int
-    nickname: str | None
-    earned: int
 
-
-class BurgerStats(TypedDict):
+class Totals(TypedDict):
     minted: int
     spent: int
     active_earners: int
     total_supply: int
-    top_earners: list[Earner]
 
 
-_STATS = TypeAdapter(BurgerStats)
+class Earner(TypedDict):
+    nickname: str | None
+    earned: int
 
 
-async def _get_weekly_burger_stats() -> BurgerStats:
-    totals = await fetch_one(
-        text(
-            """
-            WITH week AS (
-                SELECT * FROM treasury_trx WHERE created_at > now() - interval '7 days'
-            )
-            SELECT
-                (SELECT COALESCE(SUM(amount), 0) FROM week WHERE amount > 0) AS minted,
-                (SELECT COALESCE(SUM(ABS(amount)), 0) FROM week WHERE amount < 0) AS spent,
-                (SELECT COUNT(DISTINCT user_id) FROM week WHERE amount > 0) AS active_earners,
-                (SELECT COALESCE(SUM(amount), 0) FROM treasury_trx) AS total_supply
-        """
-        )
-    )
-    top_earners = await fetch_all(
-        text(
-            """
-            SELECT
-                trx.user_id,
-                u.nickname,
-                SUM(trx.amount) as earned
-            FROM treasury_trx trx
-            LEFT JOIN "user" u
-                ON u.id = trx.user_id
-            WHERE trx.amount > 0
-              AND trx.created_at > now() - interval '7 days'
-            GROUP BY trx.user_id, u.nickname
-            ORDER BY earned DESC, trx.user_id ASC
-            LIMIT 5
-        """
-        )
-    )
-    return _STATS.validate_python({**(totals or {}), "top_earners": top_earners})
+def _spaced(amount: int) -> str:
+    return f"{amount:,}".replace(",", " ")
 
 
-def _format_report(stats: BurgerStats) -> str:
+def _format_report(totals: Totals, earners: list[Earner]) -> str:
     lines = [
         "🍔 <b>Бургерномика за неделю</b>",
         "",
-        f"▪ Выпущено: <b>{stats['minted']:,}</b> 🍔".replace(",", " "),
-        f"▪ Потрачено: <b>{stats['spent']:,}</b> 🍔".replace(",", " "),
-        f"▪ Заработали бургеры: <b>{stats['active_earners']}</b> чел",
-        f"▪ Всего в обороте: <b>{stats['total_supply']:,}</b> 🍔".replace(",", " "),
+        f"▪ Выпущено: <b>{_spaced(totals['minted'])}</b> 🍔",
+        f"▪ Потрачено: <b>{_spaced(totals['spent'])}</b> 🍔",
+        f"▪ Заработали бургеры: <b>{totals['active_earners']}</b> чел",
+        f"▪ Всего в обороте: <b>{_spaced(totals['total_supply'])}</b> 🍔",
     ]
-
-    if stats["top_earners"]:
-        lines.append("")
-        lines.append("Топ-5 бургермагнатов:")
-        medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣"]
-        for i, earner in enumerate(stats["top_earners"]):
-            earned = earner["earned"]
-            nickname = (earner["nickname"] or "").strip()
-            public_name = escape(nickname) if nickname else "без /nickname"
-            lines.append(f"{medals[i]} {public_name}: +{earned:,} 🍔".replace(",", " "))
-
-    lines.append("")
-    lines.append(
-        'Как заработать бургеры: <a href="https://t.me/ffmemesbot?start=kitchen">/kitchen</a>'
-    )
-
+    if earners:
+        lines += ["", "Топ-5 бургермагнатов:"]
+    for medal, earner in zip(("🥇", "🥈", "🥉", "4️⃣", "5️⃣"), earners, strict=False):
+        nickname = escape((earner["nickname"] or "").strip()) or "без /nickname"
+        lines.append(f"{medal} {nickname}: +{earner['earned']:,} 🍔".replace(",", " "))
+    lines += [
+        "",
+        'Как заработать бургеры: <a href="https://t.me/ffmemesbot?start=kitchen">/kitchen</a>',
+    ]
     return "\n".join(lines)
 
 
 @flow(
-    retries=2,
-    retry_delay_seconds=30,
-    timeout_seconds=120,
-    on_failure=[notify_telegram_on_failure],
+    retries=2, retry_delay_seconds=30, timeout_seconds=120, on_failure=[notify_telegram_on_failure]
 )
 async def post_weekly_burger_report() -> int:
-    logger = get_run_logger()
-
-    stats = await _get_weekly_burger_stats()
-    logger.info("Weekly burger stats: minted=%s, spent=%s", stats["minted"], stats["spent"])
-
-    msg = await bot.send_message(
+    [totals] = await fetch_all_as(text(_TOTALS_QUERY), {}, row=Totals)
+    earners = await fetch_all_as(text(_TOP_EARNERS_QUERY), {}, row=Earner)
+    message = await bot.send_message(
         chat_id=TELEGRAM_CHANNEL_RU_CHAT_ID,
-        text=_format_report(stats),
+        text=_format_report(totals, earners),
         parse_mode=ParseMode.HTML,
         disable_web_page_preview=True,
     )
-
-    logger.info("Posted weekly burger report: msg_id=%s", msg.message_id)
-    return msg.message_id
+    return message.message_id

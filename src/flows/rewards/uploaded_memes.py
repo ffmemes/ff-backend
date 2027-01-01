@@ -169,10 +169,10 @@ async def _reward(contest: Contest) -> None:
         try:
             await log_meme_sent(
                 meme["meme_id"],
-                channel=contest.channel,
-                telegram_message_id=messages[i].id,
-                caption_text=channel_text if i == 0 else None,
-                score_version=REWARD_ALBUM_SCORE_VERSION,
+                contest.channel,
+                messages[i].id,
+                channel_text if i == 0 else None,
+                REWARD_ALBUM_SCORE_VERSION,
             )
         except Exception:
             logger.exception("Failed to log meme_sent for %s", meme["meme_id"])

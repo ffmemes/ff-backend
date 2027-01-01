@@ -386,15 +386,14 @@ def channel_rules() -> dict:
     lift("src/crossposting/scoring.py", ["SCORE_VERSION", "AB_ARMS", "AB_SINCE"], scope)
     scope["FALLBACK"] = scope["DUEL_FALLBACK_POLICY"]
     names = [
-        "_PICKED_QUERY",
-        "_diff_se",
-        "_posted_at",
+        "duel_gain",
         "DUEL_HORIZON",
         "DUEL_FIRST_LOOK",
         "DUEL_SHIP_Z",
         "DUEL_MIN_GAIN",
         "DUEL_BROKEN_N",
         "DUEL_EN_LOOK",
+        "DUEL_MAX_IMBALANCE",
         "duel_status",
         "duel_line",
     ]
@@ -413,7 +412,6 @@ def channel_report(weeks: int) -> tuple[dict, list[str]]:
     since = min(dt.datetime.combine(start, dt.time()), *rules["AB_SINCE"].values())
     channels = ["tgchannelru", "tgchannelen"]
     queries = [bind(rules["_LABELS_QUERY"], channel=c, since=since) for c in channels]
-    queries += [bind(rules["_PICKED_QUERY"], channel=c, since=since) for c in rules["AB_ARMS"]]
     results = many(queries)
     weekly, posts = {}, {}
     for channel, result in zip(channels, results):
@@ -423,6 +421,8 @@ def channel_report(weeks: int) -> tuple[dict, list[str]]:
                 "posted_at": dt.datetime.fromisoformat(r["posted_at"]),
                 "score_version": int(r["score_version"]) if r["score_version"] else None,
                 "f24": int(r["f24"]),
+                "policy": r["policy"],
+                "candidate_pool_size": r["candidate_pool_size"] or None,
             }
             for r in records(result)
         ]
@@ -435,15 +435,8 @@ def channel_report(weeks: int) -> tuple[dict, list[str]]:
         for bucket, values in buckets.items():
             weekly[bucket, channel] = (len(values), statistics.fmean(values))
     duels = []
-    for channel, result in zip(rules["AB_ARMS"], results[len(channels) :]):
-        picked = {r["meme_id"]: r for r in records(result)}
-        for p in posts[channel]:
-            d = picked.get(p["meme_id"])
-            lag = d and p["posted_at"] - dt.datetime.fromisoformat(d["decided_at"])
-            if d and dt.timedelta(0) <= lag <= dt.timedelta(hours=1):
-                p["policy"] = d["policy"]
-                p["candidate_pool_size"] = d["candidate_pool_size"] or None
-        line = rules["duel_line"](channel, sorted(posts[channel], key=rules["_posted_at"]))
+    for channel in rules["AB_ARMS"]:
+        line = rules["duel_line"](channel, posts[channel])
         duels.append(f"{channel} since {rules['AB_SINCE'][channel]:%Y-%m-%d}: {line}")
     return weekly, duels
 
