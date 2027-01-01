@@ -4,7 +4,7 @@ import logging
 import re
 
 from sqlalchemy import text
-from telegram import Message
+from telegram import Message, MessageEntity
 from telegram.constants import MessageEntityType
 
 from src.database import fetch_one
@@ -12,19 +12,12 @@ from src.tgbot.constants import TELEGRAM_MODERATOR_CHAT_ID
 
 logger = logging.getLogger(__name__)
 
-# Bot meme deep link embedded in the caption HTML:
-# https://t.me/ffmemesbot?start=m_<user_id>_<meme_id>
 _MEME_DEEP_LINK_RE = re.compile(r"t\.me/ffmemesbot\?start=(?:m|s)_\d+_(\d+)", re.IGNORECASE)
 
 
 async def handle_mod_chat_meme_forward(msg: Message) -> bool:
-    """If this is a meme forward in the moderator chat, reply with short stats.
-
-    Returns True when a reply was sent (caller should skip further handling).
-    """
-    if msg.chat.id != TELEGRAM_MODERATOR_CHAT_ID:
-        return False
-    if msg.forward_origin is None:
+    """True means the forward was a meme: the caller stops handling the message."""
+    if msg.chat.id != TELEGRAM_MODERATOR_CHAT_ID or msg.forward_origin is None:
         return False
 
     meme_id = _extract_meme_id(msg)
@@ -32,7 +25,7 @@ async def handle_mod_chat_meme_forward(msg: Message) -> bool:
         return False
 
     reply = await _build_stat_reply(meme_id)
-    if not reply:
+    if reply is None:
         return False
 
     try:
@@ -43,17 +36,14 @@ async def handle_mod_chat_meme_forward(msg: Message) -> bool:
 
 
 def _extract_meme_id(msg: Message) -> int | None:
-    # Bot-sent memes embed the deep link inside a TEXT_LINK entity, so the URL
-    # is not present in the plain caption text; iterate entities first.
-    for ent in msg.caption_entities or msg.entities or []:
-        if ent.type == MessageEntityType.TEXT_LINK and ent.url:
-            m = _MEME_DEEP_LINK_RE.search(ent.url)
-            if m:
-                return int(m.group(1))
-    # Fallback: literal URL in text/caption.
-    body = msg.text or msg.caption or ""
-    m = _MEME_DEEP_LINK_RE.search(body)
-    return int(m.group(1)) if m else None
+    """Bot-sent memes carry the deep link in a TEXT_LINK entity, not in the caption text."""
+    entities: tuple[MessageEntity, ...] = msg.caption_entities or msg.entities or ()
+    links = [e.url for e in entities if e.type == MessageEntityType.TEXT_LINK and e.url]
+    for body in [*links, msg.text or msg.caption or ""]:
+        found = _MEME_DEEP_LINK_RE.search(body)
+        if found:
+            return int(found.group(1))
+    return None
 
 
 _STATS_QUERY = text(
@@ -109,22 +99,15 @@ async def _build_stat_reply(meme_id: int) -> str | None:
     if not row:
         return None
 
-    views = row["views"] or 0
-    nlikes = row["nlikes"] or 0
-    ndislikes = row["ndislikes"] or 0
-    sec = row["sec_to_react"] or 0
-    clicks = row["clicks"] or 0
-    source_url = row["source_url"]
-
-    parts = [f"👁 {_fmt_k(views)}", f"👍 {nlikes}", f"👎 {ndislikes}"]
-    # sec_to_react has a 99999 sentinel for "no data".
+    parts = [f"👁 {_fmt_k(row['views'])}", f"👍 {row['nlikes']}", f"👎 {row['ndislikes']}"]
+    sec, clicks = row["sec_to_react"], row["clicks"]
     if 0 < sec < 99999:
         parts.append(f"⏱ {sec:.1f}s")
     lines = [" · ".join(parts)]
     if clicks:
         lines.append(f"🔗 {clicks} click{'s' if clicks != 1 else ''}")
-    if source_url:
-        lines.append(f"src: {source_url}")
+    if row["source_url"]:
+        lines.append(f"src: {row['source_url']}")
     return "\n".join(lines)
 
 

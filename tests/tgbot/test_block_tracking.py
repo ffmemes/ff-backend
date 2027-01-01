@@ -6,7 +6,7 @@ import pytest
 
 from src.tgbot import user_info
 from src.tgbot.constants import UserType
-from src.tgbot.handlers import block
+from src.tgbot.handlers.chat import chat_member as block
 from src.tgbot.repo import users as users_repo
 
 

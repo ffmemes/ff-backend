@@ -1,29 +1,33 @@
 import asyncio
-from typing import Any
+from typing import TypedDict
 
 from sqlalchemy import exists, func, select, text
 
-from src.database import execute, fetch_all, fetch_one, treasury_trx, user
+from src.database import execute, fetch_all_as, fetch_one_as, treasury_trx, user
 from src.tgbot.handlers.treasury.constants import TrxType
 
 LEADERBOARD_WINDOW_DAYS = 7
 
 
-async def calculate_user_balance(user_id: int):
-    select_statement = select(func.sum(treasury_trx.c.amount)).where(
-        treasury_trx.c.user_id == user_id
-    )
-    result = await execute(select_statement)
-    return result.scalar()
+class Earner(TypedDict):
+    nickname: str | None
+    weekly_earned: int
+
+
+class Place(Earner):
+    place: int
 
 
 async def update_user_balance(user_id: int, amount: int):
-    # we can store balance_updated_at and fetch trx only after that date
     await execute(user.update().where(user.c.id == user_id).values(balance=amount))
 
 
 async def get_user_balance(user_id: int) -> int:
-    user_balance = await calculate_user_balance(user_id)
+    """The sum of the ledger; `user.balance` is a copy refreshed in the background."""
+    select_statement = select(func.sum(treasury_trx.c.amount)).where(
+        treasury_trx.c.user_id == user_id
+    )
+    user_balance = (await execute(select_statement)).scalar()
     if user_balance:
         asyncio.create_task(update_user_balance(user_id, user_balance))
     return user_balance or 0
@@ -44,17 +48,17 @@ def _recent_earnings_subquery():
     )
 
 
-async def get_leaderboard(limit=10) -> list[dict[str, Any]]:
+async def get_leaderboard() -> list[Earner]:
     recent_earnings = _recent_earnings_subquery()
 
     select_statement = (
         select(user, recent_earnings.c.weekly_earned)
         .select_from(user.join(recent_earnings, recent_earnings.c.user_id == user.c.id))
         .order_by(recent_earnings.c.weekly_earned.desc(), user.c.id.asc())
-        .limit(limit)
+        .limit(10)
     )
 
-    return await fetch_all(select_statement)
+    return await fetch_all_as(select_statement, {}, row=Earner)
 
 
 async def get_token_supply() -> int:
@@ -63,7 +67,7 @@ async def get_token_supply() -> int:
     return result.scalar()
 
 
-async def get_user_place_in_leaderboard(user_id: int) -> int:
+async def get_user_place_in_leaderboard(user_id: int) -> Place | None:
     recent_earnings = _recent_earnings_subquery()
 
     ranked_users = (
@@ -87,7 +91,7 @@ async def get_user_place_in_leaderboard(user_id: int) -> int:
 
     select_statement = select(ranked_users).where(ranked_users.c.id == user_id)
 
-    return await fetch_one(select_statement)
+    return await fetch_one_as(select_statement, {}, row=Place)
 
 
 async def create_treasury_trx(

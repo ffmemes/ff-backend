@@ -2,15 +2,12 @@ import logging
 
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert
-from telegram import InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from src.database import chat_meme_reaction, execute, fetch_all
-from src.tgbot.buttons import (
-    select_random_inline_keyboard_button_style,
-    styled_inline_keyboard_button,
-)
+from src.tgbot.buttons import select_random_inline_keyboard_button_style
 
 logger = logging.getLogger(__name__)
 
@@ -20,27 +17,38 @@ CHAT_MEME_REACTION_CALLBACK_PATTERN = r"^cmr:\d+:[12]$"
 def build_meme_reaction_keyboard(
     meme_id: int, likes: int = 0, dislikes: int = 0
 ) -> InlineKeyboardMarkup:
-    like_text = f"👍 {likes}" if likes > 0 else "👍"
-    dislike_text = f"👎 {dislikes}" if dislikes > 0 else "👎"
-    return InlineKeyboardMarkup(
+    return InlineKeyboardMarkup.from_row(
         [
-            [
-                styled_inline_keyboard_button(
-                    like_text,
-                    callback_data=f"cmr:{meme_id}:1",
-                    style=select_random_inline_keyboard_button_style(),
-                ),
-                styled_inline_keyboard_button(
-                    dislike_text,
-                    callback_data=f"cmr:{meme_id}:2",
-                    style=select_random_inline_keyboard_button_style(),
-                ),
-            ]
+            InlineKeyboardButton(
+                f"{emoji} {count}" if count > 0 else emoji,
+                callback_data=f"cmr:{meme_id}:{reaction}",
+                style=select_random_inline_keyboard_button_style(),
+            )
+            for reaction, emoji, count in ((1, "👍", likes), (2, "👎", dislikes))
         ]
     )
 
 
-async def get_meme_reaction_counts(chat_id: int, meme_id: int) -> dict[int, int]:
+async def handle_chat_meme_reaction(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """One vote per user and chat; tapping the other button changes it."""
+    query = update.callback_query
+    if not query or not query.data:
+        return
+    _, meme_id_text, reaction_text = query.data.split(":")
+    meme_id, reaction = int(meme_id_text), int(reaction_text)
+    user_id = update.effective_user.id
+    chat_id = update.effective_chat.id
+
+    await execute(
+        insert(chat_meme_reaction)
+        .values(
+            chat_id=chat_id,
+            meme_id=meme_id,
+            user_id=user_id,
+            reaction=reaction,
+        )
+        .on_conflict_do_update(constraint="uq_chat_meme_reaction", set_={"reaction": reaction})
+    )
     rows = await fetch_all(
         text(
             """
@@ -52,48 +60,12 @@ async def get_meme_reaction_counts(chat_id: int, meme_id: int) -> dict[int, int]
         ),
         {"chat_id": chat_id, "meme_id": meme_id},
     )
-    return {row["reaction"]: row["cnt"] for row in rows}
+    counts = {row["reaction"]: row["cnt"] for row in rows}
 
-
-async def handle_chat_meme_reaction(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
-    if not query or not query.data:
-        return
-
-    # Parse callback: cmr:{meme_id}:{reaction}
-    parts = query.data.split(":")
-    meme_id = int(parts[1])
-    reaction = int(parts[2])
-
-    user_id = update.effective_user.id
-    chat_id = update.effective_chat.id
-
-    # Upsert: 1 user = 1 vote, allow opinion change
-    stmt = (
-        insert(chat_meme_reaction)
-        .values(
-            chat_id=chat_id,
-            meme_id=meme_id,
-            user_id=user_id,
-            reaction=reaction,
-        )
-        .on_conflict_do_update(
-            constraint="uq_chat_meme_reaction",
-            set_={"reaction": reaction},
-        )
-    )
-    await execute(stmt)
-
-    # Get updated counts
-    counts = await get_meme_reaction_counts(chat_id, meme_id)
-    likes = counts.get(1, 0)
-    dislikes = counts.get(2, 0)
-
-    # Update button counters
-    keyboard = build_meme_reaction_keyboard(meme_id, likes, dislikes)
+    keyboard = build_meme_reaction_keyboard(meme_id, counts.get(1, 0), counts.get(2, 0))
     try:
         await query.edit_message_reply_markup(reply_markup=keyboard)
     except BadRequest:
-        pass  # Message too old or already has same markup
+        pass
 
     await query.answer()

@@ -2,7 +2,7 @@ import pytest
 
 from src.config import settings
 from src.exceptions import PermissionDenied
-from src.tgbot.dependencies import validate_webhook_secret
+from src.tgbot.router import validate_webhook_secret
 
 
 async def test_webhook_secret(monkeypatch):

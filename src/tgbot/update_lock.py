@@ -14,18 +14,11 @@ return 0
 
 
 async def acquire_update_user_lock(user_id: int) -> tuple[str, str]:
-    """Serialize webhook updates for one Telegram user across Gunicorn workers."""
     lock_key = f"tg_update_user_lock:{user_id}"
     token = str(uuid.uuid4())
 
     while True:
-        acquired = await redis.redis_client.set(
-            lock_key,
-            token,
-            nx=True,
-            ex=UPDATE_USER_LOCK_TTL_SECONDS,
-        )
-        if acquired:
+        if await redis.redis_client.set(lock_key, token, nx=True, ex=UPDATE_USER_LOCK_TTL_SECONDS):
             return lock_key, token
 
         await asyncio.sleep(UPDATE_USER_LOCK_POLL_SECONDS)

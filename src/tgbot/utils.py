@@ -29,27 +29,21 @@ def has_callback_button(reply_markup: dict | None, data: str | None) -> bool:
     return any(button.get("callback_data") == data for row in rows for button in row)
 
 
+def _survives_edit(button: dict[str, object]) -> bool:
+    """Without BotFather inline mode Telegram rejects inline buttons on edit."""
+    if "callback_data" in button:
+        return False
+    return settings.INLINE_SHARE_ENABLED or not any(
+        key.startswith("switch_inline_query") for key in button
+    )
+
+
 def remove_buttons_with_callback(reply_markup: dict) -> dict:
-    original_keyboard = reply_markup["inline_keyboard"]
-
-    new_keyboard = []
-    for row in original_keyboard:
-        filtered_buttons = []
-        for button in row:
-            if "callback_data" in button:
-                continue
-            # Without BotFather inline mode Telegram rejects inline buttons on edit.
-            if not settings.INLINE_SHARE_ENABLED and any(
-                key.startswith("switch_inline_query") for key in button
-            ):
-                continue
-
-            filtered_buttons.append(button)
-
-        if filtered_buttons:
-            new_keyboard.append(filtered_buttons)
-
-    reply_markup["inline_keyboard"] = new_keyboard
+    rows = [
+        [button for button in row if _survives_edit(button)]
+        for row in reply_markup["inline_keyboard"]
+    ]
+    reply_markup["inline_keyboard"] = [row for row in rows if row]
     return reply_markup
 
 
@@ -57,17 +51,12 @@ async def safe_answer_callback_query(callback_query, *args, **kwargs) -> None:
     try:
         await callback_query.answer(*args, **kwargs)
     except BadRequest as error:
-        if not _is_stale_callback_query_error(error):
+        message = str(error).lower()
+        if "query is too old" not in message and "query id is invalid" not in message:
             raise
         logger.info("Skipping stale callback query answer: %s", error)
 
 
-def _is_stale_callback_query_error(error: BadRequest) -> bool:
-    message = str(error).lower()
-    return "query is too old" in message or "query id is invalid" in message
-
-
-# TODO: move to telegram utils?
 async def check_if_user_chat_member(bot: telegram.Bot, user_id: int, chat_id: int):
     try:
         res = await bot.get_chat_member(chat_id, user_id)
@@ -88,16 +77,11 @@ async def check_if_user_chat_member(bot: telegram.Bot, user_id: int, chat_id: in
 async def check_if_user_follows_related_channel(
     bot: telegram.Bot, user_id: int, language_code: str | None
 ):
-    if language_code in ALMOST_CIS_LANGUAGES:
-        channel_id = TELEGRAM_CHANNEL_RU_CHAT_ID
-    else:
-        channel_id = TELEGRAM_CHANNEL_EN_CHAT_ID
-
+    is_cis = language_code in ALMOST_CIS_LANGUAGES
+    channel_id = TELEGRAM_CHANNEL_RU_CHAT_ID if is_cis else TELEGRAM_CHANNEL_EN_CHAT_ID
     return await check_if_user_chat_member(bot, user_id, channel_id)
 
 
 def get_related_channel_link(language_code: str | None) -> str:
-    if language_code in ALMOST_CIS_LANGUAGES:
-        return TELEGRAM_CHANNEL_RU_LINK
-
-    return TELEGRAM_CHANNEL_EN_LINK
+    is_cis = language_code in ALMOST_CIS_LANGUAGES
+    return TELEGRAM_CHANNEL_RU_LINK if is_cis else TELEGRAM_CHANNEL_EN_LINK

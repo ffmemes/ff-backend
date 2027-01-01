@@ -6,7 +6,6 @@ from src import localizer
 from src.storage.constants import MemeSourceStatus
 from src.tgbot.buttons import (
     select_random_inline_keyboard_button_style,
-    styled_inline_keyboard_button,
 )
 from src.tgbot.constants import (
     MEME_BUTTON_CALLBACK_DATA_PATTERN,
@@ -39,7 +38,7 @@ def meme_reaction_keyboard(
     suffix = f":{reaction_context}" if reaction_context else ""
     labels = {Reaction.LIKE: random.choice(HEART_EMOJI), Reaction.DISLIKE: "⏬"}
     reactions = [
-        styled_inline_keyboard_button(
+        InlineKeyboardButton(
             label,
             callback_data=MEME_BUTTON_CALLBACK_DATA_PATTERN.format(
                 meme_id=meme_id, reaction_id=reaction.value

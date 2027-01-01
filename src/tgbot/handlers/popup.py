@@ -1,13 +1,7 @@
-"""
-Handle reactions on sent memes
-"""
-
 import asyncio
 
 from telegram import Update
-from telegram.ext import (
-    ContextTypes,
-)
+from telegram.ext import ContextTypes
 
 from src.recommendations.service import update_user_last_active_at
 from src.tgbot.repo.popups import update_user_popup_log
@@ -27,9 +21,4 @@ async def handle_popup_button(
     asyncio.create_task(update_user_last_active_at(user_id))
 
     if reaction_is_new:
-        return await next_message(
-            context.bot,
-            user_id,
-            prev_update=update,
-            prev_reaction_id=None,
-        )
+        await next_message(context.bot, user_id, prev_update=update)

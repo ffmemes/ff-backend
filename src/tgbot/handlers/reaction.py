@@ -1,5 +1,3 @@
-"""Handle reactions on sent memes."""
-
 import asyncio
 import logging
 from contextlib import suppress
@@ -24,7 +22,6 @@ from src.tgbot.utils import (
 
 
 def _fire_and_forget(coro):
-    """Schedule a coroutine as a fire-and-forget task, swallowing exceptions."""
     task = asyncio.create_task(coro)
     task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
     return task
@@ -32,8 +29,6 @@ def _fire_and_forget(coro):
 
 async def handle_reaction(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     is_skip = is_skip_callback(update.callback_query.data)
-    # Unanswered callbacks keep a spinner on the button until timeout.
-    # A webhook (no updater) has already answered a skip in its reply, see router.py.
     if not is_skip or context.application.updater is not None:
         _fire_and_forget(safe_answer_callback_query(update.callback_query))
     user_id = update.effective_user.id
@@ -41,7 +36,6 @@ async def handle_reaction(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     meme_id, reaction_id = callback_parts[:2]
     logging.info(f"🛜 reaction: user_id={user_id}, meme_id={meme_id}, reaction_id={reaction_id}")
 
-    # do that in sync since we'll use counters in next_message
     user_info = await update_user_info_counters(user_id)
     await maybe_send_moderator_invite(context.bot, user_id, user_info)
     await update_user_last_active_at(user_id)
@@ -69,11 +63,13 @@ async def handle_reaction(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 async def _remove_buttons_unless_replaced(
     skipped: MaybeInaccessibleMessage | None, shown: Message | None
 ) -> None:
-    """After a popup or an empty queue the skipped meme stays in the chat."""
+    """After a popup or an empty queue the skipped meme stays in the chat. BadRequest: a rejected
+    edit became a new message and the skipped one is already deleted.
+    """
     if not isinstance(skipped, Message) or skipped.reply_markup is None:
         return
     if shown is not None and shown.message_id == skipped.message_id:
         return
     keyboard = remove_buttons_with_callback(skipped.reply_markup.to_dict())
-    with suppress(BadRequest):  # already deleted when a rejected edit became a new message
+    with suppress(BadRequest):
         await skipped.edit_reply_markup(InlineKeyboardMarkup.de_json(keyboard))

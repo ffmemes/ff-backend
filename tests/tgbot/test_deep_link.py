@@ -42,7 +42,6 @@ async def test_invited_user_reward_uses_single_balance_alert(monkeypatch):
     monkeypatch.setattr(deep_link, "log", log)
 
     await deep_link.handle_invited_user(
-        bot=SimpleNamespace(),
         invited_user={"id": 222},
         invited_user_name="@ZXCeresha",
         deep_link="m_111_333",
