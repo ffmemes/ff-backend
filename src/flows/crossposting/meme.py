@@ -1,6 +1,9 @@
 import random
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 from html import escape
+from logging import Logger, LoggerAdapter
 
 from prefect import flow, get_run_logger
 from telegram.constants import ParseMode
@@ -30,52 +33,20 @@ from src.tgbot.handlers.upload.service import get_meme_uploader_user_id
 from src.tgbot.senders.meme import send_new_message_with_meme
 from src.tgbot.senders.utils import get_random_emoji
 
-# when we tried to explain meme in the post caption
-# we received lots of negative feedback from users
-# and number of post shares decreased significantly
-
-# CTAs ranked by forward rate from 11K post analysis (2026-04-13).
-# Top tier (>20 fwd/1k): challenge/dare CTAs that provoke action.
-# Removed: "Фулл разнос" (11.2), "Держись, будет угар" (12.4), "Рассмей кота" (13.0),
-# "Легендарные мемы" (13.4), "Готов к жести?" (13.5), "Не пропусти" (14.3),
-# "Больше мемов" (14.5), "Шутки за 300" (14.8), "Листай дальше" (15.1),
-# "Отправь маме" (15.3) — all below 16 fwd/1k.
-CTAS = [
-    # Top tier (>20 fwd/1k) — 3x weight via repetition
-    "Улетишь в космос",
-    "Улетишь в космос",
+TOP_CTAS = (
     "Улетишь в космос",
     "Если засмеёшься — лайк",
-    "Если засмеёшься — лайк",
-    "Если засмеёшься — лайк",
-    "Кликнул быстро",
-    "Кликнул быстро",
     "Кликнул быстро",
     "Смело нажимай",
-    "Смело нажимай",
-    "Смело нажимай",
-    "Осилишь все мемы?",
-    "Осилишь все мемы?",
     "Осилишь все мемы?",
     "Запас мемов",
-    "Запас мемов",
-    "Запас мемов",
-    "Тест на смех",
-    "Тест на смех",
     "Тест на смех",
     "Не смейся, чел",
-    "Не смейся, чел",
-    "Не смейся, чел",
-    "Гарантия ор выше гор",
-    "Гарантия ор выше гор",
     "Гарантия ор выше гор",
     "Жиза или нет?",
-    "Жиза или нет?",
-    "Жиза или нет?",
     "Смешно? Покажи другу",
-    "Смешно? Покажи другу",
-    "Смешно? Покажи другу",
-    # Mid tier (16-20 fwd/1k) — 1x weight
+)
+OTHER_CTAS = (
     "Мемы тут",
     "100к мемов",
     "Анлим мемес",
@@ -129,66 +100,48 @@ CTAS = [
     "Фулл рофл",
     "Легенда мемов",
     "Гига смех",
-]
+)
+CTAS = [*TOP_CTAS] * 3 + [*OTHER_CTAS]
 
 
-def _get_ru_caption_for_crossposting_meme(meme: MemeData, channel: Channel) -> str:
-    cta = random.choice(CTAS)
-    ref_link = "https://t.me/ffmemesbot?start=sc_{}_{}".format(meme.id, channel.value)
+def _ref_link(meme: MemeData, channel: Channel) -> str:
+    return f"https://t.me/ffmemesbot?start=sc_{meme.id}_{channel.value}"
 
-    # emoji = get_random_emoji()
-    # referral_html = f"""{emoji} <i><a href="{ref_link}">Fast Food Memes</a></i>"""
-    # caption = escape(meme.caption, quote=False) if meme.caption else ""
-    # text = caption + "\n\n" + referral_html
 
-    text = cta + ": " + f"""<a href="{ref_link}">@ffmemesbot</a>"""
-
-    return text
+def _ru_caption(meme: MemeData) -> str:
+    ref_link = _ref_link(meme, Channel.TG_CHANNEL_RU)
+    return f'{random.choice(CTAS)}: <a href="{ref_link}">@ffmemesbot</a>'
 
 
 def _clean_caption(caption: str) -> str:
-    """Strip source attribution lines from Reddit-sourced meme captions."""
+    """Drop Reddit links, @handles and one-word subreddit names."""
     lines = caption.splitlines()
     cleaned = []
     for line in lines:
         stripped = line.strip()
-        # Skip Reddit URLs
         if re.search(r"https?://(www\.)?(reddit\.com|redd\.it)", stripped):
             continue
-        # Skip Telegram @handles
         if re.match(r"^@\S+$", stripped):
             continue
-        # Skip subreddit-like tokens (single word, only alphanumeric + underscores)
         if re.match(r"^[A-Za-z0-9_]{1,30}$", stripped):
             continue
         cleaned.append(line)
     return "\n".join(cleaned).strip()
 
 
-def _get_en_caption_for_crossposting_meme(meme: MemeData, channel: Channel) -> str:
-    ref_link = "https://t.me/ffmemesbot?start=sc_{}_{}".format(meme.id, channel.value)
-
-    emoji = get_random_emoji()
-    referral_html = f"""{emoji} <i><a href="{ref_link}">Fast Food Memes</a></i>"""
-    raw_caption = meme.caption or ""
-    caption = escape(_clean_caption(raw_caption), quote=False)
-    text = (caption + "\n\n" + referral_html) if caption else referral_html
-    return text
+def _en_caption(meme: MemeData) -> str:
+    ref_link = _ref_link(meme, Channel.TG_CHANNEL_EN)
+    referral = f'{get_random_emoji()} <i><a href="{ref_link}">Fast Food Memes</a></i>'
+    caption = escape(_clean_caption(meme.caption or ""), quote=False)
+    return caption + "\n\n" + referral if caption else referral
 
 
 async def _safe_refresh_crosspost_stats(
-    channel: Channel,
-    meme_id: int,
-    telegram_message_id: int | None,
-    logger,
+    channel: Channel, meme_id: int, telegram_message_id: int, logger: Logger | LoggerAdapter[Logger]
 ) -> None:
-    """Best-effort first snapshot right after post (does not fail the post flow)."""
-    if telegram_message_id is None:
-        return
-    if channel.value not in ("tgchannelru", "tgchannelen"):
-        return
+    """The first snapshot right after the post; a failure must not fail the flow."""
     try:
-        await refresh_crosspost_message_stats(channel.value, int(telegram_message_id), meme_id)
+        await refresh_crosspost_message_stats(channel.value, telegram_message_id, meme_id)
     except Exception as e:
         logger.warning(
             "Post-hook stats refresh failed channel=%s meme=%s msg=%s: %s",
@@ -196,7 +149,91 @@ async def _safe_refresh_crosspost_stats(
             meme_id,
             telegram_message_id,
             e,
+            exc_info=True,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class Target:
+    channel: Channel
+    name: str
+    chat_id: int
+    link: str
+    caption: Callable[[MemeData], str]
+    reward_text: str
+
+
+EN = Target(
+    channel=Channel.TG_CHANNEL_EN,
+    name="TG Channel EN",
+    chat_id=TELEGRAM_CHANNEL_EN_CHAT_ID,
+    link=TELEGRAM_CHANNEL_EN_LINK,
+    caption=_en_caption,
+    reward_text=(
+        "\n/b: +<b>{payout}</b> 🍔 because we "
+        '<a href="{link}">posted your meme in our channel</a>.\n                '
+    ),
+)
+RU = Target(
+    channel=Channel.TG_CHANNEL_RU,
+    name="TG Channel RU",
+    chat_id=TELEGRAM_CHANNEL_RU_CHAT_ID,
+    link=TELEGRAM_CHANNEL_RU_LINK,
+    caption=_ru_caption,
+    reward_text=(
+        "\n/b: +<b>{payout}</b> 🍔 за то, что мы "
+        '<a href="{link}">запостили твой мем к себе в канал</a>.\n                '
+    ),
+)
+
+
+async def _post(target: Target) -> None:
+    logger = get_run_logger()
+
+    if await posted_recently(target.channel):
+        logger.warning("%s posted <1h ago, skipping catch-up slot", target.name)
+        return
+
+    pick = await get_next_meme_for_channel(target.channel.value)
+    if pick is None:
+        logger.warning("No qualifying meme for %s, skipping slot", target.name)
+        return
+    meme = pick.meme
+    logger.info("Next meme for %s: %s", target.name, meme.id)
+
+    try:
+        await log_ranker_decision(pick)
+    except Exception:
+        logger.exception("log_ranker_decision failed for %s", meme.id)
+
+    meme.caption = target.caption(meme)
+    msg = await send_new_message_with_meme(bot, target.chat_id, meme, reply_markup=None)
+    if msg is None:
+        raise RuntimeError(f"{target.name} refused meme {meme.id}")
+
+    await log_meme_sent(
+        meme.id,
+        target.channel,
+        telegram_message_id=msg.message_id,
+        caption_text=meme.caption,
+        score_version=pick.score_version,
+    )
+    await set_meme_status(meme.id, MemeStatus.PUBLISHED)
+    await _safe_refresh_crosspost_stats(target.channel, meme.id, msg.message_id, logger)
+
+    uploader_user_id = await get_meme_uploader_user_id(meme.id)
+    if uploader_user_id:
+        balance = await pay_if_not_paid(uploader_user_id, TrxType.MEME_PUBLISHED, str(meme.id))
+        if balance:
+            await bot.send_message(
+                uploader_user_id,
+                target.reward_text.format(
+                    payout=PAYOUTS[TrxType.MEME_PUBLISHED],
+                    link=f"{target.link}/{msg.message_id}",
+                ),
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
 
 
 @flow(
@@ -206,57 +243,7 @@ async def _safe_refresh_crosspost_stats(
     on_failure=[notify_telegram_on_failure],
 )
 async def post_meme_to_tgchannelen():
-    logger = get_run_logger()
-
-    # Late scheduled runs (worker downtime) fire back-to-back: post at most one.
-    if await posted_recently(Channel.TG_CHANNEL_EN):
-        logger.warning("TG Channel EN posted <1h ago, skipping catch-up slot")
-        return
-
-    meme_data, decision = await get_next_meme_for_channel(Channel.TG_CHANNEL_EN.value)
-    if meme_data is None:
-        logger.warning("No qualifying meme for TG Channel EN, skipping slot")
-        return
-    next_meme = MemeData(**meme_data)
-    logger.info(f"Next meme for TG Channel EN: {next_meme.id}")
-
-    # Persist the ranker decision for retro analysis. Failure must NOT propagate
-    # — Prefect retry would republish the meme.
-    if decision:
-        try:
-            await log_ranker_decision(**decision)
-        except Exception as e:
-            logger.error(f"log_ranker_decision failed for {next_meme.id}: {e}")
-
-    caption_text = _get_en_caption_for_crossposting_meme(next_meme, Channel.TG_CHANNEL_EN)
-    next_meme.caption = caption_text
-    msg = await send_new_message_with_meme(
-        bot, TELEGRAM_CHANNEL_EN_CHAT_ID, next_meme, reply_markup=None
-    )
-
-    await log_meme_sent(
-        next_meme.id,
-        Channel.TG_CHANNEL_EN,
-        telegram_message_id=msg.message_id,
-        caption_text=caption_text,
-        score_version=decision["score_version"],
-    )
-    await set_meme_status(next_meme.id, MemeStatus.PUBLISHED)
-    await _safe_refresh_crosspost_stats(Channel.TG_CHANNEL_EN, next_meme.id, msg.message_id, logger)
-
-    uploader_user_id = await get_meme_uploader_user_id(next_meme.id)
-    if uploader_user_id:
-        balance = await pay_if_not_paid(uploader_user_id, TrxType.MEME_PUBLISHED, str(next_meme.id))
-        if balance:
-            link = TELEGRAM_CHANNEL_EN_LINK + "/" + str(msg.message_id)
-            await bot.send_message(
-                uploader_user_id,
-                f"""
-/b: +<b>{PAYOUTS[TrxType.MEME_PUBLISHED]}</b> 🍔 because we <a href="{link}">posted your meme in our channel</a>.
-                """,  # noqa
-                parse_mode=ParseMode.HTML,
-                disable_web_page_preview=True,
-            )
+    await _post(EN)
 
 
 @flow(
@@ -266,55 +253,4 @@ async def post_meme_to_tgchannelen():
     on_failure=[notify_telegram_on_failure],
 )
 async def post_meme_to_tgchannelru():
-    logger = get_run_logger()
-
-    # Late scheduled runs (worker downtime) fire back-to-back: post at most one.
-    if await posted_recently(Channel.TG_CHANNEL_RU):
-        logger.warning("TG Channel RU posted <1h ago, skipping catch-up slot")
-        return
-
-    meme_data, decision = await get_next_meme_for_channel(Channel.TG_CHANNEL_RU.value)
-    if meme_data is None:
-        logger.warning("No qualifying meme for TG Channel RU, skipping slot")
-        return
-    next_meme = MemeData(**meme_data)
-    logger.info(f"Next meme for TG Channel RU: {next_meme.id}")
-
-    # Persist the ranker decision for retro analysis. Failure must NOT propagate
-    # — Prefect retry would republish the meme.
-    if decision:
-        try:
-            await log_ranker_decision(**decision)
-        except Exception as e:
-            logger.error(f"log_ranker_decision failed for {next_meme.id}: {e}")
-
-    caption_text = _get_ru_caption_for_crossposting_meme(next_meme, Channel.TG_CHANNEL_RU)
-    next_meme.caption = caption_text
-
-    msg = await send_new_message_with_meme(
-        bot, TELEGRAM_CHANNEL_RU_CHAT_ID, next_meme, reply_markup=None
-    )
-
-    await log_meme_sent(
-        next_meme.id,
-        Channel.TG_CHANNEL_RU,
-        telegram_message_id=msg.message_id,
-        caption_text=caption_text,
-        score_version=decision["score_version"],
-    )
-    await set_meme_status(next_meme.id, MemeStatus.PUBLISHED)
-    await _safe_refresh_crosspost_stats(Channel.TG_CHANNEL_RU, next_meme.id, msg.message_id, logger)
-
-    uploader_user_id = await get_meme_uploader_user_id(next_meme.id)
-    if uploader_user_id:
-        balance = await pay_if_not_paid(uploader_user_id, TrxType.MEME_PUBLISHED, str(next_meme.id))
-        if balance:
-            link = TELEGRAM_CHANNEL_RU_LINK + "/" + str(msg.message_id)
-            await bot.send_message(
-                uploader_user_id,
-                f"""
-/b: +<b>{PAYOUTS[TrxType.MEME_PUBLISHED]}</b> 🍔 за то, что мы <a href="{link}">запостили твой мем к себе в канал</a>.
-                """,  # noqa
-                parse_mode=ParseMode.HTML,
-                disable_web_page_preview=True,
-            )
+    await _post(RU)

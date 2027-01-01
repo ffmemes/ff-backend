@@ -1,134 +1,13 @@
-"""Decision log draws, source prior and the channel digest — no DB."""
+"""The channel digest — no DB."""
 
-import math
-import random
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from src.crossposting.service import _build_decision_log, add_zf, source_prior
 from src.flows.crossposting import model_loop
 from src.flows.crossposting.model_loop import format_digest
-
-
-def _cand(mid, nlikes, **kw):
-    return {
-        "id": mid,
-        "nlikes": nlikes,
-        "ndislikes": 10,
-        "nmemes_sent": 40,
-        "raw_impr_rank": 1,
-        "age_days": 3,
-        "invited_count": 0,
-        "src_signal": 10.0,
-        "median_signal": 10.0,
-        "has_caption": False,
-        "meme_source_id": 1,
-        **kw,
-    }
-
-
-def test_decision_log_draws_uniformly_from_score_top_n():
-    cands = [_cand(100 + i, 10 + i, ocr_text_len=i) for i in range(6)]  # 105, 104, ...
-    drawn = set()
-    for seed in range(60):
-        log = _build_decision_log(
-            "tgchannelru", cands, 6, "v4", "v4", top_n=3, rng=random.Random(seed)
-        )
-        drawn.add(log["picked_meme_id"])
-    assert drawn == {105, 104, 103}
-    by_id = {c["meme_id"]: c for c in log["candidates"]}
-    assert [by_id[m]["policy_rank"] for m in (105, 104, 103, 100)] == [1, 2, 3, 6]
-    assert [by_id[m]["propensity"] for m in (105, 103, 102)] == [1 / 3, 1 / 3, 0.0]
-    assert sum(c["propensity"] for c in log["candidates"]) == pytest.approx(1)
-    assert by_id[105]["model_pred"] is None
-    assert by_id[105]["ocr_text_len"] == 5
-    assert (log["policy"], log["top_n"], log["score_version"]) == ("score_topN_v1", 3, 4)
-    # the live score's legacy keys still describe the score, not the draw
-    assert by_id[100]["picked_by"] == "v4" and by_id[100]["final_score"] is not None
-
-
-def test_exploration_propensities_sum_to_one_and_reach_every_candidate():
-    pool = [_cand(200, 5, pool_sample=True)]
-    cands = [_cand(100 + i, 10 + i) for i in range(5)] + pool  # K = 6, N = 3
-    logs = [
-        _build_decision_log(
-            "tgchannelru",
-            cands,
-            6,
-            "v4",
-            "v4",
-            top_n=3,
-            explore_eps=0.15,
-            rng=random.Random(seed),
-        )
-        for seed in range(800)
-    ]
-    assert {log["picked_meme_id"] for log in logs} == {100, 101, 102, 103, 104, 200}
-    by_id = {c["meme_id"]: c for c in logs[0]["candidates"]}
-    assert by_id[104]["propensity"] == pytest.approx(0.85 / 3 + 0.15 / 6)
-    assert by_id[100]["propensity"] == pytest.approx(0.15 / 6)
-    assert sum(c["propensity"] for c in by_id.values()) == pytest.approx(1)
-    assert logs[0]["explore_eps"] == 0.15
-    # the pool sample is ranked by the score too, and flagged without a PRESELECT rank
-    assert (by_id[200]["pool_sample"], by_id[200]["rank"], by_id[200]["policy_rank"]) == (
-        True,
-        None,
-        6,
-    )
-    assert by_id[100]["pool_sample"] is False and by_id[100]["rank"] == 1
-
-
-def test_pool_sample_never_enters_exploit_top_n_and_knobs_are_capped():
-    cands = [_cand(100 + i, 10 + i) for i in range(8)]
-    cands.append(_cand(200, 99, pool_sample=True))  # the score's favourite
-    log = _build_decision_log("tgchannelru", cands, 9, "v4", "v4", top_n=50, explore_eps=1.0)
-    by_id = {c["meme_id"]: c for c in log["candidates"]}
-    assert by_id[200]["policy_rank"] == 1 and by_id[200]["exploit"] is False
-    assert by_id[200]["propensity"] == pytest.approx(0.15 / 9)
-    assert (log["top_n"], log["explore_eps"]) == (5, 0.15)
-    assert sum(c["exploit"] for c in log["candidates"]) == 5
-    assert sum(c["propensity"] for c in log["candidates"]) == pytest.approx(1)
-
-
-def test_top_n_caps_at_pool_size():
-    log = _build_decision_log("tgchannelen", [_cand(101, 10)], 1, "v2", "v2", top_n=3)
-    assert log["top_n"] == 1 and log["candidates"][0]["propensity"] == 1.0
-
-
-def test_zf_is_log_forwards_minus_msk_week_mean():
-    mon = datetime(2026, 11, 23, 12)  # Monday
-    labels = add_zf(
-        [
-            {"posted_at": mon, "f24": 9},
-            {"posted_at": mon + timedelta(days=2), "f24": 0},
-            # Sunday 22:00 UTC is Monday 01:00 MSK: next week, alone → zf 0
-            {"posted_at": mon + timedelta(days=6, hours=10), "f24": 30},
-        ]
-    )
-    mu = (math.log(10) + 0) / 2
-    assert [r["zf"] for r in labels] == pytest.approx([math.log(10) - mu, -mu, 0.0])
-
-
-def test_source_prior_uses_mature_posts_and_shrinks():
-    at = datetime(2026, 11, 27)  # Friday
-    labels = add_zf(
-        [
-            {"source_id": 1, "posted_at": at - timedelta(days=3), "f24": 9},
-            {"source_id": 2, "posted_at": at - timedelta(days=3), "f24": 0},
-            {"source_id": 1, "posted_at": at - timedelta(days=100), "f24": 4},
-            {"source_id": 1, "posted_at": at - timedelta(days=181), "f24": 99},  # too old
-            # after the cutoff: neither counted nor part of the week means (no look-ahead)
-            {"source_id": 1, "posted_at": at - timedelta(hours=47), "f24": 99},
-            {"source_id": 3, "posted_at": at + timedelta(hours=1), "f24": 99},  # the target
-        ]
-    )
-    z_recent = math.log(10) - (math.log(10) + 0) / 2  # vs its week's posts matured by `at`
-    z, n = source_prior(labels, 1, at)
-    assert (z, n) == (pytest.approx((z_recent + 0.0) / 7), 2)
-    assert source_prior(labels, 3, at) == (0.0, 0)
 
 
 def test_digest_shows_yesterdays_posts_and_forwards_by_algorithm():

@@ -6,3 +6,4 @@ link the operational source of truth.
 | ADR | Status | Decision |
 |-----|--------|----------|
 | [ADR-0003](0003-prepared-source-etl-guard.md) | Accepted | Prepared sources must not enter ETL until `parsing_enabled`. |
+| [ADR-0015](0015-crosspost-scores.md) | Accepted | Only the scores that pick a channel post are computed and logged. |

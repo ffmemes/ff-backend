@@ -71,13 +71,6 @@ class Config(BaseSettings):
     # See experiments/2026-12-23-monthly-meme-heavy-users.md.
     MONTHLY_REMINDER_ENABLED: bool = False
     MONTHLY_REMINDER_HOLDOUT_PCT: int = 50
-    # Crosspost picks uniformly among the policy's top-N (propensity 1/N in the decision log).
-    # 1 since 2026-12-11: randomizing inside the top-3 showed no value of the order
-    # (experiments/2026-11-27-crosspost-ridge-loop.md); duels randomize arms instead (AB_ARMS).
-    CROSSPOST_TOP_N: int = 1
-    # ... except with this probability, uniformly among all logged candidates (exploration):
-    # propensity = (1 - eps) / N * [rank <= N] + eps / K.
-    CROSSPOST_EXPLORE_EPS: float = 0.0
     # Owner's Telegram user id for the daily channel digest; unset → ADMIN_LOGS_CHAT_ID.
     CHANNEL_DIGEST_CHAT_ID: str | None = None
 

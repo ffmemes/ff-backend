@@ -10,9 +10,9 @@
 -- - Channel deep links: user_deep_link_log.deep_link LIKE 'sc_%_%'
 -- - Channel forwards/views: crossposting + crossposting_snapshots
 -- - Passive lifecycle: channel_lifecycle_event from Telethon admin logs
--- - Ranker journal: crossposting_decision_log (policy, top_n, explore_eps, model_version;
---   candidates[] = top-20 + pool_sample memes, with policy_rank, propensity, model_pred and
---   the model inputs). Rows without propensity are the old top-1 policy.
+-- - Ranker journal: crossposting_decision_log (policy; candidates[] = top-20 with
+--   policy_rank, propensity and the live score's factors). Rows without propensity are
+--   the old top-1 policy; rows before 2026-12-31 also carry shadow scores (ADR-0015).
 --
 -- Reference:
 -- - specs/crossposting-share-optimization-2026-05-18.md
