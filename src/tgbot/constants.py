@@ -7,7 +7,6 @@ class UserType(str, Enum):
     ACTIVE_USER = "active_user"
     SUPER_USER = "super_user"
 
-    # GHOSTED = "ghosted"  # ignoring the bot
     BLOCKED_BOT = "blocked_bot"
     UPLOAD_BANNED = "upload_banned"
 
@@ -36,7 +35,6 @@ MEME_SOURCE_SET_LANG_REGEXP = r"^ms:\d+:set_lang:\w{2}$"
 MEME_SOURCE_SET_STATUS_PATTERN = "ms:{meme_source_id}:set_status:{status}"
 MEME_SOURCE_SET_STATUS_REGEXP = r"^ms:\d+:set_status:(?:\w+|MemeSourceStatus\.\w+)$"
 
-# Source-candidate (discovered from forwarded TG posts) approval buttons.
 SOURCE_CANDIDATE_ACTION_PATTERN = "msc:{candidate_id}:{action}"
 SOURCE_CANDIDATE_ACTION_REGEXP = r"^msc:\d+:(promote|dismiss)$"
 
@@ -54,11 +52,9 @@ TELEGRAM_CHAT_RU_CHAT_ID = -1001202214427
 TELEGRAM_FEEDBACK_CHAT_ID = -1001887032998
 TELEGRAM_MODERATOR_CHAT_ID = -1001305866294
 
-# /lang (multi-select settings for existing users)
 LANG_SETTINGS_LANG_CHANGE_CALLBACK_PATTERN = r"^l:\w+:(add|del)"
 LANG_SETTINGS_END_CALLBACK_DATA = "l:end"
 
-# Onboarding single-language picker (one primary language)
 ONBOARDING_LANG_CALLBACK_DATA_PATTERN = "ol:{lang}"
 ONBOARDING_LANG_CALLBACK_REGEXP = r"^ol:[\w-]{2,8}$"
 
@@ -81,12 +77,10 @@ MESSAGE_REACTIONS = [
     "💩",
     "🙏",
     "👌",
-    # "🕊",
     "🤡",
     "🥱",
     "🥴",
     "😍",
-    # "🐳",
     "❤️‍🔥",
     "🌚",
     "🌭",
@@ -94,22 +88,18 @@ MESSAGE_REACTIONS = [
     "🤣",
     "⚡",
     "🍌",
-    # "🏆",
     "💔",
     "🤨",
     "😐",
     "🍓",
-    # "🍾",
     "💋",
     "🖕",
     "😈",
     "😴",
     "😭",
     "🤓",
-    # "👻",
     "👨‍💻",
     "👀",
-    # "🎃",
     "🙈",
     "😇",
     "😨",
@@ -117,23 +107,16 @@ MESSAGE_REACTIONS = [
     "✍",
     "🤗",
     "🫡",
-    # "🎅",
-    # "🎄",
-    # "☃",
     "💅",
     "🤪",
     "🗿",
     "🆒",
-    # "💘",
     "🙉",
-    # "🦄",
     "😘",
     "💊",
     "🙊",
     "😎",
-    # "👾",
     "🤷‍♂️",
-    # "🤷",
     "🤷‍♀️",
     "😡",
 ]

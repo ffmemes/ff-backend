@@ -1,5 +1,3 @@
-# Used in cases when we need to send a message to a user
-
 from telegram import Bot
 from telegram.request import HTTPXRequest
 

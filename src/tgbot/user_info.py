@@ -46,7 +46,6 @@ def _blocked_bot_at_timestamp(when: datetime | None) -> datetime:
 async def mark_user_blocked(
     user_id: int, source: str, when: datetime | None = None
 ) -> dict[str, object] | None:
-    """`source` is a label for the log, `when` the time Telegram gave. The role stays."""
     updated = await users.update_user(user_id, blocked_bot_at=_blocked_bot_at_timestamp(when))
     return await _refresh_cache(user_id, updated, f"blocked (source={source})")
 
