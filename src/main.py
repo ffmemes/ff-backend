@@ -9,7 +9,7 @@ from starlette.middleware.cors import CORSMiddleware
 
 from src import redis
 from src.admin.router import router as admin_router
-from src.config import app_configs, settings
+from src.config import settings
 from src.observability.sentry import before_send, before_send_log
 from src.tgbot import app as tgbot_app
 from src.tgbot.router import router as tgbot_router
@@ -19,22 +19,21 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_application: FastAPI) -> AsyncGenerator:
-    # Startup
     tgbot_app.application = tgbot_app.setup_application(settings.ENVIRONMENT.is_deployed)
     await tgbot_app.application.initialize()
-
-    # flush all redis keys on startup for debug
-    # await redis.redis_client.flushall()
 
     yield
 
     if settings.ENVIRONMENT.is_testing:
         return
-    # Shutdown
     await redis.pool.disconnect()
 
 
-app = FastAPI(**app_configs, lifespan=lifespan)
+app = FastAPI(
+    title="FFmemes API",
+    openapi_url="/openapi.json" if settings.ENVIRONMENT.is_debug else None,
+    lifespan=lifespan,
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -49,7 +48,7 @@ if settings.ENVIRONMENT.is_deployed:
     sentry_sdk.init(
         dsn=settings.SENTRY_DSN,
         environment=settings.ENVIRONMENT.value,
-        release=f"ff-backend@{settings.APP_VERSION}",
+        release="ff-backend@1",
         enable_logs=True,
         integrations=[
             LoggingIntegration(
@@ -59,7 +58,7 @@ if settings.ENVIRONMENT.is_deployed:
             ),
         ],
         ignore_errors=[
-            "telegram.error.Forbidden",  # handled by error.py -> records blocked_bot_at
+            "telegram.error.Forbidden",
         ],
         include_local_variables=False,
         before_send=before_send,

@@ -1,18 +1,12 @@
-from sqlalchemy import text
+from typing import Any
 
-from src.database import execute
+from sqlalchemy import select, text
+
+from src.database import execute, fetch_one, user_stats
 
 
 async def calculate_user_stats() -> None:
-    """Batch recompute stats for recently active users (every 30 min).
-
-    Only upserts users who reacted in the last day and whose reactions changed
-    since their row was written: a send, a reaction or a dedup merge after
-    user_stats.updated_at (minus a margin for transactions still committing).
-    Everyone else already holds what a recompute would write.
-    Normally the sole writer to user_stats, but Prefect retries can cause
-    concurrent runs. execute() retries on DeadlockDetectedError automatically.
-    """
+    """Recompute users who reacted in the last day and changed since their row was written."""
     query = """
         WITH RECENT_USER_IDS AS (
             SELECT DISTINCT user_id
@@ -58,8 +52,6 @@ async def calculate_user_stats() -> None:
                     IS NULL
                 THEN 1 ELSE 0 END AS is_new_session
             FROM user_meme_reaction
-            -- = ANY(ARRAY()) makes the planner scan these users' index ranges;
-            -- IN (subquery) merge-joined against all 27M reactions.
             WHERE user_id = ANY(ARRAY(SELECT user_id FROM CHANGED_USER_IDS))
         ),
 
@@ -101,7 +93,9 @@ async def calculate_user_stats() -> None:
             , COUNT(*) nmemes_sent
             , COUNT(*) FILTER (WHERE lag > INTERVAL '30 minutes') + 1 nsessions
             , COUNT(DISTINCT DATE(reacted_at)) AS active_days_count
-            , COALESCE(EXTRACT(EPOCH FROM SUM(lag) FILTER (WHERE lag < INTERVAL '2 minutes'))::INT, 0) time_spent_sec
+            , COALESCE(
+                EXTRACT(EPOCH FROM SUM(lag) FILTER (WHERE lag < INTERVAL '2 minutes'))::INT, 0
+            ) time_spent_sec
             , MIN(reacted_at) first_reaction_at
             , MAX(reacted_at) last_reaction_at
             , COALESCE(SL.median_session_length, 0) median_session_length
@@ -130,11 +124,11 @@ async def calculate_user_stats() -> None:
             last_reaction_at = EXCLUDED.last_reaction_at,
             median_session_length = EXCLUDED.median_session_length,
             updated_at = EXCLUDED.updated_at
-    """  # noqa: E501
+    """
     await execute(text(query))
 
 
-async def calculate_inviter_stats():
+async def calculate_inviter_stats() -> None:
     insert_query = """
         WITH INVITED_USERS_STATS AS (
             SELECT
@@ -151,3 +145,10 @@ async def calculate_inviter_stats():
             user_stats.user_id = INVITED_USERS_STATS.inviter_id
     """
     await execute(text(insert_query))
+
+
+async def get_user_stats(
+    user_id: int,
+) -> dict[str, Any] | None:
+    select_statement = select(user_stats).where(user_stats.c.user_id == user_id)
+    return await fetch_one(select_statement)

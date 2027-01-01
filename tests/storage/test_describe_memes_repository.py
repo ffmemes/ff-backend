@@ -8,6 +8,7 @@ from sqlalchemy.dialects import postgresql
 
 from src.database import crossposting, crossposting_decision_log, engine, meme
 from src.flows.storage import describe_memes_repository as repository
+from src.flows.storage.openrouter_vision import Described
 from tests.factories import (
     cleanup_test_data,
     create_meme,
@@ -15,6 +16,10 @@ from tests.factories import (
     create_reaction,
     create_user,
 )
+
+
+def _described(fields):
+    return Described("m:free", fields)
 
 
 @pytest_asyncio.fixture()
@@ -141,14 +146,14 @@ async def test_get_memes_to_describe_reserves_tiers_and_excludes_upload_overlap(
 
     selected = await repository.get_memes_to_describe(limit=9)
 
-    assert [row["id"] for row in selected] == [
+    assert [row.id for row in selected] == [
         120011,
         120010,
         *recent_served_ids,
         120030,
         120031,
     ]
-    assert len({row["id"] for row in selected}) == 9
+    assert len({row.id for row in selected}) == 9
 
 
 @pytest.mark.asyncio
@@ -186,7 +191,7 @@ async def test_get_memes_to_describe_reassigns_empty_upload_and_delivery_slots(
 
     selected = await repository.get_memes_to_describe(limit=9)
 
-    assert [row["id"] for row in selected] == [
+    assert [row.id for row in selected] == [
         *recent_served_ids,
         *fresh_ids,
         120060,
@@ -217,7 +222,7 @@ async def test_get_memes_to_describe_backfills_an_empty_oldest_tier(describe_que
 
     selected = await repository.get_memes_to_describe(limit=9)
 
-    assert [row["id"] for row in selected] == [*recent_served_ids, 120080]
+    assert [row.id for row in selected] == [*recent_served_ids, 120080]
 
 
 @pytest.mark.asyncio
@@ -237,7 +242,7 @@ async def test_get_memes_to_describe_serves_published_backlog_first(describe_que
 
     selected = await repository.get_memes_to_describe(limit=1)
 
-    assert [row["id"] for row in selected] == [120091]
+    assert [row.id for row in selected] == [120091]
 
 
 @pytest.mark.asyncio
@@ -293,7 +298,7 @@ async def test_get_crosspost_candidates_to_describe_ranks_top_n_then_posted_back
 
     try:
         selected = await repository.get_crosspost_candidates_to_describe(limit=20)
-        assert [row["id"] for row in selected] == [
+        assert [row.id for row in selected] == [
             120102,
             120101,
             120106,
@@ -323,12 +328,10 @@ async def test_get_crosspost_candidates_to_describe_ranks_top_n_then_posted_back
 async def test_save_meme_description_normalizes_missing_or_non_string_fields(monkeypatch, result):
     fetch_one = AsyncMock(return_value={})
     monkeypatch.setattr(repository, "fetch_one", fetch_one)
-    result["__model"] = "test-model:free"
-
     merged = await repository.save_meme_description(
         42,
         {},
-        result,
+        Described("test-model:free", result),
     )
 
     update_query = fetch_one.await_args.args[0]
@@ -349,12 +352,10 @@ async def test_save_meme_description_normalizes_known_string_language(monkeypatc
     await repository.save_meme_description(
         42,
         {},
-        {
-            "ocr_text": "visible text",
-            "description": "a meme",
-            "language": " RU ",
-            "__model": "test-model:free",
-        },
+        Described(
+            "test-model:free",
+            {"ocr_text": "visible text", "description": "a meme", "language": " RU "},
+        ),
     )
 
     update_query = fetch_one.await_args.args[0]
@@ -376,7 +377,7 @@ async def test_detected_language_never_moves_local_audience_memes(
         await conn.commit()
 
     merged = await repository.save_meme_description(
-        120130, {}, {"ocr_text": "Nov 1381", "description": "d", "language": "en"}
+        120130, {}, _described({"ocr_text": "Nov 1381", "description": "d", "language": "en"})
     )
 
     async with engine.connect() as conn:
@@ -396,7 +397,7 @@ async def test_save_meme_description_marks_text_free_meme_language_none(monkeypa
     merged = await repository.save_meme_description(
         42,
         {},
-        {"ocr_text": ocr_text, "description": "a cat", "language": "en", "__model": "m:free"},
+        _described({"ocr_text": ocr_text, "description": "a cat", "language": "en"}),
     )
 
     update_params = fetch_one.await_args.args[0].compile(dialect=postgresql.dialect()).params
@@ -420,7 +421,7 @@ async def test_save_meme_description_stores_content_tags(monkeypatch, tags, expe
     monkeypatch.setattr(repository, "fetch_one", AsyncMock(return_value={}))
 
     merged = await repository.save_meme_description(
-        42, {}, {"ocr_text": "t", "description": "d", "language": "ru", **tags}
+        42, {}, _described({"ocr_text": "t", "description": "d", "language": "ru", **tags})
     )
 
     assert (merged["format"], merged["relatable"], merged["politics_news"]) == expected
@@ -442,7 +443,7 @@ async def test_save_meme_description_stores_v2_shareability_tags(monkeypatch):
     }
 
     merged = await repository.save_meme_description(
-        42, {}, {"ocr_text": "t", "description": "d", "language": "ru", **tags}
+        42, {}, _described({"ocr_text": "t", "description": "d", "language": "ru", **tags})
     )
 
     assert merged["tags_version"] == 2
@@ -450,7 +451,7 @@ async def test_save_meme_description_stores_v2_shareability_tags(monkeypatch):
     assert merged["vulgarity"] == 2 and merged["addressable"] is True
     for bad in (True, 3, -1, "1"):
         out = await repository.save_meme_description(
-            42, {}, {"ocr_text": "t", "description": "d", "vulgarity": bad}
+            42, {}, _described({"ocr_text": "t", "description": "d", "vulgarity": bad})
         )
         assert out["vulgarity"] is None
 
@@ -477,10 +478,11 @@ async def test_tag_backfill_writes_only_v2_tags_to_db(describe_queue_data):
         "relatable": True,
         "addressable": True,
         "vulgarity": 0,
-        "__model": "new-model:free",
     }
 
-    merged = await repository.save_meme_description(120120, existing, result)
+    merged = await repository.save_meme_description(
+        120120, existing, Described("new-model:free", result)
+    )
 
     async with engine.connect() as conn:
         stored = (
@@ -498,7 +500,7 @@ async def test_tag_backfill_without_v2_tags_counts_a_failure(monkeypatch):
     monkeypatch.setattr(repository, "execute", execute)
     existing = {"text": "t", "description": "d"}
 
-    merged = await repository.save_meme_description(42, existing, {"ocr_text": "t"})
+    merged = await repository.save_meme_description(42, existing, _described({"ocr_text": "t"}))
 
     assert merged == existing
     stored = execute.await_args.args[0].compile().params["ocr_result"]
@@ -509,6 +511,8 @@ async def test_tag_backfill_without_v2_tags_counts_a_failure(monkeypatch):
 async def test_first_describe_without_v2_tags_is_not_stamped(monkeypatch):
     monkeypatch.setattr(repository, "fetch_one", AsyncMock(return_value={}))
 
-    merged = await repository.save_meme_description(42, {}, {"ocr_text": "t", "description": "d"})
+    merged = await repository.save_meme_description(
+        42, {}, _described({"ocr_text": "t", "description": "d"})
+    )
 
     assert merged["description"] == "d" and "tags_version" not in merged

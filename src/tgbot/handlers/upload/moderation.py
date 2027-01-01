@@ -12,7 +12,7 @@ from telegram.ext import ContextTypes
 
 from src import localizer
 from src.config import settings
-from src.flows.storage.describe_memes import describe_single_meme
+from src.flows.storage.describe_memes import QueuedMeme, Saved, describe_single_meme
 from src.observability.sentry import (
     capture_handled_exception,
     capture_handled_issue,
@@ -155,16 +155,16 @@ async def _deduplicate_upload_via_ocr(
     if meme["type"] != MemeType.IMAGE:
         return meme, None
 
-    describe_log = logging.getLogger(__name__)
     try:
-        status = await describe_single_meme(dict(meme), describe_log)
+        queued = QueuedMeme(
+            meme["id"], meme["telegram_file_id"], meme.get("ocr_result"), meme.get("status")
+        )
+        outcome = await describe_single_meme(queued, logging.getLogger(__name__))
     except Exception as e:
         logging.warning(f"Inline describe failed for meme {meme['id']}: {e}")
         return meme, None
 
-    if isinstance(status, tuple):
-        status = status[0]
-    if status != "ok":
+    if not isinstance(outcome, Saved):
         return meme, None
 
     refreshed = await get_meme_by_id(meme["id"])

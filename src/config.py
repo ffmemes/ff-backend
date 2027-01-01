@@ -1,5 +1,3 @@
-from typing import Any
-
 from pydantic import PostgresDsn, RedisDsn
 from pydantic_settings import BaseSettings
 
@@ -11,8 +9,6 @@ class Config(BaseSettings):
 
     REDIS_URL: RedisDsn
 
-    SITE_DOMAIN: str = "myapp.com"
-
     ENVIRONMENT: Environment = Environment.PRODUCTION
 
     SENTRY_DSN: str | None = None
@@ -21,19 +17,13 @@ class Config(BaseSettings):
     CORS_ORIGINS_REGEX: str | None = None
     CORS_HEADERS: list[str]
 
-    APP_VERSION: str = "1"
-
     TELEGRAM_BOT_TOKEN: str | None = None
     TELEGRAM_BOT_USERNAME: str | None = None
-    # The share button sends the meme itself. False brings the link back. Needs inline mode
-    # on in BotFather: without it Telegram rejects the button.
     INLINE_SHARE_ENABLED: bool = True
     TELEGRAM_BOT_WEBHOOK_SECRET: str | None = None
     MEME_STORAGE_TELEGRAM_CHAT_ID: str | None = None
     UPLOADED_MEMES_REVIEW_CHAT_ID: str | None = None
     ADMIN_LOGS_CHAT_ID: str | None = None
-    # Shared secret for internal /admin/* HTTP inspect endpoints (agents/operators).
-    # When unset, those routes return 503. Prefer a long random token; never commit it.
     ADMIN_API_TOKEN: str | None = None
 
     VK_TOKEN: str | None = None
@@ -41,7 +31,6 @@ class Config(BaseSettings):
     REDIS_MAX_CONNECTIONS: int = 128
 
     OPENROUTER_API_KEY: str | None = None
-    # Optional independent account for free-only OCR redundancy.
     OPENROUTER_API_KEY_SECONDARY: str | None = None
 
     BROADCAST_CADENCE_HOLDOUT_ENABLED: bool = True
@@ -51,15 +40,9 @@ class Config(BaseSettings):
     # Owner's Telegram user id for the daily channel digest; unset → ADMIN_LOGS_CHAT_ID.
     CHANNEL_DIGEST_CHAT_ID: str | None = None
 
-    PREFECT_API_URL: str | None = None
-
     TELEGRAM_API_ID: int | None = None
     TELEGRAM_API_HASH: str | None = None
     TELEGRAM_SESSION_STRING: str | None = None
 
 
 settings = Config()
-
-app_configs: dict[str, Any] = {"title": "FFmemes API"}
-if not settings.ENVIRONMENT.is_debug:
-    app_configs["openapi_url"] = None  # hide docs

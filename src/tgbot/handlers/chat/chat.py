@@ -4,7 +4,7 @@ import random
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from src.stats.service import get_user_stats
+from src.stats.user import get_user_stats
 from src.tgbot.constants import TELEGRAM_CHAT_RU_CHAT_ID
 from src.tgbot.handlers.chat.mod_chat_stat import handle_mod_chat_meme_forward
 from src.tgbot.handlers.chat.reaction import give_random_reaction

@@ -151,7 +151,8 @@ Excluded: `dots-studio/dots-3-note-preview:free` (HTTP 404 since 2026-12-18),
 `inclusionai/ling-3.0-flash-vl:free` (HTTP 404 since 2026-09-24;
 it was first in the chain and wasted ~45% of daily attempts),
 `thinkingmachines/inkling*:free` (403, "only available on agentic harnesses"),
-`nvidia/nemotron-3.5-content-safety:free` (guardrail classifier), Gemma 3 and
+`nvidia/nemotron-3.5-content-safety:free` (guardrail classifier),
+`nvidia/nemotron-nano-12b-v2-vl:free` (504s and invalid or empty JSON), Gemma 3 and
 `nex-agi/nex-n2-pro:free` (no longer listed).
 
 Do not add paid fallbacks. A paid fallback can spend the account below zero, after which OpenRouter returns 402 for all models, including free models.
