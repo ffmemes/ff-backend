@@ -1,10 +1,15 @@
 """Unit tests for crosspost stats persistence + single-msg / young refresh."""
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
+from sqlalchemy import text
+from tests.factories import create_meme, create_meme_source
 
+from src.database import crossposting, engine, fetch_all
 from src.flows.crossposting import stats_collector
 
 
@@ -22,133 +27,93 @@ class _FakeLog:
         pass
 
 
-@pytest.mark.asyncio
-async def test_persist_crosspost_metrics_writes_snapshot_and_live(monkeypatch):
-    calls = []
+class _Client:
+    """Answers with the given messages, one per requested id."""
 
-    async def fake_execute(stmt, params=None):
-        calls.append((str(stmt), params))
-        return MagicMock(rowcount=1)
+    def __init__(self, messages=()):
+        self.messages = {m.id: m for m in messages}
+        self.asked = []
 
-    monkeypatch.setattr(stats_collector, "execute", fake_execute)
+    async def disconnect(self): ...
 
-    msg = SimpleNamespace(
-        id=100,
-        views=50,
-        forwards=3,
-        reactions=SimpleNamespace(
-            results=[SimpleNamespace(count=2, reaction=SimpleNamespace(emoticon="❤"))]
-        ),
-        replies=None,
-        text="hi",
-    )
-    await stats_collector._persist_crosspost_metrics("tgchannelru", 42, msg)
-
-    assert len(calls) == 2
-    # second call is the UPDATE with live columns
-    _, params = calls[1]
-    assert params["views"] == 50
-    assert params["fwd"] == 3
-    assert params["msg_id"] == 100
-    assert params["ch"] == "tgchannelru"
+    async def get_messages(self, channel, ids):
+        self.asked.append((channel, ids))
+        return [self.messages.get(i) for i in ids]
 
 
-@pytest.mark.asyncio
-async def test_refresh_single_message_happy_path(monkeypatch):
-    msg = SimpleNamespace(
-        id=777,
-        views=12,
-        forwards=2,
-        reactions=SimpleNamespace(results=[]),
-        replies=None,
-        text="cta",
+def _message(message_id, reactions=None, views=5, forwards=1):
+    return SimpleNamespace(
+        id=message_id, views=views, forwards=forwards, reactions=reactions, replies=None, text="hi"
     )
 
-    class Client:
-        async def connect(self):
-            pass
 
-        async def disconnect(self):
-            pass
+@pytest_asyncio.fixture
+async def posts(monkeypatch):
+    """Two RU posts: 30001 is an hour old, 30002 ten days."""
+    monkeypatch.setattr(stats_collector, "get_run_logger", _FakeLog)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    async with engine.connect() as conn:
+        await create_meme_source(conn, id=30000)
+        for message_id, meme_id, age in ((10, 30001, 1), (20, 30002, 240)):
+            await create_meme(conn, id=meme_id, meme_source_id=30000)
+            await conn.execute(
+                crossposting.insert().values(
+                    channel="tgchannelru",
+                    meme_id=meme_id,
+                    telegram_message_id=message_id,
+                    created_at=now - timedelta(hours=age),
+                )
+            )
+        await conn.commit()
+    yield
+    async with engine.connect() as conn:
+        await conn.execute(text("DELETE FROM meme_source WHERE id = 30000"))
+        await conn.commit()
 
-        async def is_user_authorized(self):
-            return True
 
-        async def get_entity(self, name):
-            return SimpleNamespace(username=name)
-
-        async def get_messages(self, entity, ids=None):
-            assert ids == 777
-            return msg
-
-    monkeypatch.setattr(stats_collector, "_get_telethon_client", lambda: Client())
-    monkeypatch.setattr(stats_collector, "get_run_logger", lambda: _FakeLog())
-    persist = AsyncMock()
-    monkeypatch.setattr(stats_collector, "_persist_crosspost_metrics", persist)
-
-    await stats_collector.refresh_crosspost_message_stats("tgchannelru", 777, meme_id=999)
-
-    persist.assert_awaited_once_with("tgchannelru", 999, msg)
+async def _saved(table):
+    query = f"""
+        SELECT meme_id, views, forwards, reactions, comments, reactions_detail
+        FROM {table} WHERE meme_id IN (30001, 30002) AND views IS NOT NULL ORDER BY meme_id
+    """
+    return [tuple(r.values()) for r in await fetch_all(text(query))]
 
 
 @pytest.mark.asyncio
-async def test_young_collect_uses_id_list(monkeypatch):
-    young_rows = [
-        {"meme_id": 1, "telegram_message_id": 10},
-        {"meme_id": 2, "telegram_message_id": 20},
-    ]
-    msgs = [
-        SimpleNamespace(
-            id=10,
-            views=1,
-            forwards=0,
-            reactions=None,
-            replies=None,
-            text="",
-        ),
-        SimpleNamespace(
-            id=20,
-            views=5,
-            forwards=1,
-            reactions=None,
-            replies=None,
-            text="",
-        ),
-    ]
+async def test_first_snapshot_writes_history_and_live_columns(monkeypatch, posts):
+    hearts = [SimpleNamespace(count=2, reaction=SimpleNamespace(emoticon="❤"))]
+    message = _message(10, SimpleNamespace(results=hearts), views=50, forwards=3)
+    client = _Client([message])
+    monkeypatch.setattr(stats_collector, "_connect", AsyncMock(return_value=client))
 
-    class Client:
-        async def get_entity(self, name):
-            return SimpleNamespace(username=name)
+    await stats_collector.snapshot_new_post("tgchannelru", 10, 30001)
 
-        async def get_messages(self, entity, ids=None):
-            assert ids == [10, 20]
-            return msgs
-
-    monkeypatch.setattr(stats_collector, "fetch_all", AsyncMock(return_value=young_rows))
-    monkeypatch.setattr(stats_collector, "get_run_logger", lambda: _FakeLog())
-    persist = AsyncMock()
-    monkeypatch.setattr(stats_collector, "_persist_crosspost_metrics", persist)
-
-    n = await stats_collector._collect_young_crosspost_stats(
-        Client(), "tgchannelru", "fastfoodmemes"
-    )
-    assert n == 2
-    assert persist.await_count == 2
+    assert client.asked == [("fastfoodmemes", [10])]
+    expected = [(30001, 50, 3, 2, 0, {"❤": 2})]
+    assert await _saved("crossposting_snapshots") == expected
+    assert await _saved("crossposting") == expected
 
 
 @pytest.mark.asyncio
-async def test_safe_refresh_swallows_errors(monkeypatch):
-    from src.crossposting.constants import Channel
-    from src.flows.crossposting import meme as meme_flow
+@pytest.mark.parametrize(
+    ("hours", "asked"),
+    [(stats_collector.YOUNG_POST_HOURS, [10]), (stats_collector.FULL_SWEEP_HOURS, [10, 20])],
+)
+async def test_sweep_reads_recent_posts_and_skips_deleted_ones(posts, hours, asked):
+    client = _Client([_message(10)])
+    await stats_collector._snapshot_recent_posts("tgchannelru", hours, client)
 
-    monkeypatch.setattr(
-        meme_flow,
-        "refresh_crosspost_message_stats",
-        AsyncMock(side_effect=RuntimeError("boom")),
-    )
-    log = MagicMock()
-    await meme_flow._safe_refresh_crosspost_stats(Channel.TG_CHANNEL_RU, 1, 2, log)
-    log.exception.assert_called()
+    assert client.asked == [("fastfoodmemes", asked)]
+    assert await _saved("crossposting") == [(30001, 5, 1, 0, 0, None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["_connect", "_snapshot_posts"])
+async def test_a_failed_first_snapshot_does_not_fail_the_post(monkeypatch, failing):
+    monkeypatch.setattr(stats_collector, "get_run_logger", _FakeLog)
+    monkeypatch.setattr(stats_collector, "_connect", AsyncMock(return_value=_Client()))
+    monkeypatch.setattr(stats_collector, failing, AsyncMock(side_effect=RuntimeError("boom")))
+    await stats_collector.snapshot_new_post("tgchannelru", 1, 2)
 
 
 def _src_rows():
@@ -199,12 +164,12 @@ async def test_source_post_stats_skips_failures_and_writes_rest(monkeypatch):
             return [SimpleNamespace(views=500, forwards=7, reactions=None, replies=None)]
 
     execute = AsyncMock()
-    monkeypatch.setattr(stats_collector, "fetch_all", AsyncMock(return_value=_src_rows()))
+    monkeypatch.setattr(stats_collector, "fetch_all_as", AsyncMock(return_value=_src_rows()))
     monkeypatch.setattr(stats_collector, "execute", execute)
-    monkeypatch.setattr(stats_collector, "get_run_logger", lambda: _FakeLog())
+    monkeypatch.setattr(stats_collector, "get_run_logger", _FakeLog)
     monkeypatch.setattr(stats_collector.asyncio, "sleep", AsyncMock())
 
-    assert await stats_collector._collect_source_post_stats(Client()) == 2
+    await stats_collector._collect_source_post_stats(Client())
     updates = [c.args[1] for c in execute.await_args_list if "fwds" in c.args[1]]
     assert updates == [
         {"ids": [2], "fwds": [None]},
@@ -225,13 +190,13 @@ async def test_source_post_stats_stops_on_long_flood_wait(monkeypatch):
             calls.append(name)
             raise FloodWaitError(None, capture=600)
 
-    monkeypatch.setattr(stats_collector, "fetch_all", AsyncMock(return_value=_src_rows()))
+    monkeypatch.setattr(stats_collector, "fetch_all_as", AsyncMock(return_value=_src_rows()))
     monkeypatch.setattr(stats_collector, "execute", AsyncMock())
-    monkeypatch.setattr(stats_collector, "get_run_logger", lambda: _FakeLog())
+    monkeypatch.setattr(stats_collector, "get_run_logger", _FakeLog)
     sleep = AsyncMock()
     monkeypatch.setattr(stats_collector.asyncio, "sleep", sleep)
 
-    assert await stats_collector._collect_source_post_stats(Client()) == 0
+    await stats_collector._collect_source_post_stats(Client())
     assert calls == ["a"]  # stopped after the first long flood wait, no 600s sleep
     sleep.assert_not_awaited()
 
@@ -239,12 +204,7 @@ async def test_source_post_stats_stops_on_long_flood_wait(monkeypatch):
 @pytest.mark.asyncio
 async def test_source_post_stats_sql_roundtrip(monkeypatch):
     """Real DB: picks 20–48h posts, writes forwards (not views), caches the peer, then idles."""
-    from datetime import UTC, datetime, timedelta
-
-    from sqlalchemy import text
     from telethon.tl.types import InputPeerChannel
-
-    from src.database import engine, fetch_all
 
     class Client:
         async def get_input_entity(self, name):
@@ -254,7 +214,7 @@ async def test_source_post_stats_sql_roundtrip(monkeypatch):
             msg = SimpleNamespace(views=900, forwards=9, reactions=None, replies=None)
             return [None] + [msg] * (len(ids) - 1)
 
-    monkeypatch.setattr(stats_collector, "get_run_logger", lambda: _FakeLog())
+    monkeypatch.setattr(stats_collector, "get_run_logger", _FakeLog)
     monkeypatch.setattr(stats_collector.asyncio, "sleep", AsyncMock())
     now = datetime.now(UTC).replace(tzinfo=None)
     async with engine.connect() as conn:
@@ -274,7 +234,7 @@ async def test_source_post_stats_sql_roundtrip(monkeypatch):
             )
         await conn.commit()
     try:
-        assert await stats_collector._collect_source_post_stats(Client()) == 2
+        await stats_collector._collect_source_post_stats(Client())
         rows = await fetch_all(
             text(
                 "SELECT views, forwards, stats_fetched_at IS NOT NULL AS done "
@@ -288,7 +248,10 @@ async def test_source_post_stats_sql_roundtrip(monkeypatch):
         ]
         src = await fetch_all(text("SELECT data FROM meme_source WHERE id = 19900"))
         assert src[0]["data"]["tg_peer"] == {"id": 123, "hash": 456}
-        assert await stats_collector._collect_source_post_stats(Client()) == 0
+        idle = AsyncMock()
+        monkeypatch.setattr(stats_collector, "_read_source", idle)
+        await stats_collector._collect_source_post_stats(Client())
+        idle.assert_not_awaited()
     finally:
         async with engine.connect() as conn:
             await conn.execute(text("DELETE FROM meme_source WHERE id = 19900"))
@@ -296,21 +259,18 @@ async def test_source_post_stats_sql_roundtrip(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_channel_sweep_survives_source_stats_crash(monkeypatch):
-    class Client:
-        async def disconnect(self):
-            pass
-
-    monkeypatch.setattr(stats_collector, "_with_telethon_client", AsyncMock(return_value=Client()))
-    monkeypatch.setattr(stats_collector, "_collect_post_stats", AsyncMock())
-    monkeypatch.setattr(stats_collector, "_collect_subscriber_count", AsyncMock())
-    monkeypatch.setattr(
-        stats_collector, "_collect_source_post_stats", AsyncMock(side_effect=RuntimeError("boom"))
-    )
-    monkeypatch.setattr(stats_collector, "get_run_logger", lambda: _FakeLog())
+async def test_one_failed_step_does_not_stop_the_sweep(monkeypatch):
+    channel = AsyncMock(side_effect=[RuntimeError("boom"), None, None])
+    sources = AsyncMock(side_effect=RuntimeError("boom"))
+    monkeypatch.setattr(stats_collector, "_connect", AsyncMock(return_value=_Client()))
+    monkeypatch.setattr(stats_collector, "_sweep_channel", channel)
+    monkeypatch.setattr(stats_collector, "_collect_source_post_stats", sources)
+    monkeypatch.setattr(stats_collector, "get_run_logger", _FakeLog)
 
     await stats_collector.collect_channel_stats.fn()
-    stats_collector._collect_post_stats.assert_awaited()
+
+    assert [c.args[0] for c in channel.await_args_list] == list(stats_collector.CHANNELS)
+    sources.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -321,11 +281,12 @@ async def test_source_post_stats_gives_up_on_old_posts_of_failing_source(monkeyp
 
     rows = [{**r, "old": i > 0} for i, r in enumerate(_src_rows()) if r["peer_id"] is None]
     execute = AsyncMock()
-    monkeypatch.setattr(stats_collector, "fetch_all", AsyncMock(return_value=rows))
+    monkeypatch.setattr(stats_collector, "fetch_all_as", AsyncMock(return_value=rows))
     monkeypatch.setattr(stats_collector, "execute", execute)
-    monkeypatch.setattr(stats_collector, "get_run_logger", lambda: _FakeLog())
+    monkeypatch.setattr(stats_collector, "get_run_logger", _FakeLog)
     monkeypatch.setattr(stats_collector.asyncio, "sleep", AsyncMock())
 
-    assert await stats_collector._collect_source_post_stats(Client()) == 0
+    await stats_collector._collect_source_post_stats(Client())
     # the fresh post (source a) stays NULL for a retry; the old one (source c) is given up
-    assert [c.args[1] for c in execute.await_args_list] == [{"ids": [3]}]
+    given_up = [c.args[1]["ids"] for c in execute.await_args_list if "ids" in c.args[1]]
+    assert given_up == [[], [3]]

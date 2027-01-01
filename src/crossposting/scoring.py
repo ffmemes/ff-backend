@@ -11,9 +11,9 @@ type Score = Literal["v2", "v2t", "v4q", "v4qf"]
 
 
 class PoolRow(TypedDict):
-    id: int
-    meme_source_id: int
-    has_caption: bool
+    meme_id: int
+    source_id: int
+    caption_present: bool
     nlikes: int
     ndislikes: int
     raw_impr_rank: int
@@ -80,7 +80,7 @@ def factors(
         "lr_factor": (likes + 1.0) / (reactions + 1),
         impr_key: 1.0 if row["raw_impr_rank"] <= 1 else penalty,
         "age_factor": 1.0 if row["age_days"] < params.age_threshold else 0.8,
-        "caption_factor": 0.8 if row["has_caption"] else 1.0,
+        "caption_factor": 0.8 if row["caption_present"] else 1.0,
         "sent_factor": 1.0 if row["nmemes_sent"] <= 1 else reactions / row["nmemes_sent"],
         src_key: _src_quality(row, no_history=1.0 if quirk_fix else 0.5),
         "invited_boost": 1.0 + min(row["invited_count"], 10) * 0.1,

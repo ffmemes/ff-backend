@@ -61,14 +61,15 @@ async def next_message(
         meme = await get_next_meme_for_user(user_id)
         if meme is None:
             break
-        prepared = prepare_meme_delivery(user_id=user_id, meme=meme, user_info=user_info)
-        meme.caption = prepared.caption
+        meme.caption, reply_markup = prepare_meme_delivery(
+            user_id=user_id, meme=meme, user_info=user_info
+        )
         started_at = perf_counter()
         try:
             if previous is None:
-                msg = await send_new_message_with_meme(bot, user_id, meme, prepared.reply_markup)
+                msg = await send_new_message_with_meme(bot, user_id, meme, reply_markup)
             else:
-                msg = await _replace_previous_message(bot, previous, meme, prepared.reply_markup)
+                msg = await _replace_previous_message(bot, previous, meme, reply_markup)
         except BadRequest as error:
             if "button" in str(error).lower():
                 raise
@@ -89,10 +90,7 @@ async def next_message(
 
 
 async def _replace_previous_message(
-    bot: Bot,
-    previous_message: Message,
-    meme: MemeData,
-    reply_markup: InlineKeyboardMarkup | None,
+    bot: Bot, previous_message: Message, meme: MemeData, reply_markup: InlineKeyboardMarkup | None
 ) -> Message | None:
     try:
         return await edit_last_message_with_meme(previous_message, meme, reply_markup)
@@ -100,20 +98,12 @@ async def _replace_previous_message(
         answer = str(error).lower()
         if "message to edit not found" not in answer and "message_id_invalid" not in answer:
             raise
-        edit_error = error
+        logger.info("Message of %s cannot be edited: %s", previous_message.date, error)
 
     try:
         await previous_message.delete()
-        old_message = "deleted"
     except (BadRequest, Forbidden) as error:
-        old_message = f"left in the chat ({error})"
-    logger.info(
-        "Telegram refused to edit a message sent at %s: %s. Old message %s, sending a new one.",
-        previous_message.date,
-        edit_error,
-        old_message,
-    )
-
+        logger.info("The old message stays in the chat: %s", error)
     return await send_new_message_with_meme(bot, previous_message.chat_id, meme, reply_markup)
 
 

@@ -10,7 +10,7 @@ from src import redis
 from src.recommendations.meme_queue import get_next_meme_for_user
 from src.recommendations.service import (
     filter_unseen_memes,
-    get_user_reactions_for_meme_ids,
+    get_user_reactions,
 )
 from src.storage.schemas import MemeData
 from src.tgbot.constants import Reaction, UserType
@@ -137,7 +137,7 @@ async def handle_show_memes(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     seen_meme_ids = list(set(meme_ids) - {meme["id"] for meme in unseen_memes})
     if seen_meme_ids:
-        reactions = await get_user_reactions_for_meme_ids(user_id, seen_meme_ids)
+        reactions = await get_user_reactions(user_id, seen_meme_ids)
         nlikes = sum(1 for r in reactions if r["reaction_id"] == Reaction.LIKE)
         ndislikes = sum(1 for r in reactions if r["reaction_id"] == Reaction.DISLIKE)
         report += f"\nSeen: {len(seen_meme_ids)} Likes: {nlikes}, dislikes: {ndislikes}"

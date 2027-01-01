@@ -8,24 +8,15 @@ from src.tgbot.user_info import get_user_info
 
 
 async def send_successfull_invitation_alert(
-    invitor_user_id: int,
-    invited_user_name: str,
-    balance: int,
-    reward_amount: int,
+    invitor_user_id: int, invited_user_name: str, balance: int, reward_amount: int
 ) -> None:
-    user_info = await get_user_info(invitor_user_id)
-
+    lang = (await get_user_info(invitor_user_id))["interface_lang"]
+    text = localizer.t("onboarding.invitation_successful_alert", lang).format(
+        invited_user_name=invited_user_name,
+        balance=f"{balance:,}".replace(",", " "),
+        reward_amount=reward_amount,
+    )
     try:
-        await bot.send_message(
-            chat_id=invitor_user_id,
-            text=localizer.t(
-                "onboarding.invitation_successful_alert",
-                user_info["interface_lang"],
-            ).format(
-                invited_user_name=invited_user_name,
-                balance=f"{balance:,}".replace(",", " "),
-                reward_amount=reward_amount,
-            ),
-        )
+        await bot.send_message(chat_id=invitor_user_id, text=text)
     except Forbidden:
         logging.info("Invitation alert skipped: user %s blocked the bot", invitor_user_id)

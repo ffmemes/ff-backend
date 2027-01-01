@@ -10,7 +10,7 @@ from tests.factories import (
 )
 
 from src.database import engine
-from src.flows.rewards.service import get_weekly_uploaded_memes
+from src.flows.rewards.uploaded_memes import get_weekly_uploaded_memes
 
 
 @pytest.mark.asyncio

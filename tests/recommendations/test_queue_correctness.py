@@ -1,6 +1,7 @@
 """Tests for queue logic in meme_queue.py using stub retriever."""
 
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
@@ -15,9 +16,10 @@ from tests.factories import (
 
 from src import redis
 from src.database import engine
-from src.recommendations.candidates import CandidatesRetriever
+from src.recommendations.candidates import fetch_candidates
 from src.recommendations.meme_queue import generate_recommendations, get_next_meme_for_user
 from src.storage.constants import MemeStatus
+from src.tgbot.user_info import get_user_info
 
 # IDs for queue tests
 QUEUE_USER = 10010
@@ -26,29 +28,19 @@ QUEUE_USER = 10010
 def _make_stub_retriever(candidates_by_engine: dict[str, list[dict]]):
     """Create a stub retriever that returns predefined candidates per engine."""
 
-    class StubRetriever(CandidatesRetriever):
-        engine_map = {}
+    async def fetch(engine_name, _user_id, limit, exclude_meme_ids) -> list[dict[str, Any]]:
+        name = engine_name.removesuffix("_guarded").removesuffix("_sent_10")
+        same = "lr_smoothed" if name == "text_light_lr_smoothed" else name
+        found = candidates_by_engine.get(name, candidates_by_engine.get(same, []))
+        return [c for c in found if c["id"] not in exclude_meme_ids][:limit]
 
-        async def get_candidates(
-            self,
-            engine_name: str,
-            user_id: int,
-            limit: int = 10,
-            exclude_mem_ids: list[int] = [],
-            **kwargs,
-        ) -> list[dict[str, Any]]:
-            fallback_engine = (
-                "lr_smoothed" if engine_name == "text_light_lr_smoothed" else engine_name
-            )
-            all_candidates = candidates_by_engine.get(
-                engine_name,
-                candidates_by_engine.get(fallback_engine, []),
-            )
-            exclude_set = set(exclude_mem_ids)
-            filtered = [c for c in all_candidates if c["id"] not in exclude_set]
-            return filtered[:limit]
+    return fetch
 
-    return StubRetriever()
+
+async def _generate(user_id, limit, nmemes_sent, retriever=fetch_candidates, **options):
+    info = {**await get_user_info(user_id), "nmemes_sent": nmemes_sent}
+    with patch("src.recommendations.meme_queue.get_user_info", AsyncMock(return_value=info)):
+        return await generate_recommendations(user_id, limit, fetch=retriever, **options)
 
 
 def _meme(id: int, recommended_by: str = "test") -> dict:
@@ -105,7 +97,7 @@ async def test_cold_start_below_30(queue_user):
             "best_uploaded_memes": [_meme(20003), _meme(20004)],
         }
     )
-    candidates = await generate_recommendations(QUEUE_USER, limit=5, nmemes_sent=10, retriever=stub)
+    candidates = await _generate(QUEUE_USER, limit=5, nmemes_sent=10, retriever=stub)
     assert len(candidates) == 2
     ids = {c["id"] for c in candidates}
     assert ids == {20001, 20002}
@@ -120,7 +112,7 @@ async def test_cold_start_fallback_to_best_uploaded(queue_user):
             "best_uploaded_memes": [_meme(20003), _meme(20004)],
         }
     )
-    candidates = await generate_recommendations(QUEUE_USER, limit=5, nmemes_sent=10, retriever=stub)
+    candidates = await _generate(QUEUE_USER, limit=5, nmemes_sent=10, retriever=stub)
     assert len(candidates) == 2
     ids = {c["id"] for c in candidates}
     assert ids == {20003, 20004}
@@ -139,7 +131,7 @@ async def test_growing_30_to_100(queue_user):
             "es_ranked": [_meme(20007)],
         }
     )
-    candidates = await generate_recommendations(QUEUE_USER, limit=5, nmemes_sent=50, retriever=stub)
+    candidates = await _generate(QUEUE_USER, limit=5, nmemes_sent=50, retriever=stub)
     assert len(candidates) > 0
     # lr_smoothed should be at position 0 (fixed_pos)
     assert candidates[0]["id"] == 20003
@@ -158,9 +150,7 @@ async def test_mature_above_100(queue_user):
             "es_ranked": [_meme(20009)],
         }
     )
-    candidates = await generate_recommendations(
-        QUEUE_USER, limit=5, nmemes_sent=200, retriever=stub
-    )
+    candidates = await _generate(QUEUE_USER, limit=5, nmemes_sent=200, retriever=stub)
     assert len(candidates) > 0
     # lr_smoothed at position 0
     assert candidates[0]["id"] == 20005
@@ -181,7 +171,7 @@ async def test_moderator_gets_low_sent_pool(queue_user):
     user_info_key = redis.get_user_info_key(QUEUE_USER)
     await redis.redis_client.delete(user_info_key)
 
-    candidates = await generate_recommendations(QUEUE_USER, limit=4, nmemes_sent=200)
+    candidates = await _generate(QUEUE_USER, limit=4, nmemes_sent=200)
     # For limit=4, low_sent_quota = ceil(4 * 0.75) = 3
     # So at least some candidates should have 'low_sent_pool' as recommended_by
     low_sent = [c for c in candidates if c.get("recommended_by") == "low_sent_pool"]
@@ -197,7 +187,7 @@ async def test_queue_memes_have_required_fields(queue_user):
             "best_uploaded_memes": [_meme(20002, "best_uploaded_memes")],
         }
     )
-    candidates = await generate_recommendations(QUEUE_USER, limit=5, nmemes_sent=10, retriever=stub)
+    candidates = await _generate(QUEUE_USER, limit=5, nmemes_sent=10, retriever=stub)
     for c in candidates:
         assert "id" in c
         assert "type" in c or True  # stub has type
@@ -243,8 +233,8 @@ async def test_generate_excludes_already_queued(queue_user):
         }
     )
 
-    await generate_recommendations(QUEUE_USER, limit=5, nmemes_sent=10, retriever=stub)
-    await generate_recommendations(QUEUE_USER, limit=5, nmemes_sent=10, retriever=stub)
+    await _generate(QUEUE_USER, limit=5, nmemes_sent=10, retriever=stub)
+    await _generate(QUEUE_USER, limit=5, nmemes_sent=10, retriever=stub)
 
     # generate_recommendations reads existing queue and excludes those IDs
     queue_key = redis.get_meme_queue_key(QUEUE_USER)
@@ -264,9 +254,7 @@ async def test_replace_queue_drops_old_memes_only_when_there_are_new_ones(queue_
 
     async def rebuild(candidates):
         stub = _make_stub_retriever({"lr_smoothed": candidates, "best_uploaded_memes": []})
-        await generate_recommendations(
-            QUEUE_USER, limit=5, nmemes_sent=40, retriever=stub, replace_queue=True
-        )
+        await _generate(QUEUE_USER, limit=5, nmemes_sent=40, retriever=stub, replace_queue=True)
         return [m["id"] for m in await redis.get_all_memes_in_queue_by_key(queue_key)]
 
     assert await rebuild([]) == [20001, 20002, 20009]

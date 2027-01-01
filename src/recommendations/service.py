@@ -27,7 +27,7 @@ async def create_user_meme_reaction(
     reaction_id: int | None = None,
     reacted_at: datetime | None = None,
 ) -> None:
-    insert_query = (
+    await execute(
         insert(user_meme_reaction)
         .values(
             user_id=user_id,
@@ -36,18 +36,11 @@ async def create_user_meme_reaction(
             reaction_id=reaction_id,
             reacted_at=reacted_at,
         )
-        .on_conflict_do_nothing(
-            index_elements=(user_meme_reaction.c.user_id, user_meme_reaction.c.meme_id)
-        )
+        .on_conflict_do_nothing(index_elements=("user_id", "meme_id"))
     )
-    await execute(insert_query)
 
 
-async def update_user_meme_reaction(
-    user_id: int,
-    meme_id: int,
-    reaction_id: int,
-) -> bool:
+async def update_user_meme_reaction(user_id: int, meme_id: int, reaction_id: int) -> bool:
     """Returns True when the stored reaction changed, so a double tap does not advance the feed.
 
     A tap under a meme that dedup merged away counts for the original if that is unanswered.
@@ -74,10 +67,8 @@ async def update_user_meme_reaction(
     return True
 
 
-async def update_user_last_active_at(
-    user_id: int,
-) -> None:
-    update_query = (
+async def update_user_last_active_at(user_id: int) -> None:
+    await execute(
         user.update()
         .where(user.c.id == user_id)
         .values(
@@ -85,26 +76,15 @@ async def update_user_last_active_at(
             blocked_bot_at=None,
         )
     )
-    await execute(update_query)
 
 
-async def filter_unseen_memes(
-    user_id: int,
-    meme_ids: list[int],
-) -> list[QueuedMeme]:
+async def filter_unseen_memes(user_id: int, meme_ids: list[int]) -> list[QueuedMeme]:
     query = """
-        SELECT
-            M.id, M.type, M.telegram_file_id, M.caption,
-            'uploaded_meme' as recommended_by
+        SELECT M.id, M.type, M.telegram_file_id, M.caption, 'uploaded_meme' AS recommended_by
         FROM meme M
-        LEFT JOIN user_meme_reaction R
-            ON R.meme_id = M.id
-            AND R.user_id = :user_id
-        INNER JOIN user_language L
-            ON L.user_id = :user_id
-            AND L.language_code = M.language_code
-        WHERE 1=1
-            AND M.status = 'ok'
+        LEFT JOIN user_meme_reaction R ON R.meme_id = M.id AND R.user_id = :user_id
+        INNER JOIN user_language L ON L.user_id = :user_id AND L.language_code = M.language_code
+        WHERE M.status = 'ok'
             AND R.meme_id IS NULL
             AND M.id = ANY(:meme_ids)
     """
@@ -113,29 +93,16 @@ async def filter_unseen_memes(
 
 
 async def get_user_reactions(
-    user_id: int,
+    user_id: int, meme_ids: Sequence[int] | None = None
 ) -> list[dict[str, Any]]:
-    select_statement = select(user_meme_reaction).where(user_meme_reaction.c.user_id == user_id)
-    return await fetch_all(select_statement)
-
-
-async def get_user_reactions_for_meme_ids(
-    user_id: int,
-    meme_ids: list[int],
-) -> list[dict[str, Any]]:
-    select_statement = (
-        select(user_meme_reaction)
-        .where(user_meme_reaction.c.user_id == user_id)
-        .where(user_meme_reaction.c.meme_id.in_(meme_ids))
-    )
-    return await fetch_all(select_statement)
+    query = select(user_meme_reaction).where(user_meme_reaction.c.user_id == user_id)
+    if meme_ids is not None:
+        query = query.where(user_meme_reaction.c.meme_id.in_(meme_ids))
+    return await fetch_all(query)
 
 
 async def log_recommendation_batch(
-    user_id: int,
-    stage: str,
-    queue_len: int,
-    candidates: Sequence[Mapping[str, object]],
+    user_id: int, stage: str, queue_len: int, candidates: Sequence[Mapping[str, object]]
 ) -> None:
     """Record what was queued or pushed. Analytics only: it must not break or stall the feed."""
     try:

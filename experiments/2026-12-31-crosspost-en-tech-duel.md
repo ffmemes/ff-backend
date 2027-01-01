@@ -12,7 +12,7 @@ check_on: 2027-02-10
 decided:
 result: unknown
 learning:
-code: AB_ARMS / v2t / TECH_REGEX in src/crossposting/scoring.py; _tech_rows in src/crossposting/service.py; duel_status in src/flows/crossposting/model_loop.py
+code: AB_ARMS / v2t / TECH_REGEX in src/crossposting/scoring.py; _duel_arm in src/crossposting/service.py; duel_status in src/flows/crossposting/model_loop.py
 readout: docs/analyst/crosspost-en-tech-duel.sql; duel line of `python scripts/ff.py metrics`
 ---
 

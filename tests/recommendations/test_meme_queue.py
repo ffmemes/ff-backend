@@ -1,10 +1,11 @@
+import random
 from collections import defaultdict
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from src.feed_turn.planner import MATURE_BLEND_WEIGHTS
-from src.recommendations.candidates import CandidatesRetriever
+from src.feed_turn.planner import plan_feed
+from src.recommendations import meme_queue
 from src.recommendations.meme_queue import (
     check_queue,
     generate_recommendations,
@@ -12,6 +13,21 @@ from src.recommendations.meme_queue import (
 )
 
 TEST_USER_ID = 99999
+
+
+class EngineTable:
+    """Prepared engines in place of the SQL ones; a guarded engine uses its plain entry."""
+
+    async def __call__(self, engine, user_id, limit, exclude_meme_ids):
+        plain = engine.removesuffix("_guarded").removesuffix("_sent_10")
+        return await self.engine_map[plain](user_id, limit, exclude_meme_ids)
+
+
+async def _generate(user_id, limit, nmemes_sent, retriever, random_seed=None):
+    random.seed(random_seed)
+    info = await meme_queue.get_user_info(user_id)
+    info["nmemes_sent"] = nmemes_sent
+    return await generate_recommendations(user_id, limit, fetch=retriever)
 
 
 def _patch_user_info(nsessions: int = 0, nmemes_sent: int = 0, **extra):
@@ -45,7 +61,11 @@ def mock_redis():
         patch(
             "src.recommendations.meme_queue._get_realtime_cold_start_routing_state",
             new_callable=AsyncMock,
-            return_value=None,
+            return_value={
+                "cold_start_account_too_old": False,
+                "prior_sent_count": 0,
+                "nsessions_after_next_send": 0,
+            },
         ),
     ):
         yield
@@ -211,7 +231,7 @@ async def test_cold_start_phase1_fallback_to_text_light_lr_smoothed():
     async def best_uploaded(self, user_id, limit=10, exclude_meme_ids=[], **kw):
         return [{"id": 401}]
 
-    class TestRetriever(CandidatesRetriever):
+    class TestRetriever(EngineTable):
         engine_map = {
             "cold_start_explore": empty,
             "cold_start_adapt": empty,
@@ -219,9 +239,7 @@ async def test_cold_start_phase1_fallback_to_text_light_lr_smoothed():
             "best_uploaded_memes": best_uploaded,
         }
 
-    candidates = await generate_recommendations(
-        TEST_USER_ID, 10, nmemes_sent=0, retriever=TestRetriever()
-    )
+    candidates = await _generate(TEST_USER_ID, 10, nmemes_sent=0, retriever=TestRetriever())
     assert len(candidates) == 2
     assert candidates[0]["id"] in [301, 302]
 
@@ -236,7 +254,7 @@ async def test_cold_start_phase1_fallback_to_uploaded():
     async def best_uploaded(self, user_id, limit=10, exclude_meme_ids=[], **kw):
         return [{"id": 401}]
 
-    class TestRetriever(CandidatesRetriever):
+    class TestRetriever(EngineTable):
         engine_map = {
             "cold_start_explore": empty,
             "cold_start_adapt": empty,
@@ -244,9 +262,7 @@ async def test_cold_start_phase1_fallback_to_uploaded():
             "best_uploaded_memes": best_uploaded,
         }
 
-    candidates = await generate_recommendations(
-        TEST_USER_ID, 10, nmemes_sent=2, retriever=TestRetriever()
-    )
+    candidates = await _generate(TEST_USER_ID, 10, nmemes_sent=2, retriever=TestRetriever())
     assert len(candidates) == 1
     assert candidates[0]["id"] == 401
 
@@ -267,7 +283,7 @@ async def test_cold_start_phase2_fallback():
     async def best_uploaded(self, user_id, limit=10, exclude_meme_ids=[], **kw):
         return [{"id": 401}]
 
-    class TestRetriever(CandidatesRetriever):
+    class TestRetriever(EngineTable):
         engine_map = {
             "cold_start_explore": empty,
             "cold_start_adapt": empty,
@@ -275,9 +291,7 @@ async def test_cold_start_phase2_fallback():
             "best_uploaded_memes": best_uploaded,
         }
 
-    candidates = await generate_recommendations(
-        TEST_USER_ID, 10, nmemes_sent=10, retriever=TestRetriever()
-    )
+    candidates = await _generate(TEST_USER_ID, 10, nmemes_sent=10, retriever=TestRetriever())
     assert len(candidates) == 1
     assert candidates[0]["id"] == 301
 
@@ -298,7 +312,7 @@ async def test_cold_start_phase3_blends():
     async def best_uploaded(self, user_id, limit=10, exclude_meme_ids=[], **kw):
         return [{"id": 401}, {"id": 402}, {"id": 403}]
 
-    class TestRetriever(CandidatesRetriever):
+    class TestRetriever(EngineTable):
         engine_map = {
             "cold_start_adapt": cold_start_adapt,
             "text_light_lr_smoothed": lr_smoothed,
@@ -307,7 +321,7 @@ async def test_cold_start_phase3_blends():
             "cold_start_explore": cold_start_adapt,  # unused but needed in map
         }
 
-    candidates = await generate_recommendations(
+    candidates = await _generate(
         TEST_USER_ID, 7, nmemes_sent=20, retriever=TestRetriever(), random_seed=42
     )
     assert len(candidates) == 7
@@ -342,7 +356,7 @@ async def test_generate_below_100():
     async def es_ranked(self, user_id, limit=10, exclude_meme_ids=[], **kw):
         return [{"id": 13}, {"id": 14}]
 
-    class TestRetriever(CandidatesRetriever):
+    class TestRetriever(EngineTable):
         engine_map = {
             "best_uploaded_memes": best_uploaded_memes,
             "like_spread_and_recent_memes": like_spread_and_recent_memes,
@@ -352,7 +366,7 @@ async def test_generate_below_100():
             "es_ranked": es_ranked,
         }
 
-    candidates = await generate_recommendations(TEST_USER_ID, 10, 40, TestRetriever())
+    candidates = await _generate(TEST_USER_ID, 10, 40, TestRetriever())
     assert len(candidates) == 10
     # lr_smoothed is pinned at position 0
     assert candidates[0]["id"] in [7, 8]
@@ -380,7 +394,7 @@ async def test_generate_above_100():
     async def es_ranked(self, user_id, limit=10, exclude_meme_ids=[], **kw):
         return [{"id": 15}, {"id": 16}]
 
-    class TestRetriever(CandidatesRetriever):
+    class TestRetriever(EngineTable):
         engine_map = {
             "best_uploaded_memes": best_uploaded_memes,
             "like_spread_and_recent_memes": like_spread_and_recent_memes,
@@ -390,24 +404,22 @@ async def test_generate_above_100():
             "es_ranked": es_ranked,
         }
 
-    def capture_blend(candidates_dict, weights_dict, fixed_pos=None, limit=0, random_seed=None):
+    def capture_blend(candidates_dict, weights_dict, first, limit):
         nonlocal captured_weights
         captured_weights = weights_dict
         from src.recommendations.blender import blend
 
-        return blend(candidates_dict, weights_dict, fixed_pos, limit, random_seed)
+        return blend(candidates_dict, weights_dict, first, limit)
 
     with (
         patch("src.recommendations.pipeline.blend", side_effect=capture_blend),
     ):
-        candidates = await generate_recommendations(
-            TEST_USER_ID, 10, 200, TestRetriever(), random_seed=102
-        )
+        candidates = await _generate(TEST_USER_ID, 10, 200, TestRetriever(), random_seed=102)
 
     assert len(candidates) == 10
     # lr_smoothed is pinned at position 0
     assert candidates[0]["id"] in [7, 8, 9, 10]
-    assert captured_weights == dict(MATURE_BLEND_WEIGHTS)
+    assert captured_weights == plan_feed(200, 9, account_too_old=True).weights
 
 
 @pytest.mark.asyncio
@@ -418,7 +430,7 @@ async def test_moderator_mature_uses_default_weights():
     async def one_candidate(self, user_id, limit=10, exclude_meme_ids=[], **kw):
         return [{"id": 4, "recommended_by": "recently_liked"}]
 
-    class TestRetriever(CandidatesRetriever):
+    class TestRetriever(EngineTable):
         engine_map = {
             "best_uploaded_memes": one_candidate,
             "like_spread_and_recent_memes": one_candidate,
@@ -431,7 +443,7 @@ async def test_moderator_mature_uses_default_weights():
 
     captured_weights = None
 
-    def capture_blend(candidates_dict, weights_dict, fixed_pos=None, limit=0, random_seed=None):
+    def capture_blend(candidates_dict, weights_dict, first, limit):
         nonlocal captured_weights
         captured_weights = weights_dict
         return [{"id": 4, "recommended_by": "recently_liked"}]
@@ -449,12 +461,10 @@ async def test_moderator_mature_uses_default_weights():
         ),
         patch("src.recommendations.pipeline.blend", side_effect=capture_blend),
     ):
-        candidates = await generate_recommendations(
-            TEST_USER_ID, 1, 200, TestRetriever(), random_seed=102
-        )
+        candidates = await _generate(TEST_USER_ID, 1, 200, TestRetriever(), random_seed=102)
 
     assert candidates == [{"id": 4, "recommended_by": "recently_liked"}]
-    assert captured_weights == dict(MATURE_BLEND_WEIGHTS)
+    assert captured_weights == plan_feed(200, 9, account_too_old=True).weights
 
 
 @pytest.mark.asyncio
@@ -462,7 +472,7 @@ async def test_generate_empty_above_100():
     async def empty(self, user_id, limit=10, exclude_meme_ids=[], **kw):
         return []
 
-    class TestRetriever(CandidatesRetriever):
+    class TestRetriever(EngineTable):
         engine_map = {
             "best_uploaded_memes": empty,
             "like_spread_and_recent_memes": empty,
@@ -473,11 +483,11 @@ async def test_generate_empty_above_100():
         }
 
     # All engines empty → empty result
-    candidates = await generate_recommendations(TEST_USER_ID, 10, 200, TestRetriever())
+    candidates = await _generate(TEST_USER_ID, 10, 200, TestRetriever())
     assert len(candidates) == 0
 
     # Same for high meme count — no fallback engine anymore
-    candidates = await generate_recommendations(TEST_USER_ID, 10, 1200, TestRetriever())
+    candidates = await _generate(TEST_USER_ID, 10, 1200, TestRetriever())
     assert len(candidates) == 0
 
 
@@ -491,7 +501,7 @@ async def test_cold_start_all_empty():
     async def empty(self, user_id, limit=10, exclude_meme_ids=[], **kw):
         return []
 
-    class TestRetriever(CandidatesRetriever):
+    class TestRetriever(EngineTable):
         engine_map = {
             "cold_start_explore": empty,
             "cold_start_adapt": empty,
@@ -502,7 +512,7 @@ async def test_cold_start_all_empty():
         }
 
     for nmemes in [0, 3, 8, 12, 20, 25]:
-        candidates = await generate_recommendations(TEST_USER_ID, 10, nmemes, TestRetriever())
+        candidates = await _generate(TEST_USER_ID, 10, nmemes, TestRetriever())
         assert len(candidates) == 0, f"Expected empty at nmemes_sent={nmemes}"
 
 
@@ -539,7 +549,7 @@ def _growing_retriever_class():
     async def es_ranked(self, user_id, limit=10, exclude_meme_ids=[], **kw):
         return [{"id": 801, "recommended_by": "es_ranked"}]
 
-    class TestRetriever(CandidatesRetriever):
+    class TestRetriever(EngineTable):
         engine_map = {
             "cold_start_explore": cold_start_explore,
             "cold_start_adapt": cold_start_adapt,
@@ -560,7 +570,7 @@ async def test_gate_default_blocks_dormant_returner_from_cold_start():
     """Default config blocks nsessions>=2 low-sent users from cold_start engines."""
     retriever = _growing_retriever_class()()
     with _patch_user_info(nsessions=3, nmemes_sent=8):
-        candidates = await generate_recommendations(
+        candidates = await _generate(
             TEST_USER_ID, 10, nmemes_sent=8, retriever=retriever, random_seed=42
         )
 
@@ -579,7 +589,7 @@ async def test_gate_default_blocks_old_low_sent_user_from_cold_start():
         nmemes_sent=8,
         cold_start_account_too_old=True,
     ):
-        candidates = await generate_recommendations(
+        candidates = await _generate(
             TEST_USER_ID, 10, nmemes_sent=8, retriever=retriever, random_seed=42
         )
 
@@ -606,7 +616,7 @@ async def test_gate_default_blocks_realtime_second_session_even_when_cache_is_st
             return_value=stale_cached_state,
         ) as realtime_state,
     ):
-        candidates = await generate_recommendations(
+        candidates = await _generate(
             TEST_USER_ID, 10, nmemes_sent=26, retriever=retriever, random_seed=42
         )
 
@@ -626,7 +636,7 @@ async def test_gate_default_keeps_exact_30_day_low_sent_user_in_cold_start():
         nmemes_sent=8,
         cold_start_account_too_old=False,
     ):
-        candidates = await generate_recommendations(
+        candidates = await _generate(
             TEST_USER_ID, 10, nmemes_sent=8, retriever=retriever, random_seed=42
         )
 
@@ -638,9 +648,7 @@ async def test_gate_on_first_session_routes_to_cold_start_explore():
     """Gate on + nsessions<=1 + nmemes_sent<6 → cold_start_explore (Phase 1)."""
     retriever = _growing_retriever_class()()
     with _patch_user_info(nsessions=0, nmemes_sent=0):
-        candidates = await generate_recommendations(
-            TEST_USER_ID, 10, nmemes_sent=0, retriever=retriever
-        )
+        candidates = await _generate(TEST_USER_ID, 10, nmemes_sent=0, retriever=retriever)
     assert candidates[0]["recommended_by"] == "cold_start_explore"
 
 
@@ -649,9 +657,7 @@ async def test_gate_on_first_session_phase2_routes_to_cold_start_adapt():
     """Gate on + nsessions<=1 + 6<=nmemes_sent<16 → cold_start_adapt (Phase 2)."""
     retriever = _growing_retriever_class()()
     with _patch_user_info(nsessions=1, nmemes_sent=8):
-        candidates = await generate_recommendations(
-            TEST_USER_ID, 10, nmemes_sent=8, retriever=retriever
-        )
+        candidates = await _generate(TEST_USER_ID, 10, nmemes_sent=8, retriever=retriever)
     assert any(c["recommended_by"] == "cold_start_adapt" for c in candidates)
 
 
@@ -660,7 +666,7 @@ async def test_gate_on_dormant_returner_falls_through_to_growing_blender():
     """Gate on + nsessions>=2 + nmemes_sent<30 → growing-user blender, NO cold_start engines."""
     retriever = _growing_retriever_class()()
     with _patch_user_info(nsessions=3, nmemes_sent=12):
-        candidates = await generate_recommendations(
+        candidates = await _generate(
             TEST_USER_ID, 10, nmemes_sent=12, retriever=retriever, random_seed=42
         )
     sources = {c["recommended_by"] for c in candidates}
@@ -675,7 +681,7 @@ async def test_gate_on_mature_user_unchanged():
     """Gate on + mature user (nmemes_sent>=100) → blender_v2 path, untouched by gate."""
     retriever = _growing_retriever_class()()
     with _patch_user_info(nsessions=5, nmemes_sent=120):
-        candidates = await generate_recommendations(
+        candidates = await _generate(
             TEST_USER_ID, 10, nmemes_sent=120, retriever=retriever, random_seed=42
         )
     sources = {c["recommended_by"] for c in candidates}
@@ -696,9 +702,7 @@ async def test_gate_on_missing_nsessions_treated_as_zero():
             return_value=stale_info,
         ),
     ):
-        candidates = await generate_recommendations(
-            TEST_USER_ID, 10, nmemes_sent=4, retriever=retriever
-        )
+        candidates = await _generate(TEST_USER_ID, 10, nmemes_sent=4, retriever=retriever)
     assert candidates[0]["recommended_by"] == "cold_start_explore"
 
 
@@ -750,7 +754,7 @@ async def test_new_batch_avoids_sources_at_the_end_of_the_queue_and_is_logged():
             for i, s in fresh
         ]
 
-    class TestRetriever(CandidatesRetriever):
+    class TestRetriever(EngineTable):
         engine_map = {"cold_start_explore": explore}
 
     queue = "src.recommendations.meme_queue"
@@ -758,10 +762,8 @@ async def test_new_batch_avoids_sources_at_the_end_of_the_queue_and_is_logged():
         patch(f"{queue}.redis.get_all_memes_in_queue_by_key", AsyncMock(return_value=queued)),
         patch(f"{queue}.log_recommendation_batch", AsyncMock()) as log,
     ):
-        batch = await generate_recommendations(
-            TEST_USER_ID, 4, nmemes_sent=0, retriever=TestRetriever()
-        )
+        batch = await _generate(TEST_USER_ID, 4, nmemes_sent=0, retriever=TestRetriever())
 
     # without the tail the batch would start with source 1
     assert [m["meme_source_id"] for m in batch] == [9, 1, 2, 3]
-    assert log.await_args.kwargs == {"stage": "cold_start_1", "queue_len": 4, "candidates": batch}
+    assert log.await_args.args == (TEST_USER_ID, "cold_start_1", 4, batch)

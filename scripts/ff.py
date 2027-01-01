@@ -363,9 +363,8 @@ def channel_rules() -> dict:
     lift("src/crossposting/service.py", ["Post", "_LABELS_QUERY", "DUEL_FALLBACK_POLICY"], scope)
     lift("src/crossposting/scoring.py", ["SCORE_VERSION", "AB_ARMS", "AB_SINCE"], scope)
     scope["FALLBACK"] = scope["DUEL_FALLBACK_POLICY"]
-    names = ["_PICKED_QUERY", "_diff_se", "_posted_at", "duel_status", "duel_line"]
-    limits = ("HORIZON", "FIRST_LOOK", "SHIP_Z", "MIN_GAIN", "BROKEN_N", "EN_LOOK")
-    names += [f"DUEL_{name}" for name in limits]
+    limits = ("HORIZON", "FIRST_LOOK", "SHIP_Z", "MIN_GAIN", "BROKEN_N", "EN_LOOK", "MAX_IMBALANCE")
+    names = ["duel_gain", "duel_status", "duel_line", *(f"DUEL_{name}" for name in limits)]
     return lift("src/flows/crossposting/model_loop.py", names, scope)
 
 
@@ -379,19 +378,19 @@ def channel_report(weeks: int) -> tuple[dict[tuple[str, str], list[int]], list[s
     start = experiments.today() - dt.timedelta(days=7 * weeks)
     since = min(dt.datetime.combine(start, dt.time()), *rules["AB_SINCE"].values())
     queries = [bind(rules["_LABELS_QUERY"], channel=c, since=since) for c in CHANNELS]
-    queries += [bind(rules["_PICKED_QUERY"], channel=c, since=since) for c in rules["AB_ARMS"]]
-    found = [records(result) for result in many(queries)]
     weekly = defaultdict(list)
     posts = {}
-    for channel, rows in zip(CHANNELS, found, strict=False):
+    for channel, result in zip(CHANNELS, many(queries), strict=True):
         posts[channel] = [
             {
                 "meme_id": row["meme_id"],
                 "posted_at": dt.datetime.fromisoformat(row["posted_at"]),
                 "score_version": int(row["score_version"]) if row["score_version"] else None,
                 "f24": int(row["f24"]),
+                "policy": row["policy"],
+                "candidate_pool_size": row["candidate_pool_size"] or None,
             }
-            for row in rows
+            for row in records(result)
         ]
         for post in posts[channel]:
             week = (post["posted_at"].date() - start).days // 7
@@ -399,17 +398,8 @@ def channel_report(weeks: int) -> tuple[dict[tuple[str, str], list[int]], list[s
                 day = start + dt.timedelta(days=7 * week)
                 weekly[str(day), channel].append(post["f24"])
     duels = []
-    for channel, rows in zip(rules["AB_ARMS"], found[len(CHANNELS) :], strict=True):
-        picked = {row["meme_id"]: row for row in rows}
-        for post in posts[channel]:
-            pick = picked.get(post["meme_id"])
-            if pick is None:
-                continue
-            lag = post["posted_at"] - dt.datetime.fromisoformat(pick["decided_at"])
-            if dt.timedelta(0) <= lag <= dt.timedelta(hours=1):
-                post["policy"] = pick["policy"]
-                post["candidate_pool_size"] = pick["candidate_pool_size"] or None
-        line = rules["duel_line"](channel, sorted(posts[channel], key=rules["_posted_at"]))
+    for channel in rules["AB_ARMS"]:
+        line = rules["duel_line"](channel, posts[channel])
         duels.append(f"{channel} since {rules['AB_SINCE'][channel]:%Y-%m-%d}: {line}")
     return weekly, duels
 

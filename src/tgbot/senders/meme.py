@@ -47,13 +47,12 @@ async def send_meme_to_user(
     """
     user_info = await get_user_info(user_id)
     meme.recommended_by = recommended_by or meme.recommended_by
-    prepared = prepare_meme_delivery(
+    meme.caption, reply_markup = prepare_meme_delivery(
         user_id=user_id, meme=meme, user_info=user_info, reaction_context=reaction_context
     )
-    meme.caption = prepared.caption
     if on_sending is not None:
         await on_sending()
-    sent = await send_new_message_with_meme(bot, user_id, meme, prepared.reply_markup)
+    sent = await send_new_message_with_meme(bot, user_id, meme, reply_markup)
     if sent is None:
         return None
 

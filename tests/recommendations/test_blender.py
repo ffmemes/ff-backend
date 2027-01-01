@@ -1,3 +1,5 @@
+import random
+
 import pytest
 
 from src.recommendations.blender import blend, space_by_source
@@ -19,7 +21,7 @@ def test_blender_few_candidates():
         "engine_2": 1,
     }
 
-    res = blend(candidates_dict, weights_dict)
+    res = blend(candidates_dict, weights_dict, None, 10)
     assert len(res) == 4
 
 
@@ -40,7 +42,7 @@ def test_blender_item_intersection_and_zero_weight():
         "engine_2": 0,
     }
 
-    res = blend(candidates_dict, weights_dict)
+    res = blend(candidates_dict, weights_dict, None, 10)
     assert len(res) == 4
     assert res[0]["id"] == 1
     assert res[1]["id"] == 2
@@ -67,7 +69,8 @@ def test_blender_stats_test():
     engine_1_cnt = 0
     n_iter = 10000
     for i in range(n_iter):
-        res = blend(candidates_dict, weights_dict, random_seed=(i + 10000))
+        random.seed(i + 10000)
+        res = blend(candidates_dict, weights_dict, None, 10)
         if res[0]["id"] == 1:
             engine_1_cnt += 1
     assert abs(engine_1_cnt / n_iter - 0.25) < 0.01
@@ -89,9 +92,7 @@ def test_blender_fixed_pos():
         "engine_2": 1,
     }
 
-    fixed_pos = {0: "engine_1"}
-
-    res = blend(candidates_dict, weights_dict, fixed_pos=fixed_pos, random_seed=42)
+    res = blend(candidates_dict, weights_dict, first="engine_1", limit=10)
     assert res[0]["id"] == 1
 
 
@@ -111,7 +112,7 @@ def test_blender_limit():
         "engine_2": 1,
     }
 
-    res = blend(candidates_dict, weights_dict, limit=2)
+    res = blend(candidates_dict, weights_dict, None, limit=2)
     assert len(res) == 2
 
 
@@ -127,14 +128,15 @@ def test_blender_skips_duplicate_heads_without_mutating_inputs():
         ],
     }
     weights_dict = {
-        "engine_1": 1,
+        "engine_1": 0,
         "engine_2": 1,
     }
 
     res = blend(
         candidates_dict,
         weights_dict,
-        fixed_pos={0: "engine_1", 1: "engine_2"},
+        first="engine_1",
+        limit=10,
     )
 
     assert [item["id"] for item in res] == [1, 3, 2]
@@ -143,7 +145,8 @@ def test_blender_skips_duplicate_heads_without_mutating_inputs():
 
 def _sources(sources, tail=(), limit=None):
     candidates = [{"id": i, "meme_source_id": source} for i, source in enumerate(sources)]
-    spaced = space_by_source(candidates, tail, len(candidates) if limit is None else limit)
+    ahead = [{"meme_source_id": source} for source in tail]
+    spaced = space_by_source(candidates, ahead, len(candidates) if limit is None else limit)
     return [item["meme_source_id"] for item in spaced], [item["id"] for item in spaced]
 
 

@@ -14,13 +14,13 @@ User reacts -> handle_reaction() -> update_user_meme_reaction()
 ```
 
 Key files:
-- [`src/recommendations/candidates.py`](../src/recommendations/candidates.py) — every SQL query that picks memes, registered in `CandidatesRetriever.engine_map`
+- [`src/recommendations/candidates.py`](../src/recommendations/candidates.py) — every SQL query that picks memes, registered in `ENGINES`
 - [`src/recommendations/blender.py`](../src/recommendations/blender.py) — weighted random sampling
-- [`src/recommendations/pipeline.py`](../src/recommendations/pipeline.py) — `build_batch(request, retriever)`: the next memes for one user
+- [`src/recommendations/pipeline.py`](../src/recommendations/pipeline.py) — `build_batch(Batch(...))`: the next memes for one user
 - [`src/recommendations/meme_queue.py`](../src/recommendations/meme_queue.py) — Redis queue adapter and refill lock
 - [`src/recommendations/service.py`](../src/recommendations/service.py) — reaction persistence, reaction_exists check
 
-## Engines (current, as of `candidates.py` engine_map)
+## Engines (current, as of `ENGINES` in `candidates.py`)
 
 | Engine | What it does |
 |--------|-------------|
@@ -38,7 +38,7 @@ Key files:
 
 Removed engines: `fast_dopamine`, `classic`, `multiply_all_scores`, `selected_sources_240513`, `less_seen_meme_and_source`, `low_sent_pool` (for non-moderators). See `experiment-2026-03-14` (archived).
 
-To add an engine: write the query in `candidates.py`, add it to `engine_map` and give it a weight in `src/feed_turn/planner.py`. An engine must leave out memes the user has seen and `exclude_meme_ids`, and return `meme_source_id`; use `_unseen_memes_query()`, it does both. `CandidatesRetriever` is the only part of the pipeline that tests replace.
+To add an engine: write the query in `candidates.py`, add it to `ENGINES` and give it a weight in `src/feed_turn/planner.py`. An engine must leave out memes the user has seen and `exclude_meme_ids`, and return `meme_source_id`; use `_unseen_memes_query()`, it does both. Tests replace only `fetch_candidates`, the `fetch` argument of `build_batch`.
 
 ## User Maturity Stages
 
@@ -46,10 +46,12 @@ To add an engine: write the query in `candidates.py`, add it to `engine_map` and
 |-------|---------|---------|--------|
 | Cold start | nmemes_sent < 30 | 3-phase adaptive with text-light guards: explore/adapt/fallback avoid OCR text above 30 words | [`pipeline.py`](../src/recommendations/pipeline.py) |
 | Growing | 30-100 | `lr_smoothed`-led blend (see `src/feed_turn/planner.py`) | [`pipeline.py`](../src/recommendations/pipeline.py) |
-| Mature | 100+ | `MATURE_BLEND_WEIGHTS` blend (`src/feed_turn/planner.py`) | [`pipeline.py`](../src/recommendations/pipeline.py) |
+| Mature | 100+ | `mature` blend (`src/feed_turn/planner.py`) | [`pipeline.py`](../src/recommendations/pipeline.py) |
 | Moderator/Admin | user_type check | Up to 75% `low_sent_pool`: unseen memes, then memes with likes >= dislikes, under 10 reactions. One skip on an unseen meme removes it. At most 4 memes of one source among the candidates. The rest is the regular feed (by maturity) | [`pipeline.py`](../src/recommendations/pipeline.py) |
 
-`fixed_pos={0: "lr_smoothed"}` asks for `lr_smoothed` in the first position in blended mode.
+`first="lr_smoothed"` asks for `lr_smoothed` in the first position in blended mode.
+
+`cold_start_explore_guarded` and `cold_start_adapt_guarded` are the same engines without the weakest sources, for memes 2 to 10 of a new user. `text_light_lr_smoothed_sent_10` is the fallback for cold start: only memes sent at least 10 times, stored as `text_light_lr_smoothed`.
 
 ## Source spacing
 
@@ -63,7 +65,7 @@ A source comes back only after `SOURCE_GAP = 3` memes from other sources. `space
 
 ## Diagnostics
 
-Every batch writes one structured log line, `recommendation batch diagnostics`: stage, batch and queue size, duration, failed and empty engines, fallback used. It is a warning when the batch or an engine failed.
+Every batch writes one structured log line, `recommendation batch diagnostics`: stage, batch and queue size, duration, failed and empty engines, fallback used. It is a warning when an engine failed.
 
 ## Known Bugs
 

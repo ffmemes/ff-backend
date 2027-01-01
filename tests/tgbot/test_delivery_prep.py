@@ -22,15 +22,12 @@ def test_prepare_meme_delivery_builds_keyboard_and_caption(monkeypatch):
     monkeypatch.setattr(delivery, "get_random_emoji", lambda: "⭐")
     monkeypatch.setattr(delivery, "get_meme_share_link", lambda user_id, meme_id: "link")
 
-    prepared = delivery.prepare_meme_delivery(
+    caption, reply_markup = delivery.prepare_meme_delivery(
         user_id=1001,
         meme=meme,
         user_info=user_info,
         reaction_context="onboard",
     )
 
-    assert (
-        prepared.caption
-        == 'hello &amp; &lt;b&gt;\n\n⭐ <i><a href="link">Fast Food Memes</a></i> #42'
-    )
-    assert prepared.reply_markup is keyboard
+    assert caption == 'hello &amp; &lt;b&gt;\n\n⭐ <i><a href="link">Fast Food Memes</a></i> #42'
+    assert reply_markup is keyboard

@@ -7,15 +7,11 @@ from telegram.error import BadRequest, NetworkError
 from src.storage.constants import MemeType
 from src.storage.schemas import MemeData
 from src.tgbot.senders import meme as meme_sender
-from src.tgbot.senders.delivery import PreparedMemeDelivery
 from src.tgbot.senders.meme import edit_last_message_with_meme, send_new_message_with_meme
 
 
-def _prepared_delivery() -> PreparedMemeDelivery:
-    return PreparedMemeDelivery(
-        caption="<b>caption</b>",
-        reply_markup=object(),  # type: ignore[arg-type]
-    )
+def _prepared_delivery() -> tuple[str, object]:
+    return "<b>caption</b>", object()
 
 
 def _meme() -> MemeData:

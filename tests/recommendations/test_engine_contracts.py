@@ -19,7 +19,7 @@ from tests.factories import (
 )
 
 from src.database import engine, fetch_one
-from src.recommendations.candidates import CandidatesRetriever
+from src.recommendations.candidates import ENGINES, fetch_candidates
 from src.recommendations.service import log_recommendation_batch
 
 USER_ID = 10001
@@ -120,11 +120,8 @@ ALL_TESTABLE_ENGINES = ENGINES_LEFT_JOIN_UMSS + ENGINES_INNER_JOIN_UMSS
 COLD_START_ENGINES = ["cold_start_explore", "cold_start_adapt"]
 
 
-retriever = CandidatesRetriever()
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize("engine_name", CandidatesRetriever.engine_map)
+@pytest.mark.parametrize("engine_name", ENGINES)
 async def test_every_engine_offers_only_memes_the_feed_may_show(base_data, engine_name):
     not_for_user = {10009, 10010, 10011, 10012}  # duplicate, other language, liked, just sent
     async with engine.connect() as conn:
@@ -139,7 +136,7 @@ async def test_every_engine_offers_only_memes_the_feed_may_show(base_data, engin
             )
         await conn.commit()
 
-    offered = await retriever.get_candidates(engine_name, USER_ID, limit=50)
+    offered = await fetch_candidates(engine_name, USER_ID, limit=50)
     ids = [r["id"] for r in offered]
     assert len(ids) > 1
     assert not not_for_user & set(ids)
@@ -147,10 +144,10 @@ async def test_every_engine_offers_only_memes_the_feed_may_show(base_data, engin
         assert r["recommended_by"]
         assert {"type", "telegram_file_id", "nlikes", "meme_source_id"} <= set(r)
 
-    queued = await retriever.get_candidates(engine_name, USER_ID, 50, exclude_mem_ids=ids[:1])
+    queued = await fetch_candidates(engine_name, USER_ID, 50, exclude_meme_ids=ids[:1])
     assert queued
     assert ids[0] not in {r["id"] for r in queued}
-    assert len(await retriever.get_candidates(engine_name, USER_ID, limit=1)) == 1
+    assert len(await fetch_candidates(engine_name, USER_ID, limit=1)) == 1
 
 
 @pytest.mark.asyncio
@@ -165,7 +162,7 @@ async def test_excludes_memes_sent_long_ago(base_data, engine_name):
             )
         )
         await conn.commit()
-    before = await retriever.get_candidates(engine_name, USER_ID, limit=50)
+    before = await fetch_candidates(engine_name, USER_ID, limit=50)
     seen, *unseen = [r["id"] for r in before]
     async with engine.connect() as conn:
         await create_reaction(
@@ -173,7 +170,7 @@ async def test_excludes_memes_sent_long_ago(base_data, engine_name):
         )
         await conn.commit()
 
-    after = await retriever.get_candidates(engine_name, USER_ID, limit=50)
+    after = await fetch_candidates(engine_name, USER_ID, limit=50)
     assert {r["id"] for r in after} == set(unseen)
 
 
@@ -183,14 +180,14 @@ async def test_memes_that_get_shared_go_first(base_data, engine_name):
     async with engine.connect() as conn:
         await conn.execute(text("UPDATE meme_stats SET engagement_score = 0.5"))
         await conn.commit()
-        before = await retriever.get_candidates(engine_name, USER_ID, limit=50)
+        before = await fetch_candidates(engine_name, USER_ID, limit=50)
         last = before[-1]["id"]
         await conn.execute(
             text("UPDATE meme_stats SET share_weight = 1.2 WHERE meme_id = :id"), {"id": last}
         )
         await conn.commit()
 
-    after = await retriever.get_candidates(engine_name, USER_ID, limit=50)
+    after = await fetch_candidates(engine_name, USER_ID, limit=50)
     assert len(after) > 1
     assert after[0]["id"] == last
 
@@ -202,14 +199,14 @@ async def test_share_weight_does_not_push_down_a_meme_with_a_negative_score(base
         await conn.execute(text("UPDATE meme_stats SET share_weight = 2 WHERE meme_id = 10001"))
         await conn.commit()
 
-    results = await retriever.get_candidates("lr_smoothed", USER_ID, limit=50)
+    results = await fetch_candidates("lr_smoothed", USER_ID, limit=50)
     assert results[0]["id"] == 10001
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("engine_name", ALL_TESTABLE_ENGINES)
 async def test_has_correct_recommended_by(base_data, engine_name):
-    results = await retriever.get_candidates(engine_name, USER_ID, limit=50)
+    results = await fetch_candidates(engine_name, USER_ID, limit=50)
     if len(results) == 0:
         pytest.skip(f"{engine_name} returned no results (expected for some engines)")
     for r in results:
@@ -222,7 +219,7 @@ async def test_has_correct_recommended_by(base_data, engine_name):
 
 @pytest.mark.asyncio
 async def test_best_uploaded_memes_only_from_user_upload_source(base_data):
-    results = await retriever.get_candidates("best_uploaded_memes", USER_ID, limit=50)
+    results = await fetch_candidates("best_uploaded_memes", USER_ID, limit=50)
     assert len(results) > 0
     for r in results:
         assert r["id"] in range(10006, 10009), (
@@ -233,7 +230,7 @@ async def test_best_uploaded_memes_only_from_user_upload_source(base_data):
 @pytest.mark.asyncio
 async def test_goat_returns_results_with_user_source_stats(base_data):
     """User 10001 has user_meme_source_stats -> goat returns memes."""
-    results = await retriever.get_candidates("goat", USER_ID, limit=50)
+    results = await fetch_candidates("goat", USER_ID, limit=50)
     assert len(results) > 0
     for r in results:
         assert r["recommended_by"] == "goat"
@@ -244,7 +241,7 @@ async def test_goat_returns_results_with_user_source_stats(base_data):
 @pytest.mark.asyncio
 async def test_goat_empty_without_user_source_stats(base_data):
     """User 10004 has no user_meme_source_stats -> goat is empty."""
-    results = await retriever.get_candidates("goat", 10004, limit=50)
+    results = await fetch_candidates("goat", 10004, limit=50)
     assert len(results) == 0
 
 
@@ -271,7 +268,7 @@ async def test_recently_liked_with_likes(base_data):
             sent_at=recent - timedelta(days=400),
         )
         await conn.commit()
-        results = await retriever.get_candidates("recently_liked", USER_ID, limit=50)
+        results = await fetch_candidates("recently_liked", USER_ID, limit=50)
         assert [r["id"] for r in results] == [10004, 10002]
 
         # 10002 is older: only a shared meme passes a newer one, a rarely forwarded one waits
@@ -286,7 +283,7 @@ async def test_recently_liked_with_likes(base_data):
                     {"w": weight, "id": meme_id},
                 )
             await conn.commit()
-            results = await retriever.get_candidates("recently_liked", USER_ID, limit=50)
+            results = await fetch_candidates("recently_liked", USER_ID, limit=50)
             assert [r["id"] for r in results] == expected
 
 
@@ -299,7 +296,7 @@ async def test_engine_with_no_matching_language(base_data):
         await conn.commit()
 
     # All our test memes are 'ru' (except 10010 which is 'en' but is from telegram source)
-    results = await retriever.get_candidates("lr_smoothed", 10005, limit=50)
+    results = await fetch_candidates("lr_smoothed", 10005, limit=50)
     ru_memes = {r["id"] for r in results if r["id"] in range(10001, 10009)}
     assert len(ru_memes) == 0
 
@@ -318,7 +315,7 @@ async def test_engine_with_all_memes_seen(base_data):
             )
         await conn.commit()
 
-    results = await retriever.get_candidates("lr_smoothed", USER_ID, limit=50)
+    results = await fetch_candidates("lr_smoothed", USER_ID, limit=50)
     # All ok memes (10001-10008) are now reacted, only meme 10010 (wrong lang) left
     ok_meme_ids = set(range(10001, 10009))
     returned_ok = {r["id"] for r in results} & ok_meme_ids
@@ -328,7 +325,7 @@ async def test_engine_with_all_memes_seen(base_data):
 @pytest.mark.asyncio
 async def test_cold_start_adapt_starts_with_two_memes_per_source(base_data):
     """USER_ID liked SOURCE_TELEGRAM, whose five memes used to fill the top of the list."""
-    results = await retriever.get_candidates("cold_start_adapt", USER_ID, limit=50)
+    results = await fetch_candidates("cold_start_adapt", USER_ID, limit=50)
 
     sources = [r["meme_source_id"] for r in results]
     assert sources[:4].count(SOURCE_TELEGRAM) == 2
