@@ -9,7 +9,6 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from http import HTTPStatus
 from math import inf
-from typing import Literal
 
 import httpx
 from redis.exceptions import RedisError
@@ -113,18 +112,25 @@ class MemeFailed:
     reason: str
 
 
+MODEL_REST = "openrouter:free_model_cooldown:{account}:{model}"
+MODEL_REST_FOR_ALL = "openrouter:free_model_cooldown:global:{model}"
+KEY_REST = "openrouter:free_key_cooldown:{account}"
+
+
 @dataclass(frozen=True, slots=True)
 class ModelFailure:
     metric: str
     cooldown: int = 0
-    rests: Literal["model", "model for every key", "key"] = "model"
+    rests: tuple[str, ...] = (MODEL_REST,)
     passes: bool = False
     detail: str = ""
 
 
 HTTP_FAILURES: dict[int, ModelFailure] = {
-    HTTPStatus.UNAUTHORIZED: ModelFailure("unauthorized", LONG_COOLDOWN_SECONDS, "key"),
-    HTTPStatus.PAYMENT_REQUIRED: ModelFailure("quota_exhausted", LONG_COOLDOWN_SECONDS, "key"),
+    HTTPStatus.UNAUTHORIZED: ModelFailure("unauthorized", LONG_COOLDOWN_SECONDS, (KEY_REST,)),
+    HTTPStatus.PAYMENT_REQUIRED: ModelFailure(
+        "quota_exhausted", LONG_COOLDOWN_SECONDS, (KEY_REST,)
+    ),
     HTTPStatus.FORBIDDEN: ModelFailure("forbidden", LONG_COOLDOWN_SECONDS),
     HTTPStatus.NOT_FOUND: ModelFailure("forbidden", LONG_COOLDOWN_SECONDS),
 }
@@ -153,18 +159,8 @@ def get_configured_openrouter_keys() -> tuple[OpenRouterKey, ...]:
     )
 
 
-def _spend_limit_used_up(limit: object, remaining: object) -> bool:
-    """``limit=0, limit_remaining=0`` means no paid credit, and free models still work."""
-    return (
-        isinstance(limit, int | float)
-        and isinstance(remaining, int | float)
-        and limit > 0 >= remaining
-    )
-
-
-def _daily_budget(total_credits: object) -> int:
-    paid = isinstance(total_credits, int | float) and total_credits >= PAID_TIER_CREDITS
-    return DAILY_BUDGET if paid else FREE_TIER_DAILY_BUDGET
+def _number(value: object, default: float) -> float:
+    return value if isinstance(value, int | float) else default
 
 
 def _response_data(response: httpx.Response) -> dict[str, object]:
@@ -173,7 +169,7 @@ def _response_data(response: httpx.Response) -> dict[str, object]:
 
 
 async def _check_key(key: OpenRouterKey, log: Log) -> OpenRouterKey | None:
-    """None for an unusable key. An unavailable check keeps the key, so OCR goes on."""
+    """None for a refused or spent key. An unavailable check keeps the key, so OCR goes on."""
     headers = {"Authorization": f"Bearer {key.secret}"}
     async with httpx.AsyncClient(timeout=10.0, headers=headers) as client:
         try:
@@ -185,7 +181,7 @@ async def _check_key(key: OpenRouterKey, log: Log) -> OpenRouterKey | None:
         except (httpx.HTTPError, ValueError, LookupError) as e:
             log.warning("OpenRouter %s key health check unavailable: %r", key.label, e)
             return key
-        if _spend_limit_used_up(account.get("limit"), account.get("limit_remaining")):
+        if _number(account.get("limit"), 0) > 0 >= _number(account.get("limit_remaining"), 1):
             log.error("OpenRouter %s key spend limit exhausted.", key.label)
             return None
         try:
@@ -195,10 +191,11 @@ async def _check_key(key: OpenRouterKey, log: Log) -> OpenRouterKey | None:
             credit = None
 
     owner = account.get("creator_user_id")
+    has_credit = _number(credit, 0) >= PAID_TIER_CREDITS
     checked = replace(
         key,
         account_id=key.account_id if owner is None else _digest(str(owner)),
-        daily_budget=_daily_budget(credit),
+        daily_budget=DAILY_BUDGET if has_credit else FREE_TIER_DAILY_BUDGET,
     )
     log.info("OpenRouter key health ok: %s, daily budget %d", key.label, checked.daily_budget)
     return checked
@@ -295,17 +292,19 @@ async def _count(key: OpenRouterKey, model_id: str, outcome: str) -> None:
             await pipe.execute()
 
 
-async def _cooldown_left(*names: str) -> int:
+async def _rest_left(key: OpenRouterKey, model_id: str, *rests: str) -> int:
+    names = [rest.format(account=key.account_id, model=model_id) for rest in rests]
     try:
         return max(0, *[int(await redis_client.ttl(name)) for name in names])
     except RedisError:
         return 0
 
 
-async def _cool_down(seconds: int, reason: str, *names: str) -> None:
+async def _start_rest(key: OpenRouterKey, model_id: str, failure: ModelFailure) -> None:
     with suppress(RedisError):
-        for name in names:
-            await redis_client.set(name, reason, ex=seconds)
+        for rest in failure.rests if failure.cooldown else ():
+            name = rest.format(account=key.account_id, model=model_id)
+            await redis_client.set(name, failure.metric, ex=failure.cooldown)
 
 
 def _rate_limit_cooldown(response: httpx.Response) -> int:
@@ -328,7 +327,8 @@ def _http_failure(response: httpx.Response) -> ModelFailure:
     status = response.status_code
     if status == HTTPStatus.TOO_MANY_REQUESTS:
         cooldown = _rate_limit_cooldown(response)
-        return ModelFailure("rate_limited", cooldown, "model for every key", passes=True)
+        rests = (MODEL_REST, MODEL_REST_FOR_ALL)
+        return ModelFailure("rate_limited", cooldown, rests, passes=True)
     if status >= HTTPStatus.INTERNAL_SERVER_ERROR:
         return _transient_failure(f"http_{status}")
     return HTTP_FAILURES.get(status, ModelFailure(f"http_{status}"))
@@ -428,15 +428,12 @@ async def call_openrouter_vision(
 
     async with httpx.AsyncClient(timeout=30.0) as client:
         for key in await _rotate_openrouter_keys(keys):
-            key_rest = f"openrouter:free_key_cooldown:{key.account_id}"
-            if await _cooldown_left(key_rest):
+            if await _rest_left(key, "", KEY_REST):
                 continue
             for model_id in VISION_MODELS:
                 if not model_id.endswith(":free"):
                     raise ValueError(f"Refusing non-free OpenRouter model: {model_id}")
-                model_rest = f"openrouter:free_model_cooldown:{key.account_id}:{model_id}"
-                shared_rest = f"openrouter:free_model_cooldown:global:{model_id}"
-                if wait := await _cooldown_left(model_rest, shared_rest):
+                if wait := await _rest_left(key, model_id, MODEL_REST, MODEL_REST_FOR_ALL):
                     waits.append(wait)
                     continue
                 if time.monotonic() > deadline - MODEL_CALL_SECONDS:
@@ -453,18 +450,12 @@ async def call_openrouter_vision(
 
                 log.warning("Model %s: %s %s", model_id, answer.metric, answer.detail)
                 await _count(key, model_id, answer.metric)
-                if answer.cooldown:
-                    rests = {
-                        "model": (model_rest,),
-                        "model for every key": (model_rest, shared_rest),
-                        "key": (key_rest,),
-                    }
-                    await _cool_down(answer.cooldown, answer.metric, *rests[answer.rests])
+                await _start_rest(key, model_id, answer)
                 if answer.passes:
                     waits.append(answer.cooldown)
                 if answer.metric == "quota_exhausted":
                     stop_reason = "HTTP 402, the balance is likely below $0: top it up"
-                if answer.rests == "key":
+                if answer.rests == (KEY_REST,):
                     break
 
     if stop_reason:

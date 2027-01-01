@@ -14,19 +14,10 @@ from telegram import Update
 
 logger = logging.getLogger(__name__)
 
-SENSITIVE_KEY_PARTS = (
-    "api_key",
-    "authorization",
-    "database_url",
-    "dsn",
-    "hash",
-    "openai",
-    "openrouter",
-    "password",
-    "redis_url",
-    "secret",
-    "session",
-    "token",
+SENSITIVE_KEY = re.compile(
+    "api_key|authorization|database_url|dsn|hash|openai|openrouter|password|redis_url|secret"
+    "|session|token",
+    re.IGNORECASE,
 )
 UPDATE_TYPES = (
     "message edited_message callback_query inline_query chosen_inline_result "
@@ -69,7 +60,7 @@ def _redact(node: object) -> None:
         for key in PRIVATE_EVENT_KEYS & node.keys():
             del node[key]
         for key, value in node.items():
-            if _is_sensitive_key(key):
+            if SENSITIVE_KEY.search(key):
                 node[key] = "[Filtered]"
             elif isinstance(value, str) and key in FREE_TEXT_EVENT_KEYS:
                 node[key] = _scrub_text(value)
@@ -80,7 +71,7 @@ def _redact(node: object) -> None:
 def before_send_log(log: Log, _hint: Hint) -> Log:
     attributes = log["attributes"]
     for key, value in attributes.items():
-        if _is_sensitive_key(key) or key.lower().startswith("sentry.message.parameter."):
+        if SENSITIVE_KEY.search(key) or key.lower().startswith("sentry.message.parameter."):
             attributes[key] = "[Filtered]"
         elif isinstance(value, str):
             attributes[key] = _scrub_text(value)
@@ -213,7 +204,7 @@ def sentry_log_extra(
         f"ff_{key}": _clean_scalar(value)
         for key, value in (flat | values).items()
         if (value is None or isinstance(value, Enum | str | int | float))
-        and not _is_sensitive_key(key)
+        and not SENSITIVE_KEY.search(key)
     }
 
 
@@ -242,7 +233,7 @@ def _capture(
 
 def _clean_context(context: dict[str, object]) -> dict[str, object]:
     return {
-        key: "[Filtered]" if _is_sensitive_key(key) else _clean_scalar(value)
+        key: "[Filtered]" if SENSITIVE_KEY.search(key) else _clean_scalar(value)
         for key, value in context.items()
         if key not in RAW_FILE_ID_KEYS
     }
@@ -264,7 +255,3 @@ def _scrub_text(text: str) -> str:
 
 def _shorten(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + "...[truncated]"
-
-
-def _is_sensitive_key(key: str) -> bool:
-    return any(part in key.lower() for part in SENSITIVE_KEY_PARTS)
