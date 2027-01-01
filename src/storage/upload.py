@@ -14,7 +14,7 @@ from src.observability.sentry import (
     sentry_log_extra,
 )
 from src.storage.constants import MemeStatus, MemeType
-from src.storage.deduplication import find_duplicate_by_file_id
+from src.storage.deduplication.finder import find_duplicate_by_file_id
 from src.storage.deduplication.image_hash import dhash
 from src.storage.meme_status import set_meme_status
 from src.storage.parsers.constants import USER_AGENT
@@ -25,9 +25,8 @@ logger = logging.getLogger(__name__)
 
 async def download_meme_content_file(
     url: AnyHttpUrl,
-    timeout: float = 20.0,
 ) -> bytes | None:
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=20.0) as client:
         try:
             response = await client.get(
                 url,
@@ -76,7 +75,7 @@ async def _image_hash(meme_id: int, meme_type: MemeType, content: bytes, media: 
 async def _upload_meme_content_to_tg(
     meme_id: int,
     meme_type: MemeType,
-    content: bytes,  # ??
+    content: bytes,
 ) -> dict[str, Any] | None:
     file_id = None
     media = None
@@ -127,27 +126,18 @@ async def _upload_meme_content_to_tg(
 
     image_hash = await _image_hash(meme_id, meme_type, content, media)
 
-    # Check if this file_id already exists before the meme reaches recommendations.
     duplicate_of = await find_duplicate_by_file_id(meme_id, file_id)
+    status = MemeStatus.CREATED
+    columns: dict[str, object] = {"telegram_file_id": file_id, "image_hash": image_hash}
     if duplicate_of:
         logging.info(
             "Meme %s is a file_id duplicate of meme %s, marking as duplicate.",
             meme_id,
             duplicate_of,
         )
-        meme = await set_meme_status(
-            meme_id,
-            MemeStatus.DUPLICATE,
-            telegram_file_id=file_id,
-            duplicate_of=duplicate_of,
-            image_hash=image_hash,
-        )
-    else:
-        meme = await set_meme_status(
-            meme_id, MemeStatus.CREATED, telegram_file_id=file_id, image_hash=image_hash
-        )
-
-    return meme
+        status = MemeStatus.DUPLICATE
+        columns["duplicate_of"] = duplicate_of
+    return await set_meme_status(meme_id, status, **columns)
 
 
 async def upload_meme_content_to_tg(
@@ -156,9 +146,6 @@ async def upload_meme_content_to_tg(
     *,
     observability_context: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    # just a wrapper to handle retries
-
-    meme_result = None
     max_attempts = 3
     content_size = len(content)
     for attempt in range(1, max_attempts + 1):
@@ -168,7 +155,7 @@ async def upload_meme_content_to_tg(
                 meme_type=meme["type"],
                 content=content,
             )
-            if meme_result and meme_result.get("telegram_file_id"):
+            if meme_result:
                 return meme_result
         except RetryAfter as e:
             logger.warning(
@@ -211,7 +198,7 @@ async def upload_meme_content_to_tg(
             await set_meme_status(meme["id"], MemeStatus.BROKEN_CONTENT_LINK)
             return None
 
-        await asyncio.sleep(3)  # flood control
+        await asyncio.sleep(3)
 
     logger.warning(
         "Meme failed to upload to Telegram after retries",

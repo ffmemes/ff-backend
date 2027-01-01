@@ -5,10 +5,8 @@ from prefect import flow, get_run_logger
 from src.flows.hooks import notify_telegram_on_failure
 from src.storage import ads
 from src.storage.constants import MemeStatus
-from src.storage.deduplication import (
-    deduplicate_pending_meme,
-    sweep_file_id_duplicates,
-)
+from src.storage.deduplication.policies import deduplicate_pending_meme
+from src.storage.deduplication.sweep import sweep_file_id_duplicates
 from src.storage.etl import (
     etl_memes_from_raw_telegram_posts,
     etl_memes_from_raw_vk_posts,

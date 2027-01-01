@@ -1,5 +1,4 @@
 from collections.abc import Collection
-from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -11,41 +10,21 @@ from src.storage.deduplication.models import DuplicateResolution
 from src.storage.meme_status import move_locked_meme
 
 
-async def _fetch_one(
-    conn: AsyncConnection,
-    query,
-    params: dict[str, Any] | None = None,
-) -> dict[str, Any] | None:
-    result = await conn.execute(query, params or {})
-    row = result.first()
-    return row._asdict() if row is not None else None
-
-
-async def _count(
-    conn: AsyncConnection,
-    query,
-    params: dict[str, Any],
-    field: str,
-) -> int:
-    row = await _fetch_one(conn, query, params)
-    return int(row[field]) if row else 0
-
-
 async def _canonical_original_id(conn: AsyncConnection, meme_id: int) -> int:
     """Follow duplicate_of links so new duplicates point at a real original."""
     current_id = meme_id
     seen = {meme_id}
 
     while True:
-        row = await _fetch_one(
-            conn,
-            text("SELECT id, duplicate_of FROM meme WHERE id = :meme_id FOR UPDATE"),
+        result = await conn.execute(
+            text("SELECT duplicate_of FROM meme WHERE id = :meme_id FOR UPDATE"),
             {"meme_id": current_id},
         )
-        if not row or row["duplicate_of"] is None:
+        duplicate_of = result.scalar_one_or_none()
+        if duplicate_of is None:
             return current_id
 
-        current_id = row["duplicate_of"]
+        current_id = duplicate_of
         if current_id in seen:
             raise ValueError("Existing cycle in meme duplicate links")
         seen.add(current_id)
@@ -58,11 +37,8 @@ async def resolve_duplicate(
     reason: str,
 ) -> DuplicateResolution:
     """Mark a meme as duplicate and move all safe reaction history to the original."""
-    resolution = await _resolve_duplicate(
-        dupe_id,
-        original_id,
-        reason=reason,
-        allowed_dupe_statuses=None,
+    resolution = await resolve_duplicate_if_current_status(
+        dupe_id, original_id, reason=reason, allowed_dupe_statuses=None
     )
     assert resolution is not None
     return resolution
@@ -73,40 +49,19 @@ async def resolve_duplicate_if_current_status(
     original_id: int,
     *,
     reason: str,
-    allowed_dupe_statuses: Collection[str],
-    prefer_canonical: bool = False,
-) -> DuplicateResolution | None:
-    """Resolve only if the dupe still has one of the expected current statuses."""
-    return await _resolve_duplicate(
-        dupe_id,
-        original_id,
-        reason=reason,
-        allowed_dupe_statuses=allowed_dupe_statuses,
-        prefer_canonical=prefer_canonical,
-    )
-
-
-async def _resolve_duplicate(
-    dupe_id: int,
-    original_id: int,
-    *,
-    reason: str,
     allowed_dupe_statuses: Collection[str] | None,
     prefer_canonical: bool = False,
 ) -> DuplicateResolution | None:
-    """Mark a meme as duplicate and move all safe reaction history to the original."""
+    """The same, but only while the dupe has one of the expected statuses (None: any)."""
 
     async def _resolve(conn: AsyncConnection) -> DuplicateResolution | None:
         # Dedup runs infrequently. One transaction lock also covers file-id and
         # upload merges, preventing two workers from creating opposite links.
         await conn.execute(text("SELECT pg_advisory_xact_lock(1179012429, 1)"))
-        current = await _fetch_one(
-            conn,
-            text("SELECT id, status, meme_source_id FROM meme WHERE id = :meme_id FOR UPDATE"),
-            {"meme_id": dupe_id},
-        )
+        locked = text("SELECT status, meme_source_id FROM meme WHERE id = :meme_id FOR UPDATE")
+        current = (await conn.execute(locked, {"meme_id": dupe_id})).first()
         if allowed_dupe_statuses is not None and (
-            not current or current["status"] not in allowed_dupe_statuses
+            current is None or current.status not in allowed_dupe_statuses
         ):
             return None
 
@@ -118,22 +73,18 @@ async def _resolve_duplicate(
                 return None
             return DuplicateResolution(dupe_id, canonical_original_id, reason, 0, 0, 0, 0)
 
-        original = await _fetch_one(
-            conn,
-            text("SELECT id, status, meme_source_id FROM meme WHERE id = :meme_id FOR UPDATE"),
-            {"meme_id": canonical_original_id},
-        )
-        if not original:
+        original = (await conn.execute(locked, {"meme_id": canonical_original_id})).first()
+        if current is None or original is None:
             return None
 
         resolved_dupe_id = dupe_id
         if prefer_canonical:
-            if original["status"] not in {"ok", "published"}:
+            if original.status not in {"ok", "published"}:
                 return None
             # Two approved copies: preserve published identity, otherwise the
             # oldest ID. Unreviewed uploads keep their existing directional policy.
-            if (current["status"] != "published", dupe_id) < (
-                original["status"] != "published",
+            if (current.status != "published", dupe_id) < (
+                original.status != "published",
                 canonical_original_id,
             ):
                 resolved_dupe_id, canonical_original_id = canonical_original_id, dupe_id
@@ -179,7 +130,7 @@ async def _resolve_duplicate(
         await refresh_user_meme_source_stats_on_connection(
             conn,
             user_ids=affected_user_ids,
-            meme_source_ids=(current["meme_source_id"], original["meme_source_id"]),
+            meme_source_ids=(current.meme_source_id, original.meme_source_id),
         )
 
         return DuplicateResolution(
@@ -200,8 +151,7 @@ async def _move_user_reactions(
     dupe_id: int,
     original_id: int,
 ) -> int:
-    return await _count(
-        conn,
+    result = await conn.execute(
         text(
             """
             WITH moved AS (
@@ -251,8 +201,8 @@ async def _move_user_reactions(
         """
         ),
         {"dupe_id": dupe_id, "original_id": original_id},
-        "moved",
     )
+    return int(result.scalar_one())
 
 
 async def _move_chat_reactions(
@@ -260,8 +210,7 @@ async def _move_chat_reactions(
     dupe_id: int,
     original_id: int,
 ) -> int:
-    return await _count(
-        conn,
+    result = await conn.execute(
         text(
             """
             WITH moved AS (
@@ -285,8 +234,8 @@ async def _move_chat_reactions(
         """
         ),
         {"dupe_id": dupe_id, "original_id": original_id},
-        "moved",
     )
+    return int(result.scalar_one())
 
 
 async def _affected_user_ids(conn: AsyncConnection, dupe_id: int) -> list[int]:
@@ -304,8 +253,7 @@ async def _affected_user_ids(conn: AsyncConnection, dupe_id: int) -> list[int]:
 
 
 async def _archive_user_reactions(conn: AsyncConnection, dupe_id: int) -> int:
-    return await _count(
-        conn,
+    result = await conn.execute(
         text(
             """
             WITH deleted AS (
@@ -322,13 +270,12 @@ async def _archive_user_reactions(conn: AsyncConnection, dupe_id: int) -> int:
         """
         ),
         {"dupe_id": dupe_id},
-        "deleted",
     )
+    return int(result.scalar_one())
 
 
 async def _delete_chat_reactions(conn: AsyncConnection, dupe_id: int) -> int:
-    return await _count(
-        conn,
+    result = await conn.execute(
         text(
             """
             WITH deleted AS (
@@ -338,5 +285,5 @@ async def _delete_chat_reactions(conn: AsyncConnection, dupe_id: int) -> int:
         """
         ),
         {"dupe_id": dupe_id},
-        "deleted",
     )
+    return int(result.scalar_one())

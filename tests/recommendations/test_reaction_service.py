@@ -18,7 +18,7 @@ from src.recommendations.service import (
     create_user_meme_reaction,
     update_user_meme_reaction,
 )
-from src.storage.deduplication import resolve_duplicate
+from src.storage.deduplication.resolver import resolve_duplicate
 
 
 @pytest_asyncio.fixture()

@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.flows.storage import memes
-from src.storage.deduplication import DeduplicationResult
+from src.storage.deduplication.models import DeduplicationResult
 
 
 @pytest.mark.asyncio

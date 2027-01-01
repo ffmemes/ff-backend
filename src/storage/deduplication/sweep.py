@@ -40,24 +40,12 @@ async def sweep_file_id_duplicates() -> dict[str, int]:
         )
     )
 
-    total_moved = 0
-    total_archived = 0
-    total_resolved = 0
-
-    for row in rows:
-        if row["id"] == row["original_id"]:
-            continue
-        result = await resolve_duplicate(
-            row["id"],
-            row["original_id"],
-            reason="telegram_file_id_sweep",
-        )
-        total_moved += result.reactions_moved
-        total_archived += result.reactions_archived
-        total_resolved += 1
-
+    resolutions = [
+        await resolve_duplicate(row["id"], row["original_id"], reason="telegram_file_id_sweep")
+        for row in rows
+    ]
     return {
-        "resolved": total_resolved,
-        "reactions_moved": total_moved,
-        "reactions_archived": total_archived,
+        "resolved": len(resolutions),
+        "reactions_moved": sum(resolution.reactions_moved for resolution in resolutions),
+        "reactions_archived": sum(resolution.reactions_archived for resolution in resolutions),
     }
