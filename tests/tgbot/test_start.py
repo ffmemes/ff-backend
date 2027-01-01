@@ -352,10 +352,10 @@ async def test_new_user_share_link_branch_inits_languages(cleanup):
 @pytest.mark.asyncio
 async def test_new_user_share_link_keeps_only_shared_meme_language(cleanup):
     from src.tgbot.handlers.start import handle_start
-    from src.tgbot.repo.languages import add_user_language, get_user_languages
+    from src.tgbot.repo.languages import add_user_languages, get_user_languages
 
     async def send_ru_meme(bot, user_id, deep_link, reaction_context=None):
-        await add_user_language(user_id, "ru")  # what the real share-click path does
+        await add_user_languages(user_id, ["ru"])  # what the real share-click path does
         return True
 
     patches = _patch_handlers()

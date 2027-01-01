@@ -46,24 +46,8 @@ async def get_or_create_meme_source(
     return await fetch_one(insert_statement)
 
 
-async def update_meme_source(
-    id: int,
-    **kwargs,
-) -> dict[str, Any] | None:
-    update_statement = (
-        meme_source.update()
-        .where(meme_source.c.id == id)
-        .values({"updated_at": datetime.utcnow(), **kwargs})
-        .returning(meme_source)
-    )
-
-    return await fetch_one(update_statement)
-
-
 async def list_pending_source_candidates(limit: int = 20) -> list[dict[str, Any]]:
-    # Exclude candidates whose URL was added to meme_source via the manual URL
-    # flow — discovery's own dedup only fires at insert time, so without this
-    # filter such rows re-surface in /discoveredsources forever.
+    """Without the ones a moderator has meanwhile added by URL: discovery checks that once."""
     select_statement = (
         select(meme_source_candidate)
         .where(meme_source_candidate.c.status == "discovered")
@@ -101,42 +85,22 @@ async def promote_source_candidate(
     candidate_id: int,
     added_by_user_id: int,
 ) -> dict[str, Any] | None:
-    """Promote a candidate into `meme_source` with `status=in_moderation`.
+    """The source waits in moderation: parsing starts only when a moderator enables it.
 
-    Idempotent: if the URL already exists in `meme_source`, returns that row
-    and marks the candidate as promoted. Never auto-enables parsing — the
-    moderator still has to flip status via the existing admin pipeline.
+    The status guard keeps what another moderator decided while this one was clicking.
     """
     candidate = await get_source_candidate_by_id(candidate_id)
     if candidate is None or candidate["status"] != "discovered":
         return None
 
-    insert_statement = (
-        insert(meme_source)
-        .values(
-            {
-                "url": candidate["url"],
-                "type": candidate["type"],
-                "status": MemeSourceStatus.IN_MODERATION.value,
-                "added_by": added_by_user_id,
-            }
-        )
-        .on_conflict_do_update(
-            index_elements=(meme_source.c.url,),
-            set_={"updated_at": datetime.utcnow()},
-        )
-        .returning(meme_source)
+    promoted = await get_or_create_meme_source(
+        candidate["url"],
+        type=candidate["type"],
+        status=MemeSourceStatus.IN_MODERATION.value,
+        added_by=added_by_user_id,
     )
-    promoted = await fetch_one(insert_statement)
     if promoted is None:
         return None
-
-    # Status guard prevents TOCTOU between concurrent moderator clicks: two
-    # callers can both pass the existence check, both insert into meme_source
-    # (one no-ops via on_conflict_do_nothing), but without this WHERE the
-    # second UPDATE would silently overwrite a `rejected` / `dismissed` status
-    # set by another moderator in the gap. With the guard, the trailing UPDATE
-    # is a no-op once the candidate has been resolved.
     await execute(
         meme_source_candidate.update()
         .where(meme_source_candidate.c.id == candidate_id)

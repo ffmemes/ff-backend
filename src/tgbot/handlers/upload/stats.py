@@ -25,7 +25,7 @@ from src.tgbot.user_info import get_user_info
 async def handle_uploaded_memes_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Shows stats for uploaded memes"""
     user_info = await get_user_info(update.effective_user.id)
-    lang = user_info["interface_lang"] if user_info else None
+    lang = user_info["interface_lang"]
 
     uploaded_memes = await get_uploaded_memes_of_user_id(update.effective_user.id)
     if len(uploaded_memes) == 0:

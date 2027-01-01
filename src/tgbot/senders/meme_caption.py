@@ -1,5 +1,6 @@
 from html import escape
 
+from src.redis import UserInfo
 from src.storage.schemas import MemeData
 from src.tgbot.constants import UserType
 from src.tgbot.senders.utils import get_referral_html
@@ -8,7 +9,7 @@ from src.tgbot.senders.utils import get_referral_html
 async def get_meme_caption_for_user_id(
     meme: MemeData,
     user_id: int,
-    user_info: dict,
+    user_info: UserInfo,
 ) -> str:
     caption = escape(meme.caption, quote=False) if meme.caption else ""
 

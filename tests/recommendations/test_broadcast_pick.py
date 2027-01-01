@@ -15,11 +15,7 @@ from src.storage.schemas import MemeData
 
 
 @pytest.mark.asyncio
-async def test_hq_pick_uses_sql_row_and_hq_label(monkeypatch):
-    monkeypatch.setattr(
-        "src.recommendations.broadcast_pick.settings.BROADCAST_HIGH_QUALITY_PICK_ENABLED",
-        True,
-    )
+async def test_hq_pick_uses_sql_row_and_hq_label():
     row = {
         "id": 42,
         "type": MemeType.IMAGE,
@@ -42,11 +38,7 @@ async def test_hq_pick_uses_sql_row_and_hq_label(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_hq_empty_falls_back_to_queue(monkeypatch):
-    monkeypatch.setattr(
-        "src.recommendations.broadcast_pick.settings.BROADCAST_HIGH_QUALITY_PICK_ENABLED",
-        True,
-    )
+async def test_hq_empty_falls_back_to_queue():
     queue_meme = MemeData(
         id=9,
         type=MemeType.IMAGE,
@@ -78,41 +70,6 @@ async def test_hq_empty_falls_back_to_queue(monkeypatch):
     assert label == BROADCAST_RECOMMENDED_BY
 
 
-@pytest.mark.asyncio
-async def test_hq_disabled_uses_queue_only(monkeypatch):
-    monkeypatch.setattr(
-        "src.recommendations.broadcast_pick.settings.BROADCAST_HIGH_QUALITY_PICK_ENABLED",
-        False,
-    )
-    queue_meme = MemeData(
-        id=3,
-        type=MemeType.IMAGE,
-        telegram_file_id="q",
-        caption=None,
-        recommended_by="goat",
-    )
-    with (
-        patch(
-            "src.recommendations.broadcast_pick.fetch_one",
-            new_callable=AsyncMock,
-        ) as fetch_one,
-        patch(
-            "src.recommendations.broadcast_pick.check_queue",
-            new_callable=AsyncMock,
-        ),
-        patch(
-            "src.recommendations.broadcast_pick.get_next_meme_for_user",
-            new_callable=AsyncMock,
-            return_value=queue_meme,
-        ),
-    ):
-        meme, label = await pick_reengagement_meme(1)
-
-    fetch_one.assert_not_called()
-    assert meme is queue_meme
-    assert label == BROADCAST_RECOMMENDED_BY
-
-
 def _hq_rows(count=3):
     return [
         {
@@ -130,12 +87,9 @@ def _hq_rows(count=3):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("variant", ["hq", "explore"])
 @pytest.mark.parametrize("count", [1, 2, 3])
-async def test_experiment_records_probabilities_for_actual_pool(monkeypatch, variant, count):
+async def test_experiment_records_probabilities_for_actual_pool(variant, count):
     from src.recommendations.broadcast_pick import pick_exploration_meme
 
-    monkeypatch.setattr(
-        "src.recommendations.broadcast_pick.settings.BROADCAST_HIGH_QUALITY_PICK_ENABLED", True
-    )
     with (
         patch(
             "src.recommendations.broadcast_pick._fetch_exploration_candidates",
@@ -164,12 +118,9 @@ async def test_experiment_records_probabilities_for_actual_pool(monkeypatch, var
 
 
 @pytest.mark.asyncio
-async def test_exploration_draw_replays_and_reaches_every_candidate(monkeypatch):
+async def test_exploration_draw_replays_and_reaches_every_candidate():
     from src.recommendations.broadcast_pick import pick_exploration_meme
 
-    monkeypatch.setattr(
-        "src.recommendations.broadcast_pick.settings.BROADCAST_HIGH_QUALITY_PICK_ENABLED", True
-    )
     with patch(
         "src.recommendations.broadcast_pick._fetch_exploration_candidates",
         new_callable=AsyncMock,
@@ -187,15 +138,9 @@ async def test_exploration_draw_replays_and_reaches_every_candidate(monkeypatch)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("enabled", [True, False])
-async def test_experiment_common_fallback_pops_queue_once_and_marks_unknown_propensity(
-    monkeypatch, enabled
-):
+async def test_experiment_common_fallback_pops_queue_once_and_marks_unknown_propensity():
     from src.recommendations.broadcast_pick import pick_exploration_meme
 
-    monkeypatch.setattr(
-        "src.recommendations.broadcast_pick.settings.BROADCAST_HIGH_QUALITY_PICK_ENABLED", enabled
-    )
     queue_meme = MemeData(
         id=9, type=MemeType.IMAGE, telegram_file_id="q", caption=None, recommended_by="goat"
     )
@@ -215,11 +160,11 @@ async def test_experiment_common_fallback_pops_queue_once_and_marks_unknown_prop
         meme, label, metadata = await pick_exploration_meme(7, "explore", "opportunity")
     assert meme is queue_meme
     assert label == BROADCAST_RECOMMENDED_BY
-    assert query.await_count == int(enabled)
+    assert query.await_count == 1
     check.assert_awaited_once_with(7)
     pop.assert_awaited_once_with(7)
     assert metadata["candidate_ids"] == []
-    assert metadata["fallback_reason"] == ("hq_empty" if enabled else "hq_disabled")
+    assert metadata["fallback_reason"] == "hq_empty"
     assert metadata["selection_probability"] is None
     assert metadata["joint_probability"] is None
     assert metadata["mixture_probability"] is None

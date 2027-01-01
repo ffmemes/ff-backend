@@ -18,7 +18,6 @@ from src.tgbot.constants import (
 )
 from src.tgbot.exceptions import UserNotFound
 from src.tgbot.repo.languages import (
-    add_user_language,
     add_user_languages,
     del_user_language,
     get_user_languages,
@@ -184,7 +183,9 @@ def create_language_button(lang: str, lang_text: str, is_selected: bool) -> Inli
     return InlineKeyboardButton(button_text, callback_data=callback_data)
 
 
-def create_language_keyboard(user_languages: set, interface_lang: str) -> InlineKeyboardMarkup:
+def create_language_keyboard(
+    user_languages: set[str], interface_lang: str | None
+) -> InlineKeyboardMarkup:
     """Create the language selection keyboard."""
     all_lang_buttons = [
         create_language_button(lang, lang_text, lang in user_languages)
@@ -249,7 +250,7 @@ async def handle_language_settings_button(
     user_id = update.effective_user.id
 
     if action == "add":
-        await add_user_language(user_id, lang_code)
+        await add_user_languages(user_id, [lang_code])
     else:
         await del_user_language(user_id, lang_code)
 

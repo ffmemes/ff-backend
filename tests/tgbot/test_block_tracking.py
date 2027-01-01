@@ -1,20 +1,19 @@
-import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
+from src.tgbot import user_info
 from src.tgbot.constants import UserType
 from src.tgbot.handlers import block
-from src.tgbot.repo import users
 from src.tgbot.repo import users as users_repo
 
 
 def test_blocked_bot_at_timestamp_converts_aware_datetime_to_naive_utc() -> None:
     aware_time = datetime(2026, 4, 27, 23, 0, 27, tzinfo=timezone(timedelta(hours=3)))
 
-    result = users._blocked_bot_at_timestamp(aware_time)
+    result = user_info._blocked_bot_at_timestamp(aware_time)
 
     assert result == datetime(2026, 4, 27, 20, 0, 27)
     assert result.tzinfo is None
@@ -29,21 +28,11 @@ async def test_mark_user_blocked_sends_naive_timestamp_to_db(monkeypatch) -> Non
             "blocked_bot_at": datetime(2026, 4, 27, 20, 0, 27),
         }
     )
-    # mark_user_blocked lives in repo.users; patch that module's globals.
-    monkeypatch.setattr(
-        users_repo,
-        "get_user_by_id",
-        AsyncMock(return_value={"id": 10001, "type": UserType.USER.value}),
-    )
     monkeypatch.setattr(users_repo, "update_user", update_user)
 
-    monkeypatch.setitem(
-        sys.modules,
-        "src.tgbot.user_info",
-        SimpleNamespace(update_user_info_cache=AsyncMock()),
-    )
+    monkeypatch.setattr(user_info, "update_user_info_cache", AsyncMock())
 
-    await users.mark_user_blocked(
+    await user_info.mark_user_blocked(
         user_id=10001,
         source="my_chat_member",
         when=datetime(2026, 4, 27, 20, 0, 27, tzinfo=timezone.utc),
@@ -65,20 +54,11 @@ async def test_mark_user_blocked_preserves_admin_type(monkeypatch) -> None:
             "blocked_bot_at": datetime(2026, 4, 27, 20, 0, 27),
         }
     )
-    monkeypatch.setattr(
-        users_repo,
-        "get_user_by_id",
-        AsyncMock(return_value={"id": 49820636, "type": UserType.ADMIN.value}),
-    )
     monkeypatch.setattr(users_repo, "update_user", update_user)
 
-    monkeypatch.setitem(
-        sys.modules,
-        "src.tgbot.user_info",
-        SimpleNamespace(update_user_info_cache=AsyncMock()),
-    )
+    monkeypatch.setattr(user_info, "update_user_info_cache", AsyncMock())
 
-    await users.mark_user_blocked(
+    await user_info.mark_user_blocked(
         user_id=49820636,
         source="my_chat_member",
         when=datetime(2026, 4, 27, 20, 0, 27, tzinfo=timezone.utc),

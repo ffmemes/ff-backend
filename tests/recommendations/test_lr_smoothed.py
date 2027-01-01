@@ -115,9 +115,9 @@ async def conn():
         await conn.commit()
 
         queue_key = redis.get_meme_queue_key(1)
-        await redis.delete_by_key(queue_key)
+        await redis.redis_client.delete(queue_key)
         queue_key = redis.get_meme_queue_key(51)
-        await redis.delete_by_key(queue_key)
+        await redis.redis_client.delete(queue_key)
 
 
 @pytest.mark.asyncio

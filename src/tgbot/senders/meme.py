@@ -17,10 +17,9 @@ from src.recommendations.service import create_user_meme_reaction
 from src.storage.constants import MemeType
 from src.storage.schemas import MemeData
 from src.tgbot.bot import bot
-from src.tgbot.repo.users import mark_user_blocked
 from src.tgbot.senders.delivery import prepare_meme_delivery
 from src.tgbot.telegram_retry import telegram_call_with_retry
-from src.tgbot.user_info import get_user_info
+from src.tgbot.user_info import get_user_info, mark_user_blocked
 
 logger = logging.getLogger(__name__)
 

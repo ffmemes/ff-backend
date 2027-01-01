@@ -41,11 +41,7 @@ async def get_shareable_meme_by_id(id: int) -> dict[str, Any] | None:
 
 
 async def get_last_reacted_meme_for_user(user_id: int) -> dict[str, Any] | None:
-    """Most recently *reacted* meme (like or skip) that can still be re-sent.
-
-    /last exists so users can fix an accidental reaction. The latest *sent*
-    meme is often still on screen (no reaction yet) — that is not useful.
-    """
+    """The last meme with a reaction: /last is for fixing an accidental one."""
     query = """
         SELECT
             M.id,

@@ -78,9 +78,9 @@ async def queue_user():
 
     # Cleanup Redis queue + cached user info
     queue_key = redis.get_meme_queue_key(QUEUE_USER)
-    await redis.delete_by_key(queue_key)
+    await redis.redis_client.delete(queue_key)
     user_info_key = redis.get_user_info_key(QUEUE_USER)
-    await redis.delete_by_key(user_info_key)
+    await redis.redis_client.delete(user_info_key)
 
     async with engine.connect() as conn:
         await cleanup_test_data(conn)
@@ -90,9 +90,9 @@ async def queue_user():
 async def _clean_queue_between_tests():
     """Clear Redis queue and user info cache before each test."""
     queue_key = redis.get_meme_queue_key(QUEUE_USER)
-    await redis.delete_by_key(queue_key)
+    await redis.redis_client.delete(queue_key)
     user_info_key = redis.get_user_info_key(QUEUE_USER)
-    await redis.delete_by_key(user_info_key)
+    await redis.redis_client.delete(user_info_key)
     yield
 
 
@@ -179,7 +179,7 @@ async def test_moderator_gets_low_sent_pool(queue_user):
 
     # Clear cached user info
     user_info_key = redis.get_user_info_key(QUEUE_USER)
-    await redis.delete_by_key(user_info_key)
+    await redis.redis_client.delete(user_info_key)
 
     candidates = await generate_recommendations(QUEUE_USER, limit=4, nmemes_sent=200)
     # For limit=4, low_sent_quota = ceil(4 * 0.75) = 3
@@ -258,9 +258,9 @@ async def test_replace_queue_drops_old_memes_only_when_there_are_new_ones(queue_
     queue_key = redis.get_meme_queue_key(QUEUE_USER)
     requested = _meme(20009, "uploaded_meme")  # by /show
     await redis.add_memes_to_queue_by_key(queue_key, [_meme(20001), _meme(20002), requested])
-    assert await redis.get_meme_queue_age_by_key(queue_key) == 0
+    assert (await redis.get_meme_queue_length_and_age_by_key(queue_key))[1] == 0
     await redis.redis_client.expire(queue_key, redis.MEME_QUEUE_TTL - 3600)
-    assert await redis.get_meme_queue_age_by_key(queue_key) == 3600
+    assert (await redis.get_meme_queue_length_and_age_by_key(queue_key))[1] == 3600
 
     async def rebuild(candidates):
         stub = _make_stub_retriever({"lr_smoothed": candidates, "best_uploaded_memes": []})
@@ -271,4 +271,4 @@ async def test_replace_queue_drops_old_memes_only_when_there_are_new_ones(queue_
 
     assert await rebuild([]) == [20001, 20002, 20009]
     assert await rebuild([_meme(20002), _meme(20003), requested]) == [20009, 20002, 20003]
-    assert await redis.get_meme_queue_age_by_key(queue_key) == 0
+    assert (await redis.get_meme_queue_length_and_age_by_key(queue_key))[1] == 0

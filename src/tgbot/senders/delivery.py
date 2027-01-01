@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from telegram import InlineKeyboardMarkup
 
+from src.redis import UserInfo
 from src.storage.schemas import MemeData
 from src.tgbot.senders.keyboards import meme_reaction_keyboard
 from src.tgbot.senders.meme_caption import get_meme_caption_for_user_id
@@ -32,7 +33,7 @@ async def prepare_meme_delivery(
     *,
     user_id: int,
     meme: MemeData,
-    user_info: dict,
+    user_info: UserInfo,
     reaction_context: str | None = None,
 ) -> PreparedMemeDelivery:
     languages = await collect_user_languages(user_id, user_info.get("interface_lang"))

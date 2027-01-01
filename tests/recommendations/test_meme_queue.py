@@ -440,7 +440,12 @@ async def test_moderator_mature_uses_default_weights():
         patch(
             "src.recommendations.meme_queue.get_user_info",
             new_callable=AsyncMock,
-            return_value={"nmemes_sent": 200, "type": "moderator"},
+            return_value={
+                "nmemes_sent": 200,
+                "nsessions": 9,
+                "cold_start_account_too_old": True,
+                "type": "moderator",
+            },
         ),
         patch("src.recommendations.pipeline.blend", side_effect=capture_blend),
     ):
@@ -719,11 +724,9 @@ async def test_queue_is_refilled_when_low_and_replaced_after_a_pause(
         patch(f"{queue}.redis.redis_client.set", new_callable=AsyncMock, return_value=True),
         patch(f"{queue}.redis.redis_client.delete", new_callable=AsyncMock),
         patch(
-            f"{queue}.redis.get_meme_queue_length_by_key",
-            new_callable=AsyncMock,
-            return_value=queue_length,
+            f"{queue}.redis.get_meme_queue_length_and_age_by_key",
+            AsyncMock(return_value=(queue_length, queue_age)),
         ),
-        patch(f"{queue}.redis.get_meme_queue_age_by_key", AsyncMock(return_value=queue_age)),
         patch(f"{queue}.generate_recommendations", new_callable=AsyncMock) as generate,
     ):
         assert await check_queue(TEST_USER_ID)

@@ -3,9 +3,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from src.recommendations.candidates import (
-    COLD_START_ADAPT_GUARDED_RECOMMENDED_BY,
-    COLD_START_ADAPT_RECOMMENDED_BY,
-    COLD_START_EXPLORE_GUARDED_RECOMMENDED_BY,
     COLD_START_GUARDRAIL_SOURCE_URLS,
     cold_start_adapt,
     cold_start_explore,
@@ -20,7 +17,7 @@ def _fetch_call_sql_and_params(fetch_all: AsyncMock) -> tuple[str, dict]:
 @pytest.mark.asyncio
 async def test_cold_start_explore_guardrails_exclude_weak_sources_and_mark_treatment():
     with patch(
-        "src.recommendations.candidates.fetch_all",
+        "src.recommendations.candidates.fetch_all_as",
         new_callable=AsyncMock,
         return_value=[],
     ) as fetch_all:
@@ -29,7 +26,7 @@ async def test_cold_start_explore_guardrails_exclude_weak_sources_and_mark_treat
     query_sql, params = _fetch_call_sql_and_params(fetch_all)
     assert "INNER JOIN meme_source S" in query_sql
     assert "S.url = ANY(:cold_start_guardrail_source_urls)" in query_sql
-    assert params["recommended_by"] == COLD_START_EXPLORE_GUARDED_RECOMMENDED_BY
+    assert params["recommended_by"] == "cold_start_explore_guarded"
     assert params["cold_start_guardrail_source_urls"] == list(COLD_START_GUARDRAIL_SOURCE_URLS)
     assert params["cold_start_explore_min_raw_like_rate"] == 0.50
     assert params["cold_start_explore_min_reactions"] == 25
@@ -40,7 +37,7 @@ async def test_cold_start_explore_guardrails_exclude_weak_sources_and_mark_treat
 @pytest.mark.asyncio
 async def test_cold_start_adapt_guardrails_exclude_weak_sources_and_mark_treatment():
     with patch(
-        "src.recommendations.candidates.fetch_all",
+        "src.recommendations.candidates.fetch_all_as",
         new_callable=AsyncMock,
         return_value=[],
     ) as fetch_all:
@@ -49,14 +46,14 @@ async def test_cold_start_adapt_guardrails_exclude_weak_sources_and_mark_treatme
     query_sql, params = _fetch_call_sql_and_params(fetch_all)
     assert "INNER JOIN meme_source S" in query_sql
     assert "S.url = ANY(:cold_start_guardrail_source_urls)" in query_sql
-    assert params["recommended_by"] == COLD_START_ADAPT_GUARDED_RECOMMENDED_BY
+    assert params["recommended_by"] == "cold_start_adapt_guarded"
     assert params["cold_start_guardrail_source_urls"] == list(COLD_START_GUARDRAIL_SOURCE_URLS)
 
 
 @pytest.mark.asyncio
 async def test_cold_start_guardrails_default_off_preserves_control_query():
     with patch(
-        "src.recommendations.candidates.fetch_all",
+        "src.recommendations.candidates.fetch_all_as",
         new_callable=AsyncMock,
         return_value=[],
     ) as fetch_all:
@@ -65,4 +62,4 @@ async def test_cold_start_guardrails_default_off_preserves_control_query():
     query_sql, params = _fetch_call_sql_and_params(fetch_all)
     assert "cold_start_guardrail_source_urls" not in query_sql
     assert "cold_start_guardrail_source_urls" not in params
-    assert params["recommended_by"] == COLD_START_ADAPT_RECOMMENDED_BY
+    assert params["recommended_by"] == "cold_start_adapt"

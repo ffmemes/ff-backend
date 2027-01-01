@@ -103,7 +103,7 @@ async def _notify_uploader(
 
 async def _get_uploader_lang(user_id: int) -> str | None:
     user = await get_user_info(user_id)
-    return user["interface_lang"] if user else None
+    return user["interface_lang"]
 
 
 def _stored_duplicate_result(meme: dict[str, Any]) -> UploadAutoReviewDuplicate | None:

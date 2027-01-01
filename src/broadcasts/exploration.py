@@ -54,7 +54,6 @@ async def reserve_opportunity(user_id: int, allow_enrollment: bool) -> dict | No
         enrolled = bool(
             allow_enrollment
             and settings.DORMANT_PUSH_EXPLORATION_ENABLED
-            and settings.BROADCAST_HIGH_QUALITY_PICK_ENABLED
             and settings.BROADCAST_CADENCE_HOLDOUT_ENABLED
             and control["enabled"]
             and control["open"]

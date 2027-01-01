@@ -9,7 +9,7 @@ from src.database import fetch_all
 from src.redis import redis_client
 from src.tgbot.bot import bot
 from src.tgbot.repo.experiments import assign_experiment
-from src.tgbot.repo.users import mark_user_blocked
+from src.tgbot.user_info import mark_user_blocked
 
 logger = logging.getLogger(__name__)
 

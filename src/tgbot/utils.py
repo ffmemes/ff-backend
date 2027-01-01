@@ -86,7 +86,7 @@ async def check_if_user_chat_member(bot: telegram.Bot, user_id: int, chat_id: in
 
 
 async def check_if_user_follows_related_channel(
-    bot: telegram.Bot, user_id: int, language_code: str
+    bot: telegram.Bot, user_id: int, language_code: str | None
 ):
     if language_code in ALMOST_CIS_LANGUAGES:
         channel_id = TELEGRAM_CHANNEL_RU_CHAT_ID
@@ -96,7 +96,7 @@ async def check_if_user_follows_related_channel(
     return await check_if_user_chat_member(bot, user_id, channel_id)
 
 
-def get_related_channel_link(language_code: str) -> str:
+def get_related_channel_link(language_code: str | None) -> str:
     if language_code in ALMOST_CIS_LANGUAGES:
         return TELEGRAM_CHANNEL_RU_LINK
 

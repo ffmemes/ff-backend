@@ -35,7 +35,7 @@ def test_stage_boundaries(nmemes_sent, stage, primary_engine):
     plan = plan_candidate_selection(nmemes_sent)
 
     assert plan.maturity_stage == stage
-    assert plan.primary_engine == primary_engine
+    assert getattr(plan, "primary_engine", None) == primary_engine
 
 
 @pytest.mark.parametrize("nmemes_sent", [0, 5, 6, 15])

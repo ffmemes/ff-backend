@@ -1,12 +1,12 @@
 import logging
 import uuid
-from typing import Any, Optional
+from typing import TypedDict
 
 from sqlalchemy import text
 
 from src import redis
-from src.database import fetch_one
-from src.feed_turn.planner import is_cold_start
+from src.database import fetch_one, fetch_one_as
+from src.feed_turn.planner import COLD_START_MEMES, is_cold_start
 from src.recommendations.blender import SOURCE_GAP
 from src.recommendations.candidates import (
     COLD_START_RECOMMENDED_BY,
@@ -23,48 +23,32 @@ from src.recommendations.service import log_recommendation_batch
 from src.storage.schemas import MemeData
 from src.tgbot.user_info import get_user_info
 
-# New users refill at this length: at 8, a meme was picked about 10 sends before it was shown.
-# Not lower than SOURCE_GAP: spacing across batches sees only the memes still in the queue.
+REFILL_AT = 8
 COLD_START_REFILL_AT = SOURCE_GAP
-# Same pause that splits sessions in user_stats: a new session gets memes picked after the last one.
 STALE_QUEUE_AGE = 30 * 60
 
 
+class ColdStartState(TypedDict):
+    cold_start_account_too_old: bool
+    prior_sent_count: int
+    nsessions_after_next_send: int
+
+
 async def get_next_meme_for_user(user_id: int) -> MemeData | None:
+    """A queue drained of memes that can no longer be shown is refilled once."""
     queue_key = redis.get_meme_queue_key(user_id)
-    discarded_unsendable = False
-    refilled_after_discard = False
-
+    discarded = refilled = False
     while True:
-        meme_data = await redis.pop_meme_from_queue_by_key(queue_key)
-        if not meme_data:
-            if discarded_unsendable and not refilled_after_discard:
-                refilled_after_discard = True
-                discarded_unsendable = False
-                await check_queue(user_id)
-                continue
-            return None
-
-        try:
-            meme_id = int(meme_data["id"])
-        except (KeyError, TypeError, ValueError):
-            logging.warning(
-                "discarding malformed queued meme payload for user_id=%s payload=%s",
-                user_id,
-                meme_data,
-            )
-            discarded_unsendable = True
-            continue
-
-        if await _queued_meme_is_sendable(user_id, meme_id, meme_data.get("recommended_by")):
-            return MemeData(**meme_data)
-
-        discarded_unsendable = True
-        logging.info(
-            "discarding stale queued meme payload for user_id=%s meme_id=%s",
-            user_id,
-            meme_id,
-        )
+        queued = await redis.pop_meme_from_queue_by_key(queue_key)
+        if queued is None:
+            if refilled or not discarded:
+                return None
+            await check_queue(user_id)
+            refilled = True
+        elif await _queued_meme_is_sendable(user_id, queued["id"], queued.get("recommended_by")):
+            return MemeData.model_validate(queued)
+        else:
+            discarded = True
 
 
 async def _queued_meme_is_sendable(
@@ -72,7 +56,6 @@ async def _queued_meme_is_sendable(
     meme_id: int,
     recommended_by: str | None = None,
 ) -> bool:
-    # Other moderators may have voted on this meme while it waited in the queue.
     pool_filter = (
         f"AND M.id NOT IN ({LOW_SENT_LIVE_REJECTED_SQL}) AND {LOW_SENT_POOL_STATS_SQL}"
         if recommended_by == "low_sent_pool"
@@ -96,37 +79,20 @@ async def _queued_meme_is_sendable(
         ),
         {"user_id": user_id, "meme_id": meme_id},
     )
-    if row is None:
-        return False
-
-    if recommended_by not in COLD_START_RECOMMENDED_BY:
-        return True
+    if row is None or recommended_by not in COLD_START_RECOMMENDED_BY:
+        return row is not None
 
     state = await _get_realtime_cold_start_routing_state(user_id)
-    if state and is_cold_start(
+    return state is not None and is_cold_start(
         state["prior_sent_count"],
         state["nsessions_after_next_send"],
         state["cold_start_account_too_old"],
-    ):
-        return True
-
-    logging.info(
-        "discarding cold_start queued meme for ineligible user_id=%s meme_id=%s state=%s",
-        user_id,
-        meme_id,
-        state,
     )
-    return False
 
 
-async def _get_realtime_cold_start_routing_state(user_id: int) -> dict[str, Any] | None:
-    """Return cold-start routing state from raw send history, including this send.
-
-    user_stats and cached user_info can lag. Counting NOW() as the candidate
-    send catches a dormant returner before the first cold_start meme leaks into
-    the new session.
-    """
-    row = await fetch_one(
+async def _get_realtime_cold_start_routing_state(user_id: int) -> ColdStartState | None:
+    """Read from raw send history, with the next send counted: user_stats and the cache lag."""
+    return await fetch_one_as(
         text(
             """
             WITH EVENTS AS (
@@ -164,75 +130,56 @@ async def _get_realtime_cold_start_routing_state(user_id: int) -> dict[str, Any]
         """
         ),
         {"user_id": user_id},
+        row=ColdStartState,
     )
-    return None if row is None else dict(row)
 
 
 async def clear_meme_queue_for_user(user_id: int) -> None:
-    queue_key = redis.get_meme_queue_key(user_id)
-    await redis.delete_by_key(queue_key)
+    await redis.clear_meme_queue_by_key(redis.get_meme_queue_key(user_id))
 
 
 async def check_queue(user_id: int) -> bool:
     """Refill the queue if low, replace it if it is from an earlier session.
 
-    Returns True if lock was acquired (work done or skipped).
-
-    Uses a tokenized Redis lock to prevent concurrent generation for the
-    same user. Without this, fast users trigger multiple fire-and-forget
-    tasks that read the same queue snapshot, generate identical candidates,
-    and add duplicates to the Redis list.
+    False only when another task is already refilling it. A failure is logged, the next tap retries.
     """
     lock_key = f"meme_queue_lock:{user_id}"
     token = str(uuid.uuid4())
-    acquired = await redis.redis_client.set(lock_key, token, nx=True, ex=30)
-    if not acquired:
+    if not await redis.redis_client.set(lock_key, token, nx=True, ex=30):
         return False
 
     try:
-        queue_key = redis.get_meme_queue_key(user_id)
-        queue_length = await redis.get_meme_queue_length_by_key(queue_key)
-        is_stale = await redis.get_meme_queue_age_by_key(queue_key) > STALE_QUEUE_AGE
-
-        if is_stale or queue_length <= 8:
-            # Cold start: small batches and a short queue, so the plan follows
-            # nmemes_sent (explore → adapt) and adapt sees the latest reactions.
-            user_info = await get_user_info(user_id)
-            is_new = int(user_info.get("nmemes_sent") or 0) < 30
-            if is_new and not is_stale and queue_length > COLD_START_REFILL_AT:
-                return True
-            limit = 5 if is_new else 15
-            await generate_recommendations(user_id, limit=limit, replace_queue=is_stale)
+        length, age = await redis.get_meme_queue_length_and_age_by_key(
+            redis.get_meme_queue_key(user_id)
+        )
+        is_stale = age > STALE_QUEUE_AGE
+        if is_stale or length <= REFILL_AT:
+            is_new = (await get_user_info(user_id))["nmemes_sent"] < COLD_START_MEMES
+            if is_stale or not is_new or length <= COLD_START_REFILL_AT:
+                limit = 5 if is_new else 15
+                await generate_recommendations(user_id, limit=limit, replace_queue=is_stale)
     except Exception:
-        # DB connection errors (pool exhaustion, connection killed mid-query)
-        # are expected under traffic spikes. Queue will refill on next attempt.
         logging.warning("check_queue failed for user %d", user_id, exc_info=True)
     finally:
-        # Only release if we still own the lock (token match).
-        # If TTL expired and another task acquired it, don't delete theirs.
-        current = await redis.redis_client.get(lock_key)
-        if current == token:
+        if await redis.redis_client.get(lock_key) == token:
             await redis.redis_client.delete(lock_key)
-
     return True
 
 
 async def generate_recommendations(
     user_id: int,
     limit: int,
-    nmemes_sent: Optional[int] = None,
-    retriever: Optional[CandidatesRetriever] = None,
+    nmemes_sent: int | None = None,
+    retriever: CandidatesRetriever | None = None,
     random_seed: int | None = None,
     replace_queue: bool = False,
-) -> list[dict[str, Any]]:
+) -> list[redis.QueuedMeme]:
     user_info = await get_user_info(user_id)
     if nmemes_sent is None:
         nmemes_sent = user_info["nmemes_sent"]
-
-    # user_stats lags, so a new user's place is read live: cold start is for the first session.
-    nsessions = user_info.get("nsessions") or 0
-    account_too_old = bool(user_info.get("cold_start_account_too_old"))
-    if nmemes_sent < 30:
+    nsessions = user_info["nsessions"]
+    account_too_old = user_info["cold_start_account_too_old"]
+    if nmemes_sent < COLD_START_MEMES:
         state = await _get_realtime_cold_start_routing_state(user_id)
         if state is not None:
             nmemes_sent = max(nmemes_sent, state["prior_sent_count"])
@@ -240,10 +187,9 @@ async def generate_recommendations(
             account_too_old = account_too_old or state["cold_start_account_too_old"]
 
     queue_key = redis.get_meme_queue_key(user_id)
-
-    memes_in_queue = await redis.get_all_memes_in_queue_by_key(queue_key)
-    if replace_queue:  # keep the memes a moderator asked for with /show
-        memes_in_queue = [m for m in memes_in_queue if m.get("recommended_by") == "uploaded_meme"]
+    queue = await redis.get_all_memes_in_queue_by_key(queue_key)
+    if replace_queue:
+        queue = [meme for meme in queue if meme["recommended_by"] == "uploaded_meme"]
 
     result = await build_batch(
         RecommendationBatchRequest(
@@ -252,32 +198,28 @@ async def generate_recommendations(
             nmemes_sent=nmemes_sent,
             nsessions=nsessions,
             cold_start_account_too_old=account_too_old,
-            user_type=user_info.get("type"),
-            queue=memes_in_queue,
+            user_type=user_info["type"],
+            queue=queue,
             random_seed=random_seed,
         ),
         retriever,
     )
-    candidates = result.selected
-
+    candidates, diagnostics = result.selected, result.diagnostics
     try:
-        if len(candidates) > 0:
-            kept = memes_in_queue if replace_queue else []
-            await redis.add_memes_to_queue_by_key(
-                queue_key, kept + candidates, replace=replace_queue
-            )
-            result.diagnostics.enqueued_count = len(candidates)
+        if candidates:
+            added = queue + candidates if replace_queue else candidates
+            await redis.add_memes_to_queue_by_key(queue_key, added, replace=replace_queue)
+            diagnostics.enqueued_count = len(candidates)
             await log_recommendation_batch(
                 user_id,
-                stage=result.diagnostics.maturity_stage or "low_sent",
-                queue_len=len(memes_in_queue),
+                stage=diagnostics.maturity_stage or "low_sent",
+                queue_len=len(queue),
                 candidates=candidates,
             )
     except Exception as error:
-        result.diagnostics.outcome = "enqueue_failure"
-        result.diagnostics.error_type = type(error).__name__
-        record_recommendation_batch_diagnostics(result.diagnostics)
+        diagnostics.outcome = "enqueue_failure"
+        diagnostics.error_type = type(error).__name__
         raise
-
-    record_recommendation_batch_diagnostics(result.diagnostics)
+    finally:
+        record_recommendation_batch_diagnostics(diagnostics)
     return candidates

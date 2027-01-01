@@ -20,7 +20,7 @@ from src.tgbot.handlers.treasury.commands import (
 from src.tgbot.logs import log
 from src.tgbot.repo.deep_links import log_user_deep_link
 from src.tgbot.repo.languages import (
-    add_user_language,
+    add_user_languages,
     get_user_languages,
     set_user_languages_exclusive,
 )
@@ -97,7 +97,7 @@ async def _add_meme_language_from_share_click(user_id: int, meme_row: dict) -> N
     if language_code in user_languages:
         return
 
-    await add_user_language(user_id, language_code)
+    await add_user_languages(user_id, [language_code])
     await clear_meme_queue_for_user(user_id)
     await update_user_info_cache(user_id)
 
