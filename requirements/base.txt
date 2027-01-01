@@ -1,26 +1,24 @@
 redis==5.0.*
 alembic==1.20.*
 psycopg2==2.9.*
-SQLAlchemy==2.0.55
+SQLAlchemy==2.0.59
 httpx==0.28.*
 
 pydantic==2.14.*
 pydantic-settings==2.16.*
 asyncpg==0.32.*
-fastapi==0.136.*
-uvicorn[standard]==0.46.*
+fastapi==0.144.*
+uvicorn[standard]==0.58.*
 
-sentry-sdk==2.73.*
+sentry-sdk==2.78.*
 
 # prefect + worker
-prefect==3.6.*
-# prefect imports orjson (unpatched RCE, 2026-12); [orjson] shim redirects it to the fixed fork
-meteorjson[orjson]==3.13.*
+prefect==3.8.*
 beautifulsoup4==4.15.*
-lxml==6.1.*
+lxml==6.2.*
 
 python-telegram-bot[rate-limiter]==22.8.*
 
 Pillow==13.0.*
 
-telethon==1.45.*
+telethon==1.46.*
