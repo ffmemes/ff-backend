@@ -5,10 +5,8 @@ from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Literal, TypedDict
 
-from redis.exceptions import RedisError
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
-from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
+from telegram.error import BadRequest, Forbidden, RetryAfter
 
 from src.database import fetch_all, fetch_all_as
 from src.recommendations import broadcast_pick
@@ -22,7 +20,6 @@ logger = logging.getLogger(__name__)
 
 
 HEAVY_USER_MIN_TAPS = 100
-ONE_USER_ERRORS = (TelegramError, SQLAlchemyError, RedisError, OSError, LookupError, ValueError)
 
 Outcome = Literal["sent", "blocked", "failed", "no_meme", "rate_limited"]
 
@@ -195,28 +192,39 @@ async def get_all_non_blocked_users() -> list[BroadcastUser]:
 
 
 async def _deliver(broadcast_id: str, user_id: int, send: Awaitable[Outcome]) -> Outcome:
-    try:
-        return await send
-    except RetryAfter as error:
-        pause = error.retry_after
-    except ONE_USER_ERRORS as error:
-        if isinstance(error, Forbidden):
+    match (await asyncio.gather(send, return_exceptions=True))[0]:
+        case RetryAfter(retry_after=pause):
+            seconds = pause.total_seconds() if isinstance(pause, timedelta) else pause
+            logger.warning("Broadcast %s is rate limited for %s s", broadcast_id, seconds)
+            await asyncio.sleep(seconds + 1)
+            return "rate_limited"
+        case Forbidden():
             return "blocked"
-        if isinstance(error, BadRequest) and "not found" in str(error).lower():
+        case BadRequest() as error if "not found" in str(error).lower():
             return "blocked"
-        logger.warning("Broadcast %s error for %d: %s", broadcast_id, user_id, error)
-        return "failed"
-    seconds = pause.total_seconds() if isinstance(pause, timedelta) else pause
-    logger.warning("Broadcast %s is rate limited for %s s", broadcast_id, seconds)
-    await asyncio.sleep(seconds + 1)
-    return "rate_limited"
+        case Exception() as error:
+            logger.warning("Broadcast %s error for %d: %r", broadcast_id, user_id, error)
+            return "failed"
+        case BaseException() as error:
+            raise error
+        case outcome:
+            return outcome
 
 
-async def _mark_blocked(broadcast_id: str, user_id: int) -> None:
-    try:
+async def _record(redis_key: str, user_id: int, outcome: Outcome) -> None:
+    added = redis_client.sadd(redis_key, str(user_id))
+    if not isinstance(added, int):
+        await added
+    if outcome == "blocked":
         await mark_user_blocked(user_id, source="forbidden_broadcast")
-    except ONE_USER_ERRORS as error:
-        logger.warning("Broadcast %s: %d not marked blocked: %s", broadcast_id, user_id, error)
+
+
+async def _remember(redis_key: str, user_id: int, outcome: Outcome) -> None:
+    """A failure here costs a repeated push at worst, so it never stops the broadcast."""
+    record = _record(redis_key, user_id, outcome)
+    error = (await asyncio.gather(record, return_exceptions=True))[0]
+    if isinstance(error, Exception):
+        logger.warning("%s: user %d not recorded: %r", redis_key, user_id, error)
 
 
 async def _send_text(user_id: int, message: str) -> Outcome:
@@ -267,9 +275,7 @@ async def send_broadcast(
             outcome = "sent" if second == "sent" else "failed"
         result[outcome] += 1
         if outcome != "failed":
-            await redis_client.sadd(redis_key, str(user_id))
-        if outcome == "blocked":
-            await _mark_blocked(broadcast_id, user_id)
+            await _remember(redis_key, user_id, outcome)
         await asyncio.sleep(delay)
 
     print(f"\nDone! {result}")
@@ -280,14 +286,9 @@ async def send_meme_broadcast(
     broadcast_id: str,
     user_ids: list[int],
     delay: float = 0.3,
-    dry_run: bool = False,
 ) -> dict[str, int]:
     redis_key = f"broadcast:{broadcast_id}:sent"
     counts = {"sent": 0, "blocked": 0, "failed": 0, "skipped": 0, "no_meme": 0}
-    if dry_run:
-        already_sent = await redis_client.scard(redis_key)
-        return {**counts, "skipped": int(already_sent), "audience": len(user_ids)}
-
     for user_id in user_ids:
         if await redis_client.sismember(redis_key, str(user_id)):
             counts["skipped"] += 1
@@ -297,8 +298,6 @@ async def send_meme_broadcast(
         if outcome == "no_meme":
             continue
         if outcome in {"sent", "blocked"}:
-            await redis_client.sadd(redis_key, str(user_id))
-        if outcome == "blocked":
-            await _mark_blocked(broadcast_id, user_id)
+            await _remember(redis_key, user_id, outcome)
         await asyncio.sleep(delay)
     return counts

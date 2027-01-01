@@ -1,9 +1,8 @@
+import asyncio
 import logging
 from datetime import UTC, datetime
 
-from redis.exceptions import RedisError
 from sqlalchemy import case
-from sqlalchemy.exc import SQLAlchemyError
 
 from src import redis
 from src.database import user
@@ -62,9 +61,8 @@ async def _refresh_cache(
 ) -> dict[str, object] | None:
     if updated is None:
         return None
-    try:
-        await update_user_info_cache(user_id)
-    except (RedisError, SQLAlchemyError) as exc:
-        logger.warning("Cache refresh failed for user #%s, %s: %s", user_id, event, exc)
+    refreshed = await asyncio.gather(update_user_info_cache(user_id), return_exceptions=True)
+    if isinstance(refreshed[0], Exception):
+        logger.warning("Cache refresh failed for user #%s, %s: %r", user_id, event, refreshed[0])
     logger.info("User #%s (%s) %s", user_id, updated["type"], event)
     return updated

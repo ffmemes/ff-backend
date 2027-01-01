@@ -136,23 +136,6 @@ async def test_get_all_non_blocked_users_skips_blocked_transport_state(
 
 
 @pytest.mark.asyncio
-async def test_send_meme_broadcast_dry_run_does_not_send() -> None:
-    pick = AsyncMock()
-    send = AsyncMock()
-    with (
-        patch("src.broadcasts.service.redis_client.scard", AsyncMock(return_value=0)),
-        patch("src.recommendations.broadcast_pick.pick_reengagement_meme", pick),
-        patch("src.tgbot.senders.meme.send_meme_to_user", send),
-    ):
-        result = await send_meme_broadcast("test-dry", [1, 2], dry_run=True)
-
-    pick.assert_not_called()
-    send.assert_not_called()
-    assert result["audience"] == 2
-    assert result["sent"] == 0
-
-
-@pytest.mark.asyncio
 async def test_send_meme_broadcast_picks_per_user_and_dedups() -> None:
     meme = MemeData(
         id=11,
@@ -362,3 +345,19 @@ async def test_send_broadcast_counts_every_outcome_and_remembers_who_got_it() ->
 async def test_channel_audience_query_runs_with_and_without_a_meme() -> None:
     assert isinstance(await get_users_to_broadcast_from_tgchannelru(None), list)
     assert isinstance(await get_users_to_broadcast_from_tgchannelru(1), list)
+
+
+@pytest.mark.asyncio
+async def test_one_users_error_never_stops_a_meme_broadcast() -> None:
+    send = AsyncMock(side_effect=["sent", TypeError("bad row"), "sent", "sent"])
+    sadd = AsyncMock(side_effect=[1, ConnectionError("redis blip"), 1])
+    with (
+        patch("src.broadcasts.service.redis_client.sismember", AsyncMock(return_value=False)),
+        patch("src.broadcasts.service.redis_client.sadd", sadd),
+        patch("src.broadcasts.service._send_picked_meme", send),
+        patch("src.broadcasts.service.asyncio.sleep", AsyncMock()),
+    ):
+        result = await send_meme_broadcast("test", [1, 2, 3, 4])
+
+    assert result == {"sent": 3, "blocked": 0, "failed": 1, "skipped": 0, "no_meme": 0}
+    assert [call.args[1] for call in sadd.await_args_list] == ["1", "3", "4"]

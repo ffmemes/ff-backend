@@ -52,6 +52,7 @@ async def create_meme_source(
     url: str | None = None,
     status: str = "parsing_enabled",
     language_code: str = "ru",
+    added_by: int | None = None,
 ) -> dict:
     if url is None:
         url = f"https://t.me/test_source_{id}"
@@ -61,6 +62,7 @@ async def create_meme_source(
         "url": url,
         "status": status,
         "language_code": language_code,
+        "added_by": added_by,
         "created_at": FIXED_DT,
     }
     await conn.execute(insert(meme_source).values(row).on_conflict_do_nothing())

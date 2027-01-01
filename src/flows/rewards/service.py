@@ -34,11 +34,11 @@ async def get_weekly_uploaded_memes(language_code: str) -> list[UploadedMeme]:
             MS.nlikes,
             MS.ndislikes
         FROM meme M
-        LEFT JOIN meme_source S
+        JOIN meme_source S
             ON M.meme_source_id = S.id
-        LEFT JOIN meme_stats MS
+        JOIN meme_stats MS
             ON M.id = MS.meme_id
-        LEFT JOIN "user" U
+        JOIN "user" U
             ON U.id = S.added_by
         WHERE S.type = 'user upload'
             AND M.status IN ('ok', 'published')
