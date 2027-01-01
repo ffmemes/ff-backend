@@ -209,6 +209,5 @@ if __name__ == "__main__":
         # Coolify starts the new container before stopping the old one; pausing on
         # shutdown would pause the schedules the new runner just registered.
         pause_on_shutdown=False,
-        # Answers the health check in Dockerfile.prod once the flows are registered and polled.
         webserver=True,
     )
