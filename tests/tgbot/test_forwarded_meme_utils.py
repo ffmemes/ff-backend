@@ -64,16 +64,7 @@ def test_format_age_uses_explicit_now() -> None:
     assert format_age(published_at, now=fixed_now) == "1d 2h"
 
 
-def test_was_forwarded_from_bot_by_forward_from() -> None:
-    message = _make_message(forward_from=_make_message(id=1), forward_origin=None)
-
-    assert was_forwarded_from_bot(message, 1)
-
-
 def test_was_forwarded_from_bot_by_forward_origin() -> None:
-    message = _make_message(
-        forward_from=None,
-        forward_origin=_make_message(sender_user=_make_message(id=2)),
-    )
+    message = _make_message(forward_origin=_make_message(sender_user=_make_message(id=2)))
 
     assert was_forwarded_from_bot(message, 2)

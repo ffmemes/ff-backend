@@ -1,7 +1,8 @@
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
+from telegram import Message
 
 from src.tgbot.handlers.upload import moderation
 
@@ -12,7 +13,8 @@ def _update(
     chat_id: int = -100,
     data: str = "upload:42:review:reject_not_funny",
 ):
-    message = SimpleNamespace(
+    message = MagicMock(
+        spec=Message,
         chat_id=chat_id,
         caption="review caption",
         reply_markup=object(),

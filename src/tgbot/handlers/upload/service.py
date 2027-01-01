@@ -1,6 +1,7 @@
 from datetime import datetime
-from typing import Any
+from typing import NotRequired, TypedDict
 
+from pydantic import TypeAdapter
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from telegram import Message
@@ -17,15 +18,63 @@ from src.storage.constants import MemeSourceType, MemeStatus, MemeType
 from src.tgbot.repo.meme_sources import get_or_create_meme_source
 
 
-async def create_meme_raw_upload(msg: Message) -> dict[str, Any]:
-    if msg.photo:
-        media = msg.photo[-1].to_dict()
-    elif msg.animation:
-        media = msg.animation.to_dict()
-    elif msg.video:
-        media = msg.video.to_dict()
-    else:
-        raise ValueError("Message must contain photo, animation or video")
+class ForwardAuthor(TypedDict):
+    username: NotRequired[str]
+
+
+class ForwardOrigin(TypedDict):
+    type: str
+    date: int
+    chat: NotRequired[ForwardAuthor]
+    sender_user: NotRequired[ForwardAuthor]
+
+
+class Upload(TypedDict):
+    id: int
+    user_id: int
+    message_id: int
+    forward_origin: ForwardOrigin | None
+    media: dict[str, object]
+    date: datetime
+    language_code: str | None
+
+
+class Meme(TypedDict):
+    id: int
+    type: str
+    telegram_file_id: str
+    meme_source_id: NotRequired[int]
+    status: NotRequired[str]
+    language_code: NotRequired[str | None]
+    duplicate_of: NotRequired[int | None]
+    ocr_result: NotRequired[dict[str, object] | None]
+
+
+class UploadBanStatus(TypedDict):
+    type: str
+    invited_users: int
+
+
+class UploadedMemeStats(TypedDict):
+    meme_id: int
+    status: str
+    telegram_file_id: str
+    type: str
+    nmemes_sent: int
+    nlikes: int
+    ndislikes: int
+
+
+UPLOAD = TypeAdapter(Upload)
+MEME = TypeAdapter(Meme)
+_BAN_STATUS = TypeAdapter(UploadBanStatus | None)
+_UPLOADED_MEMES = TypeAdapter(list[UploadedMemeStats])
+
+
+async def create_meme_raw_upload(msg: Message) -> Upload:
+    attachment = msg.photo[-1] if msg.photo else msg.animation or msg.video
+    if attachment is None or msg.from_user is None:
+        raise ValueError("Message must contain photo, animation or video from a user")
 
     query = (
         insert(meme_raw_upload)
@@ -33,30 +82,30 @@ async def create_meme_raw_upload(msg: Message) -> dict[str, Any]:
             user_id=msg.from_user.id,
             message_id=msg.message_id,
             forward_origin=msg.forward_origin.to_dict() if msg.forward_origin else None,
-            media=media,
+            media=attachment.to_dict(),
             date=msg.date.replace(tzinfo=None),
         )
         .returning(meme_raw_upload)
     )
-    return await fetch_one(query)
+    return UPLOAD.validate_python(await fetch_one(query))
 
 
-async def update_meme_raw_upload(update_id: int, **kwargs) -> dict[str, Any]:
+async def set_upload_language(upload_id: int, language_code: str) -> Upload:
     query = (
         meme_raw_upload.update()
-        .where(meme_raw_upload.c.id == update_id)
-        .values(**kwargs)
+        .where(meme_raw_upload.c.id == upload_id)
+        .values(language_code=language_code)
         .returning(meme_raw_upload)
     )
-    return await fetch_one(query)
+    return UPLOAD.validate_python(await fetch_one(query))
 
 
-async def get_meme_raw_upload_by_id(upload_id: int) -> dict[str, Any]:
+async def get_meme_raw_upload_by_id(upload_id: int) -> Upload:
     query = meme_raw_upload.select().where(meme_raw_upload.c.id == upload_id)
-    return await fetch_one(query)
+    return UPLOAD.validate_python(await fetch_one(query))
 
 
-async def get_user_upload_ban_status(user_id: int) -> dict[str, Any] | None:
+async def get_user_upload_ban_status(user_id: int) -> UploadBanStatus | None:
     query = text(
         """
         SELECT
@@ -69,27 +118,21 @@ async def get_user_upload_ban_status(user_id: int) -> dict[str, Any] | None:
         GROUP BY u.id, u.type
         """
     )
-    return await fetch_one(query, {"user_id": user_id})
+    return _BAN_STATUS.validate_python(await fetch_one(query, {"user_id": user_id}))
 
 
-async def create_meme_from_meme_raw_upload(
-    meme_upload: dict[str, Any],
-) -> dict[str, Any]:
+async def create_meme_from_meme_raw_upload(meme_upload: Upload) -> Meme:
+    media = meme_upload["media"]
     published_at = (
         datetime.fromtimestamp(meme_upload["forward_origin"]["date"]).replace(tzinfo=None)
         if meme_upload["forward_origin"]
         else meme_upload["date"]
     )
-
-    if (
-        meme_upload["media"].get("duration")
-        and meme_upload["media"].get("duration") > 0
-        or meme_upload["media"].get("mime_type", "") == "video/mp4"
-        or ".mp4" in meme_upload["media"].get("file_name", "")
-    ):
-        meme_type = MemeType.VIDEO
-    else:
-        meme_type = MemeType.IMAGE
+    is_video = (
+        bool(media.get("duration"))
+        or media.get("mime_type") == "video/mp4"
+        or ".mp4" in str(media.get("file_name", ""))
+    )
 
     user_id = meme_upload["user_id"]
     upload_source = await get_or_create_meme_source(
@@ -105,15 +148,15 @@ async def create_meme_from_meme_raw_upload(
             meme_source_id=upload_source["id"],
             raw_meme_id=meme_upload["id"],
             status=MemeStatus.CREATED,
-            type=meme_type,
-            telegram_file_id=meme_upload["media"]["file_id"],
+            type=MemeType.VIDEO if is_video else MemeType.IMAGE,
+            telegram_file_id=media["file_id"],
             caption=None,
             language_code=meme_upload["language_code"],
             published_at=published_at,
         )
         .returning(meme)
     )
-    return await fetch_one(query)
+    return MEME.validate_python(await fetch_one(query))
 
 
 async def get_meme_id_by_upload_id(upload_id: int) -> int:
@@ -136,14 +179,13 @@ async def count_24h_uploaded_not_approved_memes(user_id: int) -> int:
         LEFT JOIN meme_source ON meme.meme_source_id = meme_source.id
         WHERE meme_source.type = 'user upload'
         AND meme.created_at >= NOW() - INTERVAL '1 day'
-        -- AND meme.status != 'ok'
         AND meme_source.added_by = {user_id}
     """
     res = await execute(text(query))
     return res.scalar()
 
 
-async def get_uploaded_memes_of_user_id(user_id: int) -> list[dict[str, Any]]:
+async def get_uploaded_memes_of_user_id(user_id: int) -> list[UploadedMemeStats]:
     query = f"""
         SELECT
             M.id meme_id,
@@ -164,10 +206,10 @@ async def get_uploaded_memes_of_user_id(user_id: int) -> list[dict[str, Any]]:
             AND M.status IN ('ok', 'published')
         ORDER BY M.created_at DESC
     """
-    return await fetch_all(text(query))
+    return _UPLOADED_MEMES.validate_python(await fetch_all(text(query)))
 
 
-async def get_fans_of_user_id(user_id: int) -> list[dict[str, Any]]:
+async def get_fans_of_user_id(user_id: int) -> int:
     query = f"""
         SELECT
             COUNT(*) fans

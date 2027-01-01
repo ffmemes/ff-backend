@@ -26,7 +26,7 @@ async def test_edit_upload_callback_caption_ignores_not_modified():
 
     message = Message()
 
-    await _edit_upload_callback_caption(message, "caption", reply_markup=None)
+    await _edit_upload_callback_caption(message, "caption", None)
 
     message.edit_caption.assert_awaited_once()
 
