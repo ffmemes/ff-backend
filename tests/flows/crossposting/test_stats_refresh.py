@@ -18,6 +18,9 @@ class _FakeLog:
     def error(self, *a, **k):
         pass
 
+    def exception(self, *a, **k):
+        pass
+
 
 @pytest.mark.asyncio
 async def test_persist_crosspost_metrics_writes_snapshot_and_live(monkeypatch):
@@ -29,17 +32,17 @@ async def test_persist_crosspost_metrics_writes_snapshot_and_live(monkeypatch):
 
     monkeypatch.setattr(stats_collector, "execute", fake_execute)
 
-    await stats_collector._persist_crosspost_metrics(
-        channel_key="tgchannelru",
-        meme_id=42,
-        telegram_message_id=100,
+    msg = SimpleNamespace(
+        id=100,
         views=50,
         forwards=3,
-        reactions=2,
-        comments=0,
-        reactions_detail={"❤": 2},
-        message_text="hi",
+        reactions=SimpleNamespace(
+            results=[SimpleNamespace(count=2, reaction=SimpleNamespace(emoticon="❤"))]
+        ),
+        replies=None,
+        text="hi",
     )
+    await stats_collector._persist_crosspost_metrics("tgchannelru", 42, msg)
 
     assert len(calls) == 2
     # second call is the UPDATE with live columns
@@ -83,22 +86,9 @@ async def test_refresh_single_message_happy_path(monkeypatch):
     persist = AsyncMock()
     monkeypatch.setattr(stats_collector, "_persist_crosspost_metrics", persist)
 
-    result = await stats_collector.refresh_crosspost_message_stats("tgchannelru", 777, meme_id=999)
+    await stats_collector.refresh_crosspost_message_stats("tgchannelru", 777, meme_id=999)
 
-    assert result is not None
-    assert result["views"] == 12
-    assert result["forwards"] == 2
-    persist.assert_awaited_once()
-    kwargs = persist.await_args.kwargs
-    assert kwargs["meme_id"] == 999
-    assert kwargs["telegram_message_id"] == 777
-
-
-@pytest.mark.asyncio
-async def test_refresh_skips_unknown_channel(monkeypatch):
-    monkeypatch.setattr(stats_collector, "get_run_logger", lambda: _FakeLog())
-    result = await stats_collector.refresh_crosspost_message_stats("nope", 1, 2)
-    assert result is None
+    persist.assert_awaited_once_with("tgchannelru", 999, msg)
 
 
 @pytest.mark.asyncio
@@ -158,7 +148,7 @@ async def test_safe_refresh_swallows_errors(monkeypatch):
     )
     log = MagicMock()
     await meme_flow._safe_refresh_crosspost_stats(Channel.TG_CHANNEL_RU, 1, 2, log)
-    log.warning.assert_called()
+    log.exception.assert_called()
 
 
 def _src_rows():
@@ -170,6 +160,7 @@ def _src_rows():
             "url": "https://t.me/a",
             "peer_id": None,
             "peer_hash": None,
+            "old": 0,
         },
         {
             "id": 2,
@@ -178,6 +169,7 @@ def _src_rows():
             "url": "https://t.me/b",
             "peer_id": 77,
             "peer_hash": 88,
+            "old": 0,
         },
         {
             "id": 3,
@@ -186,6 +178,7 @@ def _src_rows():
             "url": "https://t.me/c",
             "peer_id": None,
             "peer_hash": None,
+            "old": 0,
         },
     ]
 

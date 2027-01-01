@@ -1,40 +1,27 @@
+"""Telethon read of channel posts and source posts: views, forwards, reactions, subscribers.
+
+Every caller shares one client at a time: the StringSession must never run twice at once.
 """
-Channel post stats collector via Telethon.
-
-Reads views, forwards, reactions from @ffmemes, @fastfoodmemes, and
-@fast_food_memes channel posts. Stores time-series snapshots for analysis.
-
-Schedules (serve_flows.py):
-- Full sweep every 6h (all recent messages + subscribers)
-- Young-posts hourly (<48h) for early canary / score_version reads
-- Single-message refresh after each crosspost (post-hook)
-- Source-channel posts aged 20–48h (views/forwards on meme_raw_telegram), inside
-  the 6h sweep's client session — feeds the crosspost src_fwd_pct shadow signal
-
-Uses the Telethon session string (TELEGRAM_API_ID,
-TELEGRAM_API_HASH, TELEGRAM_SESSION_STRING env vars).
-"""
-
-from __future__ import annotations
 
 import asyncio
 import json
 import logging
 import time
 from collections import defaultdict
-from datetime import datetime, timedelta
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import TypedDict
 
 from prefect import flow, get_run_logger
+from pydantic import TypeAdapter
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert
 from telethon import TelegramClient
 from telethon.errors import (
-    ChannelPrivateError,
     FloodWaitError,
     SessionExpiredError,
 )
 from telethon.sessions import StringSession
+from telethon.tl.custom import Message
 from telethon.tl.functions.channels import GetFullChannelRequest
 from telethon.tl.types import InputPeerChannel
 
@@ -49,33 +36,37 @@ from src.flows.hooks import notify_telegram_on_failure
 
 logger = logging.getLogger(__name__)
 
-# Channel usernames (without @)
 CHANNELS = {
     "ffmemes": "ffmemes",
     "tgchannelru": "fastfoodmemes",
     "tgchannelen": "fast_food_memes",
 }
-
-# Crosspost keys that receive post-hook + young-post refresh (not @ffmemes editorial-only).
 CROSSPOST_CHANNEL_KEYS = frozenset({"tgchannelru", "tgchannelen"})
 
-# How long after posting we care about dense early samples.
-YOUNG_POST_MAX_AGE = timedelta(hours=48)
-# Full sweep still refreshes a wider window for mature 24h labels.
+YOUNG_POST_MAX_AGE_HOURS = 48
 FULL_SWEEP_MESSAGE_LIMIT = 200
 FULL_SWEEP_MAX_AGE = timedelta(days=30)
 
-# Source-channel post stats (meme_raw_telegram.forwards). Forward rate at ~24h
-# tracks the final one (Spearman ~0.9), so one read per post is enough.
 SOURCE_STATS_MAX_CHANNELS = 120
 SOURCE_STATS_BUDGET_SECONDS = 240
 SOURCE_STATS_MAX_FLOOD_WAIT = 30
-# Old source posts read per run, crossposted memes first, then by bot likes.
 SOURCE_STATS_BACKFILL = 3000
 
 
+class SourcePost(TypedDict):
+    id: int
+    post_id: int
+    source_id: int
+    url: str
+    peer_id: int | None
+    peer_hash: int | None
+    old: int
+
+
+_SOURCE_POSTS = TypeAdapter(list[SourcePost])
+
+
 def _get_telethon_client() -> TelegramClient | None:
-    """Create a Telethon client from env vars. Returns None if not configured."""
     required = [
         settings.TELEGRAM_API_ID,
         settings.TELEGRAM_API_HASH,
@@ -90,47 +81,24 @@ def _get_telethon_client() -> TelegramClient | None:
     )
 
 
-def _extract_metrics(msg) -> tuple[int, int, int, dict[str, int], int]:
-    """Return (views, forwards, reactions_total, reactions_detail, comments)."""
-    views = getattr(msg, "views", None) or 0
-    forwards = getattr(msg, "forwards", None) or 0
-    reaction_count = 0
-    reactions_detail: dict[str, int] = {}
-    if msg.reactions and hasattr(msg.reactions, "results"):
-        for r in msg.reactions.results:
-            reaction_count += r.count
-            emoji = getattr(r.reaction, "emoticon", str(r.reaction))
-            reactions_detail[emoji] = r.count
-    comments = 0
-    if msg.replies:
-        comments = getattr(msg.replies, "replies", 0) or 0
-    return views, forwards, reaction_count, reactions_detail, comments
-
-
-async def _persist_crosspost_metrics(
-    *,
-    channel_key: str,
-    meme_id: int,
-    telegram_message_id: int,
-    views: int,
-    forwards: int,
-    reactions: int,
-    comments: int,
-    reactions_detail: dict[str, int],
-    message_text: str | None = None,
-) -> None:
-    """Write one snapshot row + update live columns on ``crossposting``."""
+async def _persist_crosspost_metrics(channel_key: str, meme_id: int, msg: Message) -> None:
+    """Write one snapshot row and update the live columns on ``crossposting``."""
+    views, forwards = msg.views or 0, msg.forwards or 0
+    results = msg.reactions.results if msg.reactions else []
+    reaction_count = sum(r.count for r in results)
+    detail = {getattr(r.reaction, "emoticon", str(r.reaction)): r.count for r in results}
+    comments = (msg.replies.replies or 0) if msg.replies else 0
     await execute(
         insert(crossposting_snapshots).values(
             channel=channel_key,
             meme_id=meme_id,
-            telegram_message_id=telegram_message_id,
+            telegram_message_id=msg.id,
             views=views,
             forwards=forwards,
-            reactions=reactions,
+            reactions=reaction_count,
             comments=comments,
-            reactions_detail=reactions_detail or None,
-            message_text=(message_text or "")[:500] if message_text is not None else None,
+            reactions_detail=detail or None,
+            message_text=(msg.text or "")[:500],
         )
     )
     await execute(
@@ -143,20 +111,17 @@ async def _persist_crosspost_metrics(
         {
             "views": views,
             "fwd": forwards,
-            "react": reactions,
+            "react": reaction_count,
             "comments": comments,
-            "rdetail": json.dumps(reactions_detail) if reactions_detail else None,
+            "rdetail": json.dumps(detail) if detail else None,
             "ch": channel_key,
-            "msg_id": telegram_message_id,
+            "msg_id": msg.id,
         },
     )
 
 
-async def _with_telethon_client():
-    """Async context-style connect. Caller must disconnect.
-
-    Returns client or None if misconfigured / unauthorized.
-    """
+async def _with_telethon_client() -> TelegramClient | None:
+    """A connected, authorized client, or None. The caller disconnects it."""
     log = get_run_logger()
     client = _get_telethon_client()
     if client is None:
@@ -176,38 +141,17 @@ async def _with_telethon_client():
 
 
 async def refresh_crosspost_message_stats(
-    channel_key: str,
-    telegram_message_id: int,
-    meme_id: int,
-) -> dict[str, Any] | None:
-    """Fetch stats for one channel message and persist snapshot + live columns.
-
-    Safe to call from post-hooks: returns None and logs on soft failures
-    (no Telethon, private channel, missing message). Does not raise FloodWait
-    to the caller — logs and returns None.
-    """
+    channel_key: str, telegram_message_id: int, meme_id: int
+) -> None:
+    """Snapshot one crosspost right after posting."""
     log = get_run_logger()
-    if channel_key not in CHANNELS:
-        log.warning("Unknown channel_key=%s for stats refresh", channel_key)
-        return None
-    if channel_key not in CROSSPOST_CHANNEL_KEYS:
-        log.warning("channel_key=%s is not a crosspost channel; skip", channel_key)
-        return None
-
     username = CHANNELS[channel_key]
     client = await _with_telethon_client()
     if client is None:
-        return None
-
+        return
     try:
-        try:
-            entity = await client.get_entity(username)
-        except ChannelPrivateError:
-            log.error("Cannot access @%s — private or no access", username)
-            return None
-
-        messages = await client.get_messages(entity, ids=telegram_message_id)
-        msg = messages if not isinstance(messages, list) else (messages[0] if messages else None)
+        entity = await client.get_entity(username)
+        msg = await client.get_messages(entity, ids=telegram_message_id)
         if msg is None:
             log.warning(
                 "No Telegram message id=%s on @%s (meme_id=%s)",
@@ -215,122 +159,54 @@ async def refresh_crosspost_message_stats(
                 username,
                 meme_id,
             )
-            return None
-
-        views, forwards, reaction_count, reactions_detail, comments = _extract_metrics(msg)
-        await _persist_crosspost_metrics(
-            channel_key=channel_key,
-            meme_id=meme_id,
-            telegram_message_id=telegram_message_id,
-            views=views,
-            forwards=forwards,
-            reactions=reaction_count,
-            comments=comments,
-            reactions_detail=reactions_detail,
-            message_text=msg.text or "",
-        )
-        log.info(
-            "Refreshed stats @%s msg=%s meme=%s views=%s forwards=%s",
-            username,
-            telegram_message_id,
-            meme_id,
-            views,
-            forwards,
-        )
-        return {
-            "channel": channel_key,
-            "meme_id": meme_id,
-            "telegram_message_id": telegram_message_id,
-            "views": views,
-            "forwards": forwards,
-            "reactions": reaction_count,
-            "comments": comments,
-        }
-    except FloodWaitError as e:
-        log.warning("Telethon flood wait %ss on single-msg refresh @%s", e.seconds, username)
-        return None
-    except SessionExpiredError:
-        log.error("Telethon session expired during single-msg refresh")
-        return None
-    except Exception as e:
-        log.error(
-            "Single-msg stats refresh failed @%s msg=%s: %s",
-            username,
-            telegram_message_id,
-            e,
-        )
-        return None
+            return
+        await _persist_crosspost_metrics(channel_key, meme_id, msg)
+        log.info("Refreshed stats @%s msg=%s meme=%s", username, telegram_message_id, meme_id)
     finally:
         await client.disconnect()
 
 
-async def _collect_post_stats(client: TelegramClient, channel_key: str, channel_username: str):
-    """Full sweep: views/forwards/reactions for recent crossposts in a channel."""
+async def _persist_known(
+    channel_key: str, messages: list[Message | None], meme_by_message: dict[int, int]
+) -> int:
+    saved = 0
+    for msg in messages:
+        if msg is not None and msg.id in meme_by_message:
+            await _persist_crosspost_metrics(channel_key, meme_by_message[msg.id], msg)
+            saved += 1
+    return saved
+
+
+async def _collect_post_stats(
+    client: TelegramClient, channel_key: str, channel_username: str
+) -> None:
+    """Views, forwards and reactions of the channel's recent crossposts."""
     log = get_run_logger()
-
-    try:
-        entity = await client.get_entity(channel_username)
-    except ChannelPrivateError:
-        log.error(f"Cannot access @{channel_username} — private or no access")
-        return
-
-    # Meme crossposts get most views in the first 48h; re-updating is cheap.
+    entity = await client.get_entity(channel_username)
     messages = await client.get_messages(entity, limit=FULL_SWEEP_MESSAGE_LIMIT)
-
-    cutoff = datetime.utcnow() - FULL_SWEEP_MAX_AGE
-    recent_messages = [m for m in messages if m.date and m.date.replace(tzinfo=None) > cutoff]
-
-    log.info(f"@{channel_username}: {len(recent_messages)} posts in last 30d")
-
-    if not recent_messages:
+    cutoff = datetime.now(UTC) - FULL_SWEEP_MAX_AGE
+    recent = [m for m in messages if m.date and m.date > cutoff]
+    log.info("@%s: %s posts in last 30d", channel_username, len(recent))
+    if not recent:
         return
 
-    crosspost_rows = await fetch_all(
+    rows = await fetch_all(
         text(
             "SELECT meme_id, telegram_message_id FROM crossposting "
             "WHERE channel = :channel AND telegram_message_id IS NOT NULL"
         ),
         {"channel": channel_key},
     )
-    known_crosspost = (
-        {r["telegram_message_id"]: r["meme_id"] for r in crosspost_rows} if crosspost_rows else {}
-    )
-
-    crosspost_snapshots = 0
-    for msg in recent_messages:
-        views, forwards, reaction_count, reactions_detail, comments = _extract_metrics(msg)
-
-        meme_id = known_crosspost.get(msg.id)
-
-        if meme_id is not None:
-            await _persist_crosspost_metrics(
-                channel_key=channel_key,
-                meme_id=meme_id,
-                telegram_message_id=msg.id,
-                views=views,
-                forwards=forwards,
-                reactions=reaction_count,
-                comments=comments,
-                reactions_detail=reactions_detail,
-                message_text=msg.text or "",
-            )
-            crosspost_snapshots += 1
-
-    log.info(f"@{channel_username}: {crosspost_snapshots} crosspost snapshots")
+    known = {r["telegram_message_id"]: r["meme_id"] for r in rows}
+    saved = await _persist_known(channel_key, recent, known)
+    log.info("@%s: %s crosspost snapshots", channel_username, saved)
 
 
 async def _collect_young_crosspost_stats(
-    client: TelegramClient,
-    channel_key: str,
-    channel_username: str,
-    *,
-    max_age: timedelta = YOUNG_POST_MAX_AGE,
+    client: TelegramClient, channel_key: str, channel_username: str
 ) -> int:
-    """Refresh only young crossposts (dense early samples for canaries)."""
+    """Refresh only young crossposts: dense early samples."""
     log = get_run_logger()
-    if channel_key not in CROSSPOST_CHANNEL_KEYS:
-        return 0
-
     young = await fetch_all(
         text(
             """
@@ -342,102 +218,42 @@ async def _collect_young_crosspost_stats(
             ORDER BY created_at DESC
             """
         ),
-        {
-            "channel": channel_key,
-            "max_age_hours": int(max_age.total_seconds() // 3600),
-        },
+        {"channel": channel_key, "max_age_hours": YOUNG_POST_MAX_AGE_HOURS},
     )
     if not young:
         log.info("@%s: no young crossposts to refresh", channel_username)
         return 0
 
-    try:
-        entity = await client.get_entity(channel_username)
-    except ChannelPrivateError:
-        log.error("Cannot access @%s — private or no access", channel_username)
-        return 0
-
-    ids = [int(r["telegram_message_id"]) for r in young]
-    id_to_meme = {int(r["telegram_message_id"]): int(r["meme_id"]) for r in young}
-
-    # Telethon accepts a list of ids; may return list aligned with request.
-    messages = await client.get_messages(entity, ids=ids)
-    if not isinstance(messages, list):
-        messages = [messages]
-
-    refreshed = 0
-    for msg in messages:
-        if msg is None:
-            continue
-        meme_id = id_to_meme.get(msg.id)
-        if meme_id is None:
-            continue
-        views, forwards, reaction_count, reactions_detail, comments = _extract_metrics(msg)
-        await _persist_crosspost_metrics(
-            channel_key=channel_key,
-            meme_id=meme_id,
-            telegram_message_id=msg.id,
-            views=views,
-            forwards=forwards,
-            reactions=reaction_count,
-            comments=comments,
-            reactions_detail=reactions_detail,
-            message_text=msg.text or "",
-        )
-        refreshed += 1
-
-    log.info("@%s: refreshed %s/%s young crossposts", channel_username, refreshed, len(young))
-    return refreshed
+    entity = await client.get_entity(channel_username)
+    known = {r["telegram_message_id"]: r["meme_id"] for r in young}
+    messages = await client.get_messages(entity, ids=list(known))
+    saved = await _persist_known(channel_key, messages, known)
+    log.info("@%s: refreshed %s/%s young crossposts", channel_username, saved, len(young))
+    return saved
 
 
 async def _collect_subscriber_count(
-    client: TelegramClient,
-    channel_key: str,
-    channel_username: str,
-):
-    """Snapshot daily subscriber count for a channel."""
+    client: TelegramClient, channel_key: str, channel_username: str
+) -> None:
     log = get_run_logger()
-
-    try:
-        entity = await client.get_entity(channel_username)
-        full = await client(GetFullChannelRequest(entity))
-        count = full.full_chat.participants_count
-    except ChannelPrivateError:
-        log.error(f"Cannot access channel @{channel_username} for subscriber count")
-        return
-    except Exception as e:
-        log.warning(f"Failed to get subscriber count for @{channel_username}: {e}")
-        return
-
-    today = datetime.utcnow().date()
-    stmt = (
+    entity = await client.get_entity(channel_username)
+    full = await client(GetFullChannelRequest(entity))
+    count = full.full_chat.participants_count
+    await execute(
         insert(channel_daily_stats)
-        .values(
-            channel=channel_key,
-            date=today,
-            subscriber_count=count,
-        )
+        .values(channel=channel_key, date=datetime.now(UTC).date(), subscriber_count=count)
         .on_conflict_do_update(
             index_elements=["channel", "date"],
             set_={"subscriber_count": count},
         )
     )
-    await execute(stmt)
-    log.info(f"@{channel_username}: {count} subscribers")
+    log.info("@%s: %s subscribers", channel_username, count)
 
 
 async def _collect_source_post_stats(client: TelegramClient) -> int:
-    """One Telethon read of views/forwards for source posts aged 20–48h, then (budget
-    left) a lifetime read of older posts behind posted or well-liked memes: the
-    source-proven pool test (experiments/2026-12-11-crosspost-source-proven-duel.md).
+    """Read source posts aged 20-48h, then older posts behind posted or liked memes.
 
-    Shares the caller's client (the StringSession must never run twice at once).
-    Resolved channel peers are cached in ``meme_source.data.tg_peer`` so
-    usernames are resolved once, not every run. Posts Telegram no longer returns
-    get ``stats_fetched_at`` with NULL forwards so they are not retried.
-
-    ponytail: the date filter has no index (seq scan 4x/day); add a partial index
-    on (date) WHERE stats_fetched_at IS NULL if this query shows up as slow.
+    Peers are cached in ``meme_source.data.tg_peer``, see docs/adr/0016.
     """
     log = get_run_logger()
     rows = await fetch_all(
@@ -478,8 +294,8 @@ async def _collect_source_post_stats(client: TelegramClient) -> int:
         ),
         {"backfill": SOURCE_STATS_BACKFILL},
     )
-    by_source: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    for r in rows:
+    by_source: dict[int, list[SourcePost]] = defaultdict(list)
+    for r in _SOURCE_POSTS.validate_python(rows):
         by_source[r["source_id"]].append(r)
 
     deadline = time.monotonic() + SOURCE_STATS_BUDGET_SECONDS
@@ -507,11 +323,7 @@ async def _collect_source_post_stats(client: TelegramClient) -> int:
             for i in range(0, len(posts), 100):
                 chunk = posts[i : i + 100]
                 msgs = await client.get_messages(entity, ids=[p["post_id"] for p in chunk])
-                if not isinstance(msgs, list):
-                    msgs = [msgs]
-                # views stays the parser's value: raw_impr_rank ranks reactions/views
-                # within source, and a later denominator would sink fresh memes.
-                fwds = [None if m is None else _extract_metrics(m)[1] for m in msgs]
+                fwds = [None if m is None else m.forwards or 0 for m in msgs]
                 await execute(
                     text(
                         "UPDATE meme_raw_telegram r SET "
@@ -531,8 +343,7 @@ async def _collect_source_post_stats(client: TelegramClient) -> int:
             raise
         except Exception as e:
             log.warning("Source stats failed @%s: %s", username, e)
-            # old posts never age out of the query: give up on them, not retry each run
-            old_ids = [p["id"] for p in posts if p.get("old")]
+            old_ids = [p["id"] for p in posts if p["old"]]
             if old_ids:
                 await execute(
                     text(
@@ -540,7 +351,7 @@ async def _collect_source_post_stats(client: TelegramClient) -> int:
                     ),
                     {"ids": old_ids},
                 )
-            if src["peer_id"]:  # stale cached peer → re-resolve next run
+            if src["peer_id"]:
                 await execute(
                     text("UPDATE meme_source SET data = data - 'tg_peer' WHERE id = :id"),
                     {"id": source_id},
@@ -571,18 +382,17 @@ async def collect_channel_stats():
                 await _collect_post_stats(client, channel_key, channel_username)
                 await _collect_subscriber_count(client, channel_key, channel_username)
             except FloodWaitError as e:
-                log.warning(f"Telethon flood wait: {e.seconds}s — skipping @{channel_username}")
+                log.warning("Telethon flood wait: %ss — skipping @%s", e.seconds, channel_username)
             except SessionExpiredError:
-                log.error("Telethon session expired mid-collection")
+                log.exception("Telethon session expired mid-collection")
                 return
-            except Exception as e:
-                log.error(f"Error collecting stats for @{channel_username}: {e}")
+            except Exception:
+                log.exception("Error collecting stats for @%s", channel_username)
 
-        # Same client/session as above: never open a second concurrent session.
         try:
             await _collect_source_post_stats(client)
-        except Exception as e:
-            log.error(f"Source post stats failed: {e}")
+        except Exception:
+            log.exception("Source post stats failed")
     finally:
         await client.disconnect()
 
@@ -597,11 +407,7 @@ async def collect_channel_stats():
     on_failure=[notify_telegram_on_failure],
 )
 async def collect_young_channel_stats():
-    """Hourly dense refresh for crossposts younger than 48h (early fwd/views).
-
-    Complements the 6h full sweep so canaries (e.g. score_version=4) get
-    1h/3h/6h samples instead of waiting up to a full 6h cycle.
-    """
+    """Hourly refresh of crossposts younger than 48h, between the 6h full sweeps."""
     log = get_run_logger()
     client = await _with_telethon_client()
     if client is None:
@@ -618,8 +424,8 @@ async def collect_young_channel_stats():
             except SessionExpiredError:
                 log.error("Telethon session expired mid young-post collection")
                 return
-            except Exception as e:
-                log.error("Young-post stats error @%s: %s", username, e)
+            except Exception:
+                log.exception("Young-post stats error @%s", username)
     finally:
         await client.disconnect()
 

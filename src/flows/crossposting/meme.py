@@ -142,14 +142,12 @@ async def _safe_refresh_crosspost_stats(
     """The first snapshot right after the post; a failure must not fail the flow."""
     try:
         await refresh_crosspost_message_stats(channel.value, telegram_message_id, meme_id)
-    except Exception as e:
-        logger.warning(
-            "Post-hook stats refresh failed channel=%s meme=%s msg=%s: %s",
+    except Exception:
+        logger.exception(
+            "Post-hook stats refresh failed channel=%s meme=%s msg=%s",
             channel.value,
             meme_id,
             telegram_message_id,
-            e,
-            exc_info=True,
         )
 
 
