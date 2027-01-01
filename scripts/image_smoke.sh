@@ -45,7 +45,8 @@ docker run --rm "${app[@]}" "$name" alembic upgrade head
 docker run -d --name "$name-api" "${app[@]}" "$name" >/dev/null
 docker run -d --name "$name-flows" "${app[@]}" -e PROCESS=flows "$name" >/dev/null
 
-wait_for "API answers /healthcheck" "$name-api" docker exec "$name-api" python -c \
-    'import urllib.request; urllib.request.urlopen("http://127.0.0.1:9000/healthcheck", timeout=2)'
-wait_for "Prefect runner serves the flows" "$name-flows" \
-    sh -c "docker logs $name-flows 2>&1 | grep -q 'being served'"
+healthy() {
+    [ "$(docker inspect -f '{{.State.Health.Status}}' "$1")" = healthy ]
+}
+wait_for "API passes its health check" "$name-api" healthy "$name-api"
+wait_for "Prefect runner passes its health check" "$name-flows" healthy "$name-flows"
