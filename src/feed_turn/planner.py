@@ -1,70 +1,36 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from math import ceil
-from typing import TypedDict
-
-COLD_START_1 = "cold_start_1"
-COLD_START_2 = "cold_start_2"
-COLD_START_3 = "cold_start_3"
-GROWING = "growing"
-MATURE = "mature"
 
 COLD_START_MEMES = 30
 LOW_SENT_SHARE = 0.75
-MATURE_BLEND_WEIGHTS = {
-    "best_uploaded_memes": 0.3,
-    "like_spread_and_recent_memes": 0.25,
-    "lr_smoothed": 0.35,
-    "recently_liked": 0.3,
-    "goat": 0.1,
-    "es_ranked": 0.1,
-}
-
-
-class EngineOptions(TypedDict, total=False):
-    min_sends: int
-    candidate_guardrails_enabled: bool
 
 
 @dataclass(frozen=True, slots=True)
-class EngineFallback:
+class ColdStart:
+    stage: str
     engine: str
-    kwargs: EngineOptions = field(default_factory=EngineOptions)
-
-
-COLD_START_FALLBACKS = (
-    EngineFallback("text_light_lr_smoothed", {"min_sends": 10}),
-    EngineFallback("best_uploaded_memes"),
-)
 
 
 @dataclass(frozen=True, slots=True)
-class SingleEnginePlan:
-    maturity_stage: str
-    primary_engine: str
-    fallback_engines: tuple[EngineFallback, ...] = COLD_START_FALLBACKS
+class Blend:
+    stage: str
+    weights: dict[str, float]
+    first: str
+    fallbacks: tuple[str, ...] = ()
 
 
-@dataclass(frozen=True, slots=True)
-class BlendPlan:
-    maturity_stage: str
-    blend_weights: dict[str, float]
-    fixed_pos: dict[int, str]
-    fallback_engines: tuple[EngineFallback, ...] = ()
-
-
-type CandidateSelectionPlan = SingleEnginePlan | BlendPlan
-
-PLANS_BELOW_NMEMES_SENT: dict[float, CandidateSelectionPlan] = {
-    6: SingleEnginePlan(COLD_START_1, "cold_start_explore"),
-    16: SingleEnginePlan(COLD_START_2, "cold_start_adapt"),
-    COLD_START_MEMES: BlendPlan(
-        COLD_START_3,
+COLD_START_FALLBACKS = ("text_light_lr_smoothed_sent_10", "best_uploaded_memes")
+PLANS_BELOW_NMEMES_SENT: dict[float, ColdStart | Blend] = {
+    6: ColdStart("cold_start_1", "cold_start_explore"),
+    16: ColdStart("cold_start_2", "cold_start_adapt"),
+    COLD_START_MEMES: Blend(
+        "cold_start_3",
         {"cold_start_adapt": 0.4, "best_uploaded_memes": 0.3, "text_light_lr_smoothed": 0.3},
-        {0: "cold_start_adapt"},
-        (EngineFallback("cold_start_adapt"), *COLD_START_FALLBACKS),
+        first="cold_start_adapt",
+        fallbacks=("cold_start_adapt", *COLD_START_FALLBACKS),
     ),
-    100: BlendPlan(
-        GROWING,
+    100: Blend(
+        "growing",
         {
             "best_uploaded_memes": 0.1,
             "lr_smoothed": 0.3,
@@ -73,14 +39,21 @@ PLANS_BELOW_NMEMES_SENT: dict[float, CandidateSelectionPlan] = {
             "es_ranked": 0.1,
             "like_spread_and_recent_memes": 0.2,
         },
-        {0: "lr_smoothed"},
+        first="lr_smoothed",
     ),
-    float("inf"): BlendPlan(MATURE, MATURE_BLEND_WEIGHTS, {0: "lr_smoothed"}),
+    float("inf"): Blend(
+        "mature",
+        {
+            "best_uploaded_memes": 0.3,
+            "like_spread_and_recent_memes": 0.25,
+            "lr_smoothed": 0.35,
+            "recently_liked": 0.3,
+            "goat": 0.1,
+            "es_ranked": 0.1,
+        },
+        first="lr_smoothed",
+    ),
 }
-
-
-def plan_candidate_selection(nmemes_sent: int) -> CandidateSelectionPlan:
-    return next(plan for below, plan in PLANS_BELOW_NMEMES_SENT.items() if nmemes_sent < below)
 
 
 def is_cold_start(nmemes_sent: int, nsessions: int, account_too_old: bool) -> bool:
@@ -88,12 +61,10 @@ def is_cold_start(nmemes_sent: int, nsessions: int, account_too_old: bool) -> bo
     return nmemes_sent < COLD_START_MEMES and nsessions <= 1 and not account_too_old
 
 
-def plan_candidate_selection_for_user(
-    nmemes_sent: int, nsessions: int, account_too_old: bool
-) -> CandidateSelectionPlan:
+def plan_feed(nmemes_sent: int, nsessions: int, *, account_too_old: bool) -> ColdStart | Blend:
     if not is_cold_start(nmemes_sent, nsessions, account_too_old):
         nmemes_sent = max(nmemes_sent, COLD_START_MEMES)
-    return plan_candidate_selection(nmemes_sent)
+    return next(plan for below, plan in PLANS_BELOW_NMEMES_SENT.items() if nmemes_sent < below)
 
 
 def low_sent_quota(limit: int, user_type: str | None) -> int:

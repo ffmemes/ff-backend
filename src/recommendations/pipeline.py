@@ -1,23 +1,20 @@
 import asyncio
 import logging
-import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from itertools import groupby
 from time import perf_counter
-from typing import Unpack
 
 from src.feed_turn.planner import (
-    BlendPlan,
-    EngineFallback,
-    EngineOptions,
-    SingleEnginePlan,
+    COLD_START_FALLBACKS,
+    Blend,
+    ColdStart,
     low_sent_quota,
-    plan_candidate_selection_for_user,
+    plan_feed,
 )
 from src.observability.sentry import sentry_log_extra
 from src.recommendations.blender import blend, space_by_source
-from src.recommendations.candidates import CandidatesRetriever
+from src.recommendations.candidates import fetch_candidates
 from src.redis import QueuedMeme
 
 logger = logging.getLogger(__name__)
@@ -25,211 +22,139 @@ logger = logging.getLogger(__name__)
 SPACING_OVERFETCH = 3
 GUARDED_POSITIONS = range(2, 11)
 
+type Memes = list[QueuedMeme]
+type Fetch = Callable[[str, int, int, Sequence[int]], Awaitable[Memes]]
 
-@dataclass(frozen=True, slots=True)
-class RecommendationBatchRequest:
+
+@dataclass(slots=True)
+class Batch:
+    """One refill of one user's feed: the request, then what happened to it."""
+
     user_id: int
     limit: int
     nmemes_sent: int
     nsessions: int = 0
-    cold_start_account_too_old: bool = False
+    account_too_old: bool = False
     user_type: str | None = None
     queue: Sequence[QueuedMeme] = ()
-    random_seed: int | None = None
+    stage: str = "low_sent"
+    runs: list[tuple[str, int | str]] = field(default_factory=list)
+    fallback: str | None = None
+
+    def log(self, selected_count: int, seconds: float) -> None:
+        errors = sum(isinstance(result, str) for _, result in self.runs)
+        fields = {
+            "maturity_stage": self.stage,
+            "user_type": self.user_type,
+            "limit": self.limit,
+            "nmemes_sent": self.nmemes_sent,
+            "queue_len_before": len(self.queue),
+            "selected_count": selected_count,
+            "duration_ms": int(seconds * 1000),
+            "engine_count": len(self.runs),
+            "engine_error_count": errors,
+            "engine_empty_count": sum(result == 0 for _, result in self.runs),
+            "fallback_used": self.fallback,
+        }
+        logger.log(
+            logging.WARNING if errors else logging.INFO,
+            "recommendation batch diagnostics",
+            extra=sentry_log_extra({"recommendation_batch": fields}),
+        )
 
 
-@dataclass(slots=True)
-class RecommendationBatchDiagnostics:
-    request: RecommendationBatchRequest
-    batch_id: str = field(default_factory=lambda: str(uuid.uuid4()))
-    maturity_stage: str | None = None
-    cold_start_candidate_guardrails_applied: bool = False
-    selected_count: int = 0
-    enqueued_count: int = 0
-    duration_ms: int = 0
-    engine_runs: list[tuple[str, int | str]] = field(default_factory=list)
-    low_sent_count: int = 0
-    fallback_used: str | None = None
-    last_resort_used: bool = False
-    outcome: str = "success"
-    error_type: str | None = None
-
-    @property
-    def engine_error_count(self) -> int:
-        return sum(isinstance(count_or_error, str) for _, count_or_error in self.engine_runs)
-
-
-@dataclass(frozen=True, slots=True)
-class RecommendationBatchResult:
-    selected: list[QueuedMeme]
-    diagnostics: RecommendationBatchDiagnostics
-
-
-def record_recommendation_batch_diagnostics(diagnostics: RecommendationBatchDiagnostics) -> None:
-    request = diagnostics.request
-    fields = {
-        "batch_id": diagnostics.batch_id,
-        "maturity_stage": diagnostics.maturity_stage,
-        "user_type": request.user_type,
-        "limit": request.limit,
-        "nmemes_sent": request.nmemes_sent,
-        "nsessions": request.nsessions,
-        "cold_start_account_too_old": request.cold_start_account_too_old,
-        "cold_start_candidate_guardrails_applied": (
-            diagnostics.cold_start_candidate_guardrails_applied
-        ),
-        "queue_len_before": len(request.queue),
-        "selected_count": diagnostics.selected_count,
-        "enqueued_count": diagnostics.enqueued_count,
-        "duration_ms": diagnostics.duration_ms,
-        "engine_count": len(diagnostics.engine_runs),
-        "engine_error_count": diagnostics.engine_error_count,
-        "engine_empty_count": sum(count == 0 for _, count in diagnostics.engine_runs),
-        "low_sent_count": diagnostics.low_sent_count,
-        "fallback_used": diagnostics.fallback_used,
-        "last_resort_used": diagnostics.last_resort_used,
-        "outcome": diagnostics.outcome,
-        "error_type": diagnostics.error_type,
-    }
-    healthy = diagnostics.outcome == "success" and not diagnostics.engine_error_count
-    logger.log(
-        logging.INFO if healthy else logging.WARNING,
-        "recommendation batch diagnostics",
-        extra=sentry_log_extra({"recommendation_batch": fields}),
-    )
-
-
-async def build_batch(
-    request: RecommendationBatchRequest, retriever: CandidatesRetriever | None = None
-) -> RecommendationBatchResult:
-    """Pick the next memes of one user's feed.
-
-    The caller puts them in the queue and records the diagnostics.
-    """
-    diagnostics = RecommendationBatchDiagnostics(request)
-    builder = _BatchBuilder(request, retriever or CandidatesRetriever(), diagnostics)
+async def build_batch(batch: Batch, fetch: Fetch = fetch_candidates) -> Memes:
+    """Pick the next memes of one user's feed. The caller puts them in the queue."""
     started_at = perf_counter()
+    picked: Memes = []
     try:
-        selected = await builder.select()
-    except Exception as error:
-        diagnostics.duration_ms = int((perf_counter() - started_at) * 1000)
-        diagnostics.outcome = "failure"
-        diagnostics.error_type = type(error).__name__
-        record_recommendation_batch_diagnostics(diagnostics)
-        raise
-    selected = space_by_source(selected, _sources(request.queue), request.limit)
-    diagnostics.duration_ms = int((perf_counter() - started_at) * 1000)
-    diagnostics.selected_count = len(selected)
-    return RecommendationBatchResult(selected, diagnostics)
+        picked = await _Builder(batch, fetch).pick()
+    finally:
+        batch.log(len(picked), perf_counter() - started_at)
+    return picked
 
 
 @dataclass(frozen=True, slots=True)
-class _BatchBuilder:
-    request: RecommendationBatchRequest
-    retriever: CandidatesRetriever
-    diagnostics: RecommendationBatchDiagnostics
+class _Builder:
+    batch: Batch
+    fetch: Fetch
 
-    async def select(self) -> list[QueuedMeme]:
-        limit, queue = self.request.limit, self.request.queue
-        quota = low_sent_quota(limit, self.request.user_type)
-        if not quota:
-            return await self._select_by_plan(limit, queue)
+    async def pick(self) -> Memes:
+        limit, queue = self.batch.limit, self.batch.queue
+        quota = low_sent_quota(limit, self.batch.user_type)
+        picked = await self._spaced("low_sent_pool", quota, queue) if quota else []
+        if len(picked) < limit:
+            picked += await self._pick_by_plan(limit - len(picked), [*queue, *picked])
+        if quota and not picked:
+            picked = await self._spaced("last_resort", limit, queue)
+        return space_by_source(picked, queue, limit)
 
-        selected = await self._fetch_spaced("low_sent_pool", quota, queue)
-        self.diagnostics.low_sent_count = len(selected)
-        if len(selected) < limit:
-            selected += await self._select_by_plan(limit - len(selected), [*queue, *selected])
-        if not selected:
-            selected = await self._fetch_spaced("last_resort", limit, queue)
-            self.diagnostics.last_resort_used = bool(selected)
-        return selected
+    async def _pick_by_plan(self, limit: int, ahead: Memes) -> Memes:
+        batch = self.batch
+        plan = plan_feed(batch.nmemes_sent, batch.nsessions, account_too_old=batch.account_too_old)
+        batch.stage = plan.stage
+        match plan:
+            case Blend():
+                return await self._blend(plan, limit, ahead)
+            case ColdStart():
+                return await self._cold_start(plan.engine, limit, ahead)
 
-    async def _select_by_plan(self, limit: int, ahead: Sequence[QueuedMeme]) -> list[QueuedMeme]:
-        plan = plan_candidate_selection_for_user(
-            self.request.nmemes_sent,
-            self.request.nsessions,
-            self.request.cold_start_account_too_old,
-        )
-        self.diagnostics.maturity_stage = plan.maturity_stage
-        if isinstance(plan, BlendPlan):
-            selected = await self._select_blend(plan, limit, ahead)
-        else:
-            selected = await self._select_cold_start(plan, limit, ahead)
-        return selected or await self._select_fallback(plan.fallback_engines, limit, ahead)
-
-    async def _select_blend(
-        self, plan: BlendPlan, limit: int, ahead: Sequence[QueuedMeme]
-    ) -> list[QueuedMeme]:
-        weights = plan.blend_weights
+    async def _blend(self, plan: Blend, limit: int, ahead: Memes) -> Memes:
         overfetch = limit * SPACING_OVERFETCH
-        results = await asyncio.gather(
-            *(self._fetch(engine, overfetch, ahead) for engine in weights), return_exceptions=True
+        found = await asyncio.gather(
+            *(self._fetch(engine, overfetch, ahead) for engine in plan.weights),
+            return_exceptions=True,
         )
-        candidates: dict[str, list[QueuedMeme]] = {engine: [] for engine in weights}
-        for engine, result in zip(weights, results, strict=True):
+        candidates: dict[str, Memes] = {}
+        for engine, result in zip(plan.weights, found, strict=True):
             if isinstance(result, BaseException):
-                logger.warning(
-                    "recommendation engine %s failed for user %d",
-                    engine,
-                    self.request.user_id,
-                    exc_info=result,
-                )
+                logger.warning("recommendation engine %s failed", engine, exc_info=result)
             else:
                 candidates[engine] = result
-        blended = blend(candidates, weights, plan.fixed_pos, overfetch, self.request.random_seed)
-        return space_by_source(blended, _sources(ahead), limit)
+        picked = space_by_source(
+            blend(candidates, plan.weights, plan.first, overfetch), ahead, limit
+        )
+        return picked or await self._first_found(plan.fallbacks, limit, ahead)
 
-    async def _select_cold_start(
-        self, plan: SingleEnginePlan, limit: int, ahead: Sequence[QueuedMeme]
-    ) -> list[QueuedMeme]:
+    async def _cold_start(self, engine: str, limit: int, ahead: Memes) -> Memes:
         """Weak sources are left out of memes 2 to 10 of a new user."""
-        first = self.request.nmemes_sent + len(ahead) + 1
-        guards = [position in GUARDED_POSITIONS for position in range(first, first + limit)]
-        self.diagnostics.cold_start_candidate_guardrails_applied = any(guards)
-        selected: list[QueuedMeme] = []
-        for guarded, positions in groupby(guards):
+        first = self.batch.nmemes_sent + len(ahead) + 1
+        guarded = f"{engine}_guarded"
+        names = [
+            guarded if position in GUARDED_POSITIONS else engine
+            for position in range(first, first + limit)
+        ]
+        picked: Memes = []
+        for name, positions in groupby(names):
             size = len(list(positions))
-            kwargs: EngineOptions = {"candidate_guardrails_enabled": True} if guarded else {}
-            candidates = await self._fetch_spaced(
-                plan.primary_engine, size, [*ahead, *selected], **kwargs
-            )
-            selected += candidates
-            if guarded and len(candidates) < size:
-                return selected + await self._select_fallback(
-                    plan.fallback_engines, limit - len(selected), [*ahead, *selected]
-                )
-        return selected
+            found = await self._spaced(name, size, [*ahead, *picked])
+            picked += found
+            if name == guarded and len(found) < size:
+                break
+        else:
+            if picked:
+                return picked
+        return picked + await self._first_found(
+            COLD_START_FALLBACKS, limit - len(picked), [*ahead, *picked]
+        )
 
-    async def _select_fallback(
-        self, fallbacks: tuple[EngineFallback, ...], limit: int, ahead: Sequence[QueuedMeme]
-    ) -> list[QueuedMeme]:
-        for fallback in fallbacks:
-            candidates = await self._fetch_spaced(fallback.engine, limit, ahead, **fallback.kwargs)
-            if candidates:
-                self.diagnostics.fallback_used = fallback.engine
-                return candidates
+    async def _first_found(self, engines: Sequence[str], limit: int, ahead: Memes) -> Memes:
+        for engine in engines:
+            if found := await self._spaced(engine, limit, ahead):
+                self.batch.fallback = engine
+                return found
         return []
 
-    async def _fetch_spaced(
-        self, engine: str, limit: int, ahead: Sequence[QueuedMeme], **kwargs: Unpack[EngineOptions]
-    ) -> list[QueuedMeme]:
-        candidates = await self._fetch(engine, limit * SPACING_OVERFETCH, ahead, **kwargs)
-        return space_by_source(candidates, _sources(ahead), limit)
+    async def _spaced(self, engine: str, limit: int, ahead: Sequence[QueuedMeme]) -> Memes:
+        candidates = await self._fetch(engine, limit * SPACING_OVERFETCH, ahead)
+        return space_by_source(candidates, ahead, limit)
 
-    async def _fetch(
-        self, engine: str, limit: int, ahead: Sequence[QueuedMeme], **kwargs: Unpack[EngineOptions]
-    ) -> list[QueuedMeme]:
+    async def _fetch(self, engine: str, limit: int, ahead: Sequence[QueuedMeme]) -> Memes:
         exclude_ids = [meme["id"] for meme in ahead]
         try:
-            candidates = await self.retriever.get_candidates(
-                engine, self.request.user_id, limit, exclude_mem_ids=exclude_ids, **kwargs
-            )
+            found = await self.fetch(engine, self.batch.user_id, limit, exclude_ids)
         except Exception as error:
-            self.diagnostics.engine_runs.append((engine, type(error).__name__))
+            self.batch.runs.append((engine, type(error).__name__))
             raise
-        self.diagnostics.engine_runs.append((engine, len(candidates)))
-        return candidates
-
-
-def _sources(memes: Sequence[QueuedMeme]) -> list[int | None]:
-    return [meme.get("meme_source_id") for meme in memes]
+        self.batch.runs.append((engine, len(found)))
+        return found

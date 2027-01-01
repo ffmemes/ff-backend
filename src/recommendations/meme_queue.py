@@ -5,20 +5,15 @@ from typing import TypedDict
 from sqlalchemy import text
 
 from src import redis
-from src.database import fetch_one, fetch_one_as
+from src.database import fetch_all_as, fetch_one
 from src.feed_turn.planner import COLD_START_MEMES, is_cold_start
 from src.recommendations.blender import SOURCE_GAP
 from src.recommendations.candidates import (
-    COLD_START_RECOMMENDED_BY,
     LOW_SENT_LIVE_REJECTED_SQL,
     LOW_SENT_POOL_STATS_SQL,
-    CandidatesRetriever,
+    fetch_candidates,
 )
-from src.recommendations.pipeline import (
-    RecommendationBatchRequest,
-    build_batch,
-    record_recommendation_batch_diagnostics,
-)
+from src.recommendations.pipeline import Batch, Fetch, build_batch
 from src.recommendations.service import log_recommendation_batch
 from src.storage.schemas import MemeData
 from src.tgbot.user_info import get_user_info
@@ -52,9 +47,7 @@ async def get_next_meme_for_user(user_id: int) -> MemeData | None:
 
 
 async def _queued_meme_is_sendable(
-    user_id: int,
-    meme_id: int,
-    recommended_by: str | None = None,
+    user_id: int, meme_id: int, recommended_by: str | None = None
 ) -> bool:
     pool_filter = (
         f"AND M.id NOT IN ({LOW_SENT_LIVE_REJECTED_SQL}) AND {LOW_SENT_POOL_STATS_SQL}"
@@ -64,74 +57,49 @@ async def _queued_meme_is_sendable(
     row = await fetch_one(
         text(
             f"""
-            SELECT M.id
-            FROM meme M
-            LEFT JOIN user_meme_reaction R
-                ON R.meme_id = M.id
-                AND R.user_id = :user_id
-            LEFT JOIN meme_stats MS
-                ON MS.meme_id = M.id
-            WHERE M.id = :meme_id
-                AND M.status = 'ok'
-                AND R.meme_id IS NULL
-                {pool_filter}
-        """
+        SELECT M.id
+        FROM meme M
+        LEFT JOIN user_meme_reaction R ON R.meme_id = M.id AND R.user_id = :user_id
+        LEFT JOIN meme_stats MS ON MS.meme_id = M.id
+        WHERE M.id = :meme_id
+            AND M.status = 'ok'
+            AND R.meme_id IS NULL
+            {pool_filter}
+    """
         ),
         {"user_id": user_id, "meme_id": meme_id},
     )
-    if row is None or recommended_by not in COLD_START_RECOMMENDED_BY:
-        return row is not None
-
+    if row is None:
+        return False
+    if not (recommended_by or "").startswith("cold_start_"):
+        return True
     state = await _get_realtime_cold_start_routing_state(user_id)
-    return state is not None and is_cold_start(
+    return is_cold_start(
         state["prior_sent_count"],
         state["nsessions_after_next_send"],
         state["cold_start_account_too_old"],
     )
 
 
-async def _get_realtime_cold_start_routing_state(user_id: int) -> ColdStartState | None:
+async def _get_realtime_cold_start_routing_state(user_id: int) -> ColdStartState:
     """Read from raw send history, with the next send counted: user_stats and the cache lag."""
-    return await fetch_one_as(
-        text(
-            """
-            WITH EVENTS AS (
-                SELECT sent_at, FALSE AS is_candidate_send
-                FROM user_meme_reaction
-                WHERE user_id = :user_id
-
-                UNION ALL
-
-                SELECT NOW() AS sent_at, TRUE AS is_candidate_send
-            ),
-            ORDERED_EVENTS AS (
-                SELECT
-                    sent_at,
-                    is_candidate_send,
-                    LAG(sent_at) OVER (ORDER BY sent_at, is_candidate_send) AS previous_sent_at
-                FROM EVENTS
-            ),
-            METRICS AS (
-                SELECT
-                    COUNT(*) FILTER (WHERE NOT is_candidate_send) AS prior_sent_count,
-                    COUNT(*) FILTER (
-                        WHERE previous_sent_at IS NULL
-                            OR sent_at - previous_sent_at > INTERVAL '30 minutes'
-                    ) AS nsessions_after_next_send
-                FROM ORDERED_EVENTS
-            )
-            SELECT
-                U.created_at < NOW() - INTERVAL '30 days' AS cold_start_account_too_old,
-                COALESCE(M.prior_sent_count, 0) AS prior_sent_count,
-                COALESCE(M.nsessions_after_next_send, 1) AS nsessions_after_next_send
-            FROM "user" U
-            CROSS JOIN METRICS M
-            WHERE U.id = :user_id
-        """
-        ),
-        {"user_id": user_id},
-        row=ColdStartState,
-    )
+    query = """
+        SELECT
+            U.created_at < NOW() - INTERVAL '30 days' AS cold_start_account_too_old,
+            COUNT(R.pause) AS prior_sent_count,
+            1 + COUNT(*) FILTER (WHERE R.pause > INTERVAL '30 minutes')
+                AS nsessions_after_next_send
+        FROM "user" U
+        LEFT JOIN (
+            SELECT LEAD(sent_at, 1, NOW()::timestamp) OVER (ORDER BY sent_at) - sent_at AS pause
+            FROM user_meme_reaction
+            WHERE user_id = :user_id
+        ) R ON TRUE
+        WHERE U.id = :user_id
+        GROUP BY U.id
+    """
+    [state] = await fetch_all_as(text(query), {"user_id": user_id}, row=ColdStartState)
+    return state
 
 
 async def clear_meme_queue_for_user(user_id: int) -> None:
@@ -167,59 +135,26 @@ async def check_queue(user_id: int) -> bool:
 
 
 async def generate_recommendations(
-    user_id: int,
-    limit: int,
-    nmemes_sent: int | None = None,
-    retriever: CandidatesRetriever | None = None,
-    random_seed: int | None = None,
-    replace_queue: bool = False,
+    user_id: int, limit: int, *, replace_queue: bool = False, fetch: Fetch = fetch_candidates
 ) -> list[redis.QueuedMeme]:
     user_info = await get_user_info(user_id)
-    if nmemes_sent is None:
-        nmemes_sent = user_info["nmemes_sent"]
-    nsessions = user_info["nsessions"]
+    nmemes_sent, nsessions = user_info["nmemes_sent"], user_info["nsessions"]
     account_too_old = user_info["cold_start_account_too_old"]
     if nmemes_sent < COLD_START_MEMES:
         state = await _get_realtime_cold_start_routing_state(user_id)
-        if state is not None:
-            nmemes_sent = max(nmemes_sent, state["prior_sent_count"])
-            nsessions = max(nsessions, state["nsessions_after_next_send"])
-            account_too_old = account_too_old or state["cold_start_account_too_old"]
+        nmemes_sent = max(nmemes_sent, state["prior_sent_count"])
+        nsessions = max(nsessions, state["nsessions_after_next_send"])
+        account_too_old = account_too_old or state["cold_start_account_too_old"]
 
     queue_key = redis.get_meme_queue_key(user_id)
     queue = await redis.get_all_memes_in_queue_by_key(queue_key)
     if replace_queue:
         queue = [meme for meme in queue if meme["recommended_by"] == "uploaded_meme"]
 
-    result = await build_batch(
-        RecommendationBatchRequest(
-            user_id=user_id,
-            limit=limit,
-            nmemes_sent=nmemes_sent,
-            nsessions=nsessions,
-            cold_start_account_too_old=account_too_old,
-            user_type=user_info["type"],
-            queue=queue,
-            random_seed=random_seed,
-        ),
-        retriever,
-    )
-    candidates, diagnostics = result.selected, result.diagnostics
-    try:
-        if candidates:
-            added = queue + candidates if replace_queue else candidates
-            await redis.add_memes_to_queue_by_key(queue_key, added, replace=replace_queue)
-            diagnostics.enqueued_count = len(candidates)
-            await log_recommendation_batch(
-                user_id,
-                stage=diagnostics.maturity_stage or "low_sent",
-                queue_len=len(queue),
-                candidates=candidates,
-            )
-    except Exception as error:
-        diagnostics.outcome = "enqueue_failure"
-        diagnostics.error_type = type(error).__name__
-        raise
-    finally:
-        record_recommendation_batch_diagnostics(diagnostics)
-    return candidates
+    batch = Batch(user_id, limit, nmemes_sent, nsessions, account_too_old, user_info["type"], queue)
+    picked = await build_batch(batch, fetch)
+    if picked:
+        added = queue + picked if replace_queue else picked
+        await redis.add_memes_to_queue_by_key(queue_key, added, replace=replace_queue)
+        await log_recommendation_batch(user_id, batch.stage, len(queue), picked)
+    return picked
