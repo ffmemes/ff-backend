@@ -6,22 +6,11 @@ or
   X-Admin-Token: <ADMIN_API_TOKEN>
 """
 
-from __future__ import annotations
-
 import secrets
 
 from fastapi import Header, HTTPException, status
 
 from src.config import settings
-
-
-def _extract_bearer(authorization: str | None) -> str | None:
-    if not authorization:
-        return None
-    scheme, _, token = authorization.partition(" ")
-    if scheme.lower() != "bearer" or not token.strip():
-        return None
-    return token.strip()
 
 
 async def require_admin_token(
@@ -35,9 +24,10 @@ async def require_admin_token(
             detail="ADMIN_API_TOKEN is not configured",
         )
 
-    presented = x_admin_token.strip() if x_admin_token else None
+    presented = (x_admin_token or "").strip()
     if not presented:
-        presented = _extract_bearer(authorization)
+        scheme, _, token = (authorization or "").partition(" ")
+        presented = token.strip() if scheme.lower() == "bearer" else ""
 
     if not presented or not secrets.compare_digest(presented, configured):
         raise HTTPException(

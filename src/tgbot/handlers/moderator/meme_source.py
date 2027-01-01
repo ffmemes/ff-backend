@@ -1,7 +1,7 @@
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from html import escape as html_escape
-from typing import Any
 
 from telegram import Message, Update
 from telegram.ext import (
@@ -11,6 +11,7 @@ from telegram.ext import (
 from src import localizer
 from src.flows.parsers.tg import parse_telegram_source
 from src.flows.parsers.vk import parse_vk_source
+from src.redis import UserInfo
 from src.storage.constants import MemeSourceStatus, MemeSourceType
 from src.storage.etl import normalize_telegram_channel_url
 from src.storage.moderation import (
@@ -31,6 +32,21 @@ MEME_SOURCE_LINK_REGEXP = (
 )
 
 _MEME_SOURCE_LINK_RE = re.compile(MEME_SOURCE_LINK_REGEXP)
+_PLATFORMS = (
+    ("t.me/", MemeSourceType.TELEGRAM),
+    ("telegram.me/", MemeSourceType.TELEGRAM),
+    ("vk.com/", MemeSourceType.VK),
+    ("instagram.com/", MemeSourceType.INSTAGRAM),
+)
+_SOURCE_TYPE_LABELS: dict[str, str] = {
+    MemeSourceType.TELEGRAM: "Telegram",
+    MemeSourceType.INSTAGRAM: "Instagram",
+    MemeSourceType.VK: "VK",
+}
+_PARSERS: dict[str, Callable[[int, str], Awaitable[object]]] = {
+    MemeSourceType.VK: parse_vk_source,
+    MemeSourceType.TELEGRAM: parse_telegram_source,
+}
 
 
 def _t(key: str, lang: str | None, **kwargs: object) -> str:
@@ -38,38 +54,28 @@ def _t(key: str, lang: str | None, **kwargs: object) -> str:
     return text.format(**kwargs) if kwargs else text
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MemeSourceLink:
     url: str
     type: MemeSourceType
 
 
 def parse_meme_source_link(text: str | None) -> MemeSourceLink | None:
-    if not text:
-        return None
-
-    match = _MEME_SOURCE_LINK_RE.search(text.strip())
+    match = _MEME_SOURCE_LINK_RE.search((text or "").strip())
     if match is None:
         return None
 
     url = match.group(0).rstrip(".,)")
-    url_lower = url.lower()
-    if url_lower.startswith(("t.me/", "telegram.me/", "vk.com/", "instagram.com/")):
+    if url.lower().startswith(tuple(domain for domain, _ in _PLATFORMS)):
         url = f"https://{url}"
 
-    normalized_lower = url.lower()
-    if "t.me/" in normalized_lower or "telegram.me/" in normalized_lower:
+    for domain, source_type in _PLATFORMS:
+        if domain not in url.lower():
+            continue
+        if source_type != MemeSourceType.TELEGRAM:
+            return MemeSourceLink(url=url.split("?", 1)[0], type=source_type)
         canonical = normalize_telegram_channel_url(url)
-        if canonical is None:
-            return None
-        return MemeSourceLink(url=canonical, type=MemeSourceType.TELEGRAM)
-
-    if "vk.com/" in normalized_lower:
-        return MemeSourceLink(url=url.split("?", 1)[0], type=MemeSourceType.VK)
-
-    if "instagram.com/" in normalized_lower:
-        return MemeSourceLink(url=url.split("?", 1)[0], type=MemeSourceType.INSTAGRAM)
-
+        return MemeSourceLink(url=canonical, type=source_type) if canonical else None
     return None
 
 
@@ -82,10 +88,19 @@ def parse_meme_source_status_callback_data(data: str) -> tuple[int, str]:
     return int(meme_source_id), raw_status
 
 
+def _get_moderator_lang(update: Update, moderator: UserInfo | None) -> str:
+    if moderator and moderator.get("interface_lang"):
+        return str(moderator["interface_lang"])
+    user = update.effective_user
+    return (user and getattr(user, "language_code", None)) or "ru"
+
+
 async def handle_meme_source_link(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    moderator = await get_moderator_user_info(update.effective_user.id)
+    message, user = update.effective_message, update.effective_user
+    if message is None or user is None:
+        return
+    moderator = await get_moderator_user_info(user.id)
     lang = _get_moderator_lang(update, moderator)
-    message = update.effective_message  # a moderator may fix the link by editing the message
     if moderator is None:
         await message.reply_text(_t("moderator.meme_source.only_moderators_manage", lang))
         return
@@ -99,7 +114,7 @@ async def handle_meme_source_link(update: Update, context: ContextTypes.DEFAULT_
         url=link.url,
         type=link.type,
         status=MemeSourceStatus.IN_MODERATION,
-        added_by=update.effective_user.id,
+        added_by=user.id,
     )
 
     await meme_source_admin_pipeline(meme_source, update, lang)
@@ -108,229 +123,171 @@ async def handle_meme_source_link(update: Update, context: ContextTypes.DEFAULT_
 async def handle_meme_source_language_selection(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
-    user_id = update.effective_user.id
-    moderator = await get_moderator_user_info(user_id)
+    query, user = update.callback_query, update.effective_user
+    if query is None or query.data is None or user is None:
+        return
+    moderator = await get_moderator_user_info(user.id)
     lang = _get_moderator_lang(update, moderator)
     if moderator is None:
-        await update.callback_query.answer(
-            _t("moderator.meme_source.only_moderators_language", lang)
-        )
+        await query.answer(_t("moderator.meme_source.only_moderators_language", lang))
         return
 
-    args = update.callback_query.data.split(":")
+    args = query.data.split(":")
     meme_source_id, lang_code = int(args[1]), args[3]
 
     try:
         result = await advance_meme_source(
             meme_source_id,
-            moderator_id=str(user_id),
+            moderator_id=str(user.id),
             language_code=lang_code,
             trigger_parse=False,
         )
     except MemeSourceNotFoundError:
-        await update.callback_query.answer(_t("moderator.meme_source.not_found", lang))
+        await query.answer(_t("moderator.meme_source.not_found", lang))
         return
 
     await log(
-        f"ℹ️ MemeSource ${meme_source_id}: set_lang={lang_code} (by {user_id})",
+        f"ℹ️ MemeSource ${meme_source_id}: set_lang={lang_code} (by {user.id})",
         context.bot,
     )
 
-    await update.callback_query.answer(
-        _t("moderator.meme_source.language_updated", lang, language=lang_code)
-    )
+    await query.answer(_t("moderator.meme_source.language_updated", lang, language=lang_code))
     await meme_source_admin_pipeline(result["source"], update, lang)
 
 
 async def handle_meme_source_change_status(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
-    user_id = update.effective_user.id
-    moderator = await get_moderator_user_info(user_id)
+    query, user, chat = update.callback_query, update.effective_user, update.effective_chat
+    if query is None or query.data is None or user is None or chat is None:
+        return
+    moderator = await get_moderator_user_info(user.id)
     lang = _get_moderator_lang(update, moderator)
     if moderator is None:
-        await update.callback_query.answer(_t("moderator.meme_source.only_moderators_status", lang))
+        await query.answer(_t("moderator.meme_source.only_moderators_status", lang))
         return
 
     try:
-        meme_source_id, status = parse_meme_source_status_callback_data(update.callback_query.data)
+        meme_source_id, status = parse_meme_source_status_callback_data(query.data)
     except (IndexError, KeyError, ValueError):
-        await update.callback_query.answer(_t("moderator.meme_source.invalid_status_action", lang))
+        await query.answer(_t("moderator.meme_source.invalid_status_action", lang))
         return
 
     try:
-        # `trigger_parse=False` keeps parse-after-UI ordering: we want the
-        # moderator to see the keyboard refresh before we await the parser.
         result = await advance_meme_source(
             meme_source_id,
-            moderator_id=str(user_id),
+            moderator_id=str(user.id),
             status=status,
             trigger_parse=False,
         )
     except MemeSourceNotFoundError:
-        await update.callback_query.answer(
+        await query.answer(
             _t("moderator.meme_source.not_found_by_id", lang, source_id=meme_source_id)
         )
         return
     except ValueError as e:
-        await update.callback_query.answer(str(e)[:180])
+        await query.answer(str(e)[:180])
         return
 
-    if result["unsnoozed_count"]:
-        await update.effective_chat.send_message(
-            _t(
-                "moderator.meme_source.unsnoozed_memes",
-                lang,
-                count=result["unsnoozed_count"],
-                source_id=meme_source_id,
-            )
-        )
+    async def report_memes(key: str, count: int) -> None:
+        if count:
+            await chat.send_message(_t(key, lang, count=count, source_id=meme_source_id))
 
+    await report_memes("moderator.meme_source.unsnoozed_memes", result["unsnoozed_count"])
     await log(
-        f"ℹ️ MemeSource ${meme_source_id}: set_status={status} (by {user_id})",
+        f"ℹ️ MemeSource ${meme_source_id}: set_status={status} (by {user.id})",
         context.bot,
     )
-
-    await update.callback_query.answer(
-        _t(
-            "moderator.meme_source.status_updated",
-            lang,
-            status=_status_label(status, lang),
-        )
+    await query.answer(
+        _t("moderator.meme_source.status_updated", lang, status=_status_label(status, lang))
     )
-    await meme_source_admin_pipeline(result["source"], update, lang)
-
     meme_source = result["source"]
-    if status == MemeSourceStatus.PARSING_ENABLED:  # trigger parsing
-        # TODO: async
-        if meme_source["type"] == MemeSourceType.VK:
-            await parse_vk_source(meme_source_id, meme_source["url"])
-        elif meme_source["type"] == MemeSourceType.TELEGRAM:
-            await parse_telegram_source(meme_source_id, meme_source["url"])
+    await meme_source_admin_pipeline(meme_source, update, lang)
 
-    if result["snoozed_count"]:
-        await update.effective_chat.send_message(
-            _t(
-                "moderator.meme_source.snoozed_memes",
-                lang,
-                count=result["snoozed_count"],
-                source_id=meme_source_id,
-            )
-        )
+    parse = _PARSERS.get(str(meme_source["type"]))
+    if status == MemeSourceStatus.PARSING_ENABLED and parse:
+        await parse(meme_source_id, meme_source["url"])
 
-
-def _get_moderator_lang(
-    update: Update,
-    moderator_info: dict[str, Any] | None = None,
-) -> str | None:
-    if moderator_info and moderator_info.get("interface_lang"):
-        return str(moderator_info["interface_lang"])
-    if update.effective_user and getattr(update.effective_user, "language_code", None):
-        return update.effective_user.language_code
-    return "ru"
+    await report_memes("moderator.meme_source.snoozed_memes", result["snoozed_count"])
 
 
 def _html(value: object) -> str:
-    if value is None:
-        return "—"
-    return html_escape(str(value), quote=False)
+    return "—" if value is None else html_escape(str(value), quote=False)
 
 
-def _source_type_label(source_type: object) -> str:
-    value = getattr(source_type, "value", source_type)
-    if value == MemeSourceType.TELEGRAM.value:
-        return "Telegram"
-    if value == MemeSourceType.INSTAGRAM.value:
-        return "Instagram"
-    if value == MemeSourceType.VK.value:
-        return "VK"
-    return _html(value)
-
-
-def _status_label(status: object, lang: str | None) -> str:
-    value = getattr(status, "value", status)
+def _status_label(status: str, lang: str | None) -> str:
     try:
-        return localizer.t(f"moderator.meme_source.status.{value}", lang)
+        return localizer.t(f"moderator.meme_source.status.{status}", lang)
     except KeyError:
-        return _html(value)
+        return _html(status)
 
 
-def _format_int(value: object) -> str:
-    try:
-        return f"{int(value):,}".replace(",", " ")
-    except (TypeError, ValueError):
+def _format_int(value: int | None) -> str:
+    return "—" if value is None else f"{int(value):,}".replace(",", " ")
+
+
+def _format_latest_age(days: int | None, lang: str | None) -> str:
+    if days is None:
         return "—"
-
-
-def _format_latest_age(value: object, lang: str | None) -> str:
-    try:
-        days = int(value)
-    except (TypeError, ValueError):
-        return "—"
-
     if days <= 0:
         return localizer.t("moderator.meme_source.today", lang)
+    return _t("moderator.meme_source.days_short", lang, days=int(days))
 
-    return _t("moderator.meme_source.days_short", lang, days=days)
 
-
-def _get_meme_source_info(meme_source: dict, lang: str | None) -> str:
-    source_type = _source_type_label(meme_source["type"])
-    language = _html(meme_source["language_code"])
-    added_by = _html(meme_source["added_by"])
-    status = _status_label(meme_source["status"], lang)
-
+def _get_meme_source_info(meme_source: dict[str, object], lang: str | None) -> str:
+    source_type = str(meme_source["type"])
     return _t(
         "moderator.meme_source.card",
         lang,
         id=_html(meme_source["id"]),
-        type=source_type,
-        language=language,
+        type=_SOURCE_TYPE_LABELS.get(source_type) or _html(source_type),
+        language=_html(meme_source["language_code"]),
         url=_html(meme_source["url"]),
-        status=status,
-        added_by=added_by,
+        status=_status_label(str(meme_source["status"]), lang),
+        added_by=_html(meme_source["added_by"]),
     )
 
 
-def _get_meme_source_stats_info(meme_source_stats: dict, lang: str | None) -> str:
+def _get_meme_source_stats_info(stats: dict[str, int | None], lang: str | None) -> str:
     return _t(
         "moderator.meme_source.stats",
         lang,
-        likes=_format_int(meme_source_stats["nlikes"]),
-        dislikes=_format_int(meme_source_stats["ndislikes"]),
-        sent_events=_format_int(meme_source_stats["nmemes_sent_events"]),
-        parsed=_format_int(meme_source_stats["nmemes_parsed"]),
-        sent=_format_int(meme_source_stats["nmemes_sent"]),
-        latest_age=_format_latest_age(meme_source_stats["latest_meme_age"], lang),
+        likes=_format_int(stats["nlikes"]),
+        dislikes=_format_int(stats["ndislikes"]),
+        sent_events=_format_int(stats["nmemes_sent_events"]),
+        parsed=_format_int(stats["nmemes_parsed"]),
+        sent=_format_int(stats["nmemes_sent"]),
+        latest_age=_format_latest_age(stats["latest_meme_age"], lang),
     )
 
 
 async def meme_source_admin_pipeline(
-    meme_source: dict,
+    meme_source: dict[str, object],
     update: Update,
     lang: str | None = None,
 ) -> Message:
     if lang is None:
-        lang = _get_moderator_lang(update)
+        lang = _get_moderator_lang(update, None)
 
-    ms_info = _get_meme_source_info(meme_source, lang)
-    ms_stats = await get_meme_source_stats_by_id(meme_source["id"])
-    if ms_stats:
-        ms_info += "\n\n" + _get_meme_source_stats_info(ms_stats, lang)
+    source_id = int(str(meme_source["id"]))
+    text = _get_meme_source_info(meme_source, lang)
+    stats = await get_meme_source_stats_by_id(source_id)
+    if stats:
+        text += "\n\n" + _get_meme_source_stats_info(stats, lang)
 
     if meme_source["language_code"] is None:
         return await send_or_edit(
             update,
-            text=f"{ms_info}\n\n{localizer.t('moderator.meme_source.select_language', lang)}",
-            reply_markup=meme_source_language_selection_keyboard(meme_source_id=meme_source["id"]),
+            text=f"{text}\n\n{localizer.t('moderator.meme_source.select_language', lang)}",
+            reply_markup=meme_source_language_selection_keyboard(meme_source_id=source_id),
         )
 
     return await send_or_edit(
         update,
-        text=ms_info,
+        text=text,
         reply_markup=meme_source_change_status_keyboard(
-            meme_source["id"],
-            meme_source["status"],
+            source_id,
+            str(meme_source["status"]),
             lang,
         ),
     )

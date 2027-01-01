@@ -1,7 +1,5 @@
 """Admin HTTP routes to inspect a meme and switch it off (agent/operator tooling)."""
 
-from __future__ import annotations
-
 import base64
 import logging
 from typing import Literal
@@ -14,6 +12,7 @@ from telegram.error import BadRequest
 from src.admin.auth import require_admin_token
 from src.admin.service import (
     MAX_INLINE_MEDIA_BYTES,
+    InspectPayload,
     build_meme_inspect_payload,
     media_content_type,
     media_filename,
@@ -31,7 +30,7 @@ router = APIRouter(
 )
 
 
-@router.get("/memes/{meme_id}")
+@router.get("/memes/{meme_id}", response_model=dict[str, object])
 async def inspect_meme(
     meme_id: int,
     include_media: bool = Query(
@@ -41,7 +40,7 @@ async def inspect_meme(
             "Prefer GET /admin/memes/{id}/media for larger files or binary save."
         ),
     ),
-) -> dict:
+) -> InspectPayload:
     """Compact meme card: status, source, stats, OCR, media availability.
 
     Use this to understand what a meme is without SQL joins across meme /
@@ -82,7 +81,7 @@ class MemeStatusChange(BaseModel):
 
 
 @router.post("/memes/{meme_id}/status")
-async def change_meme_status(meme_id: int, change: MemeStatusChange) -> dict:
+async def change_meme_status(meme_id: int, change: MemeStatusChange) -> dict[str, object]:
     """Take one live meme out of the feed, or bring back one taken out here."""
     if not await switch_meme(meme_id, on=change.status == "ok", reason=change.reason):
         raise HTTPException(

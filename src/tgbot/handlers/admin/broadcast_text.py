@@ -1,6 +1,6 @@
 import asyncio
 
-from telegram import Update
+from telegram import Message, Update
 from telegram.ext import (
     ContextTypes,
 )
@@ -10,23 +10,23 @@ from src.tgbot.constants import UserType
 from src.tgbot.user_info import get_user_info
 
 
+async def _admin_text(update: Update, command: str) -> tuple[Message, str] | None:
+    message, user = update.message, update.effective_user
+    if message is None or user is None:
+        return None
+    if (await get_user_info(user.id))["type"] != UserType.ADMIN:
+        return None
+    text = (message.text or "").replace(command, "").strip()
+    return (message, text) if text else None
+
+
 async def handle_broadcast_text_ru(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """
-    Receives a forward from tgchannelru
-    And forwards it to all users who
-    1. don't follow the channel
-    2. hadn't seen this meme yet
-    3. set language ru
-    """
-    user = await get_user_info(update.effective_user.id)
-    if user["type"] != UserType.ADMIN:
+    """Preview only: shows the admin the text, sends it to nobody."""
+    request = await _admin_text(update, "/broadcastru")
+    if request is None:
         return
-
-    text = update.message.text.replace("/broadcastru", "").strip()
-    if not text:
-        return
-
-    await update.message.reply_text(
+    message, text = request
+    await message.reply_text(
         f"Going to broadcast this text to ru users:\n\n{text}",
         parse_mode="HTML",
     )
@@ -35,17 +35,12 @@ async def handle_broadcast_text_ru(update: Update, context: ContextTypes.DEFAULT
 async def handle_broadcast_text_ru_trigger(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
-    user = await get_user_info(update.effective_user.id)
-    if user["type"] != UserType.ADMIN:
+    request = await _admin_text(update, "/broadcastru1")
+    if request is None:
         return
-
-    text = update.message.text.replace("/broadcastru1", "").strip()
-    if not text:
-        return
-
+    message, text = request
     user_ids = await get_users_with_language("ru")
-
-    await update.message.reply_text(
+    await message.reply_text(
         f"Going to broadcast this text to {len(user_ids)} ru users:\n\n{text}",
         parse_mode="HTML",
     )

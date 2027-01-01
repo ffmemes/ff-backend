@@ -37,8 +37,7 @@ async def handle_show_user_info(update: Update, context: ContextTypes.DEFAULT_TY
         await update.message.reply_text(f"🚫 User @{username} not found.")
         return
 
-    # TODO: create a function which creates a user info string
-    await calculate_user_stats()  # regenerate user stats
+    await calculate_user_stats()
     await calculate_inviter_stats()
     balance = await get_user_balance(selected_user["id"])
 
@@ -76,11 +75,5 @@ async def delete_user_data_confirmation_page(
 
 
 async def delete_user_data(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Deletes all user data we have for testing purposes"""
-    # user = await get_user_info(update.effective_user.id)
-    # if user["type"] != UserType.ADMIN:
-    #     return
-
-    # TODO: "are you sure" button + callback
     await delete_user(update.effective_user.id)
     await update.effective_user.send_message("Ciao 👋\n\n --> press /start to try again 👾")

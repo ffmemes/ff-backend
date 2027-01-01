@@ -1,5 +1,4 @@
 import logging
-from collections.abc import Mapping
 
 from telegram import Update
 from telegram.error import TelegramError
@@ -11,25 +10,13 @@ from src.tgbot.repo.users import add_user_tg_chat_membership, get_user_by_id, up
 from src.tgbot.user_info import update_user_info_cache
 
 
-async def _is_admin(user_info: Mapping[str, object] | None) -> bool:
-    if not user_info:
-        return False
-
-    raw_type = user_info.get("type")
-    try:
-        return UserType(str(raw_type)) == UserType.ADMIN
-    except ValueError:
-        logging.warning("Unknown user type '%s' encountered during admin check", raw_type)
-        return False
-
-
 async def handle_promote_moderator(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
-    if message is None or message.text is None:
+    if message is None or message.text is None or message.from_user is None:
         return
 
     requester = await get_user_by_id(message.from_user.id)
-    if not await _is_admin(requester):
+    if not requester or requester["type"] != UserType.ADMIN:
         await message.reply_text("🚫 Only admins can promote moderators.")
         return
 
@@ -39,14 +26,11 @@ async def handle_promote_moderator(update: Update, context: ContextTypes.DEFAULT
         return
 
     identifier = parts[1].strip()
-    target = None
-
-    if identifier.startswith("@"):  # username lookup
-        username = identifier[1:]
-        if not username:
-            await message.reply_text("🚫 Please provide a valid username after @.")
-            return
-        target = await get_user_by_tg_username(username)
+    if identifier == "@":
+        await message.reply_text("🚫 Please provide a valid username after @.")
+        return
+    if identifier.startswith("@"):
+        target = await get_user_by_tg_username(identifier[1:])
     else:
         try:
             telegram_id = int(identifier)
@@ -59,7 +43,7 @@ async def handle_promote_moderator(update: Update, context: ContextTypes.DEFAULT
         await message.reply_text("🚫 Could not find the specified user.")
         return
 
-    target_id = int(target["id"])
+    target_id = int(str(target["id"]))
 
     try:
         invite_link = await context.bot.create_chat_invite_link(

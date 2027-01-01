@@ -1,18 +1,17 @@
-"""Utilities and handlers for promoting power users to moderators."""
-
 import logging
 import random
-from collections.abc import Mapping
 
 from telegram import (
     Bot,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    Message,
     Update,
 )
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
+from src.redis import UserInfo
 from src.tgbot.constants import TELEGRAM_MODERATOR_CHAT_ID, UserType
 from src.tgbot.repo.languages import get_user_languages
 from src.tgbot.repo.users import add_user_tg_chat_membership, update_user
@@ -62,62 +61,29 @@ INVITE_VARIANTS = (
     },
 )
 MODERATOR_INVITE_CALLBACK_DATA = "moderator_invite:join"
+INVITE_EVERY_NMEMES = 500
 
 
-def _format_nmemes(nmemes_sent: int) -> str:
-    """Return a human-friendly representation of the viewed memes count."""
-
-    return f"{nmemes_sent:,}".replace(",", " ")
-
-
-async def maybe_send_moderator_invite(
-    bot: Bot, user_id: int, user_info: Mapping[str, object]
-) -> None:
-    """Send a moderator invite when the user hits a milestone."""
-
+async def maybe_send_moderator_invite(bot: Bot, user_id: int, user_info: UserInfo) -> None:
     nmemes_sent = int(user_info.get("nmemes_sent") or 0)
-    if nmemes_sent == 0 or nmemes_sent % 500 != 0:
+    if nmemes_sent == 0 or nmemes_sent % INVITE_EVERY_NMEMES != 0:
         return
-
-    raw_type = user_info.get("type")
-    user_type = None
-    if raw_type:
-        try:
-            user_type = UserType(str(raw_type))
-        except ValueError:
-            logging.warning(
-                "Unknown user type '%s' for user %s when evaluating moderator invite",
-                raw_type,
-                user_id,
-            )
-
-    if user_type and user_type in (UserType.MODERATOR, UserType.ADMIN):
+    if user_info.get("type") in (UserType.MODERATOR, UserType.ADMIN):
         return
-
-    user_languages = await get_user_languages(user_id)
-    if "ru" not in user_languages:
+    if "ru" not in await get_user_languages(user_id):
         return
 
     variant = random.choice(INVITE_VARIANTS)
-
-    keyboard = InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton(
-                    text=variant["button"],
-                    callback_data=MODERATOR_INVITE_CALLBACK_DATA,
-                )
-            ]
-        ]
+    button = InlineKeyboardButton(
+        text=variant["button"], callback_data=MODERATOR_INVITE_CALLBACK_DATA
     )
-
     await bot.send_message(
         chat_id=user_id,
         text=variant["message"].format(
             nmemes_sent=nmemes_sent,
-            nmemes_sent_formatted=_format_nmemes(nmemes_sent),
+            nmemes_sent_formatted=f"{nmemes_sent:,}".replace(",", " "),
         ),
-        reply_markup=keyboard,
+        reply_markup=InlineKeyboardMarkup([[button]]),
         disable_web_page_preview=True,
     )
     logging.info(
@@ -147,16 +113,11 @@ async def handle_moderator_invite_callback(
         await query.answer(text="Не получилось выдать ссылку, попробуй позже", show_alert=True)
         return
 
-    if query.message and query.message.reply_markup is not None:
+    if isinstance(query.message, Message) and query.message.reply_markup is not None:
         try:
             await query.edit_message_reply_markup(reply_markup=None)
         except BadRequest as exc:
-            if exc.message and "Message is not modified" in exc.message:
-                logging.debug(
-                    "Moderator invite message for user_id=%s already had reply markup removed",
-                    user_id,
-                )
-            else:
+            if "Message is not modified" not in exc.message:
                 raise
 
     await context.bot.send_message(
