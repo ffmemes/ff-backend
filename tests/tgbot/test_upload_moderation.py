@@ -219,7 +219,7 @@ async def test_auto_review_does_not_revive_exact_file_id_duplicate(monkeypatch):
         patch.object(moderation, "_notify_uploader", new=AsyncMock()) as notify,
         patch.object(moderation, "send_uploaded_meme_to_manual_review", new=AsyncMock()) as review,
     ):
-        await moderation._uploaded_meme_auto_review(meme, meme_upload, bot, {})
+        await moderation.uploaded_meme_auto_review(meme, meme_upload, bot)
 
     set_status.assert_not_awaited()
     review.assert_not_awaited()
@@ -234,39 +234,24 @@ async def test_auto_review_does_not_revive_exact_file_id_duplicate(monkeypatch):
     assert "повтор" in notify.await_args.args[2].lower()
 
 
-@pytest.mark.asyncio
-async def test_inline_ocr_duplicate_uses_dedup_resolver(monkeypatch):
-    meme = {
-        "id": 10002,
-        "type": moderation.MemeType.IMAGE,
-        "telegram_file_id": "uploaded-file-id",
-    }
-    refreshed = {
-        **meme,
-        "ocr_result": {"text": "same visible meme text"},
-    }
+async def test_same_text_as_another_meme_makes_the_upload_its_duplicate():
+    meme = {"id": 10002, "type": moderation.MemeType.IMAGE, "telegram_file_id": "uploaded-file-id"}
+    described = {**meme, "ocr_result": {"text": "same visible meme text"}}
 
     with (
+        patch.object(moderation, "describe_single_meme", new=AsyncMock()),
+        patch.object(moderation, "get_meme_by_id", new=AsyncMock(return_value=described)),
         patch.object(
-            moderation, "describe_single_meme", new=AsyncMock(return_value=moderation.Saved())
-        ),
-        patch.object(moderation, "get_meme_by_id", new=AsyncMock(return_value=refreshed)),
-        patch.object(
-            moderation,
-            "find_duplicate_by_ocr_text",
-            new=AsyncMock(return_value=10000),
+            moderation, "find_duplicate_by_ocr_text", new=AsyncMock(return_value=10000)
         ) as find_duplicate,
         patch.object(
             moderation,
             "resolve_duplicate",
-            new=AsyncMock(return_value=Merge(10002, 10000, 0)),
+            new=AsyncMock(return_value=Merge(10002, 9999, 0)),
         ) as resolve_duplicate,
     ):
-        refreshed_result, duplicate = await moderation._deduplicate_upload_via_ocr(meme)
+        assert await moderation._find_original_by_text(meme) == 9999
 
-    assert refreshed_result == refreshed
-    assert duplicate is not None
-    assert duplicate.duplicate_of == 10000
     find_duplicate.assert_awaited_once_with(10002, "same visible meme text")
     resolve_duplicate.assert_awaited_once_with(10002, 10000)
 

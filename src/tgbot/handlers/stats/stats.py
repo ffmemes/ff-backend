@@ -3,12 +3,13 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from src.stats.user import get_user_stats
+from src.tgbot.utils import sender_of
 
 
 async def handle_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    report = await get_user_stats_report(update.effective_user.id)
-
-    await update.message.reply_text(
+    message, user = sender_of(update)
+    report = await get_user_stats_report(user.id)
+    await message.reply_text(
         f"""
 <code>🤓 Your stats 🧐</code>
 {report}

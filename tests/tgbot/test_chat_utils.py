@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 import pytest
 from telegram.error import BadRequest
 
-from src.tgbot.handlers.chat.utils import _reply_and_delete
+from src.tgbot.handlers.chat.chat import _reply_and_delete
 
 
 @pytest.mark.asyncio

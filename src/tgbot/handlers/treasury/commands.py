@@ -16,6 +16,7 @@ from src.tgbot.repo.languages import get_user_languages
 from src.tgbot.repo.users import update_user
 from src.tgbot.senders.utils import get_random_emoji
 from src.tgbot.user_info import update_user_info_cache
+from src.tgbot.utils import sender_of
 
 KITCHEN_EXPLAINER_VIDEO_FILE_ID = (
     "BAACAgIAAx0CTdXwNgABARW4aeoMX17ZaFBOoDt9-IfuFv8nPTQAAgKcAALQHFBLjxk3pwABFxAXOwQ"
@@ -66,8 +67,8 @@ How to get more burgers:
         """
 
 
-def _format_burgers(amount: int | None) -> str:
-    return f"{int(amount or 0):,}".replace(",", " ")
+def _format_burgers(amount: int) -> str:
+    return f"{amount:,}".replace(",", " ")
 
 
 def _public_name(nickname: str | None, fallback: str) -> str:
@@ -81,11 +82,9 @@ async def _user_has_russian_enabled(user_id: int) -> bool:
 
 
 async def handle_show_balance(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message or not update.effective_user:
-        return
-    balance = await get_user_balance(update.effective_user.id)
-
-    await update.message.reply_text(
+    message, user = sender_of(update)
+    balance = await get_user_balance(user.id)
+    await message.reply_text(
         f"""
 <b>Your balance</b>: {balance} 🍔
 
@@ -97,10 +96,9 @@ Get more 🍔: /kitchen
 
 
 async def handle_show_kitchen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message or not update.effective_user:
-        return
-    is_ru = await _user_has_russian_enabled(update.effective_user.id)
-    await update.message.reply_video(
+    message, user = sender_of(update)
+    is_ru = await _user_has_russian_enabled(user.id)
+    await message.reply_video(
         video=KITCHEN_EXPLAINER_VIDEO_FILE_ID,
         caption=(KITCHEN_RU if is_ru else KITCHEN_EN).format(**PAYOUTS),
         parse_mode=ParseMode.HTML,
@@ -108,10 +106,9 @@ async def handle_show_kitchen(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def handle_show_leaderbaord(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message or not update.effective_user:
-        return
+    message, user = sender_of(update)
     emoji = get_random_emoji()
-    is_ru = await _user_has_russian_enabled(update.effective_user.id)
+    is_ru = await _user_has_russian_enabled(user.id)
     leaderboard = await get_leaderboard()
 
     days = LEADERBOARD_WINDOW_DAYS
@@ -125,7 +122,7 @@ async def handle_show_leaderbaord(update: Update, context: ContextTypes.DEFAULT_
     tokens = _format_burgers(await get_token_supply())
     text += f"\nВсего в обороте: {tokens} 🍔" if is_ru else f"\nTotal supply: {tokens} 🍔"
 
-    own = await get_user_place_in_leaderboard(update.effective_user.id)
+    own = await get_user_place_in_leaderboard(user.id)
     if own and own["nickname"]:
         you = "Ты" if is_ru else "You"
         nick = _public_name(own["nickname"], "")
@@ -142,14 +139,13 @@ async def handle_show_leaderbaord(update: Update, context: ContextTypes.DEFAULT_
     elif own:
         text += "\nTo see your place in the leaderboard, set your /nickname ⬅️\n\n"
 
-    await update.message.reply_text(text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+    await message.reply_text(text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
 
 
 async def handle_change_nickname(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message or not update.effective_user:
-        return
+    message, user = sender_of(update)
     if not context.args:
-        await update.message.reply_text(
+        await message.reply_text(
             """
 Set your nickname that we will show in /leaderboard and other public places.
 IDEA: You can use your telegram channel username to get some views 😉😘😜
@@ -163,12 +159,12 @@ To update your public nickname, use the following command:
 
     nickname = context.args[0].strip()
     if len(nickname) > 32:
-        await update.message.reply_text("Nickname should be less than 32 characters 🤷‍♂️")
+        await message.reply_text("Nickname should be less than 32 characters 🤷‍♂️")
     elif "<" in nickname or ">" in nickname:
-        await update.message.reply_text("Nickname should not contain: <, > 🤷‍♂️")
+        await message.reply_text("Nickname should not contain: <, > 🤷‍♂️")
     else:
-        await update_user(update.effective_user.id, nickname=nickname)
-        await update.message.reply_text(
+        await update_user(user.id, nickname=nickname)
+        await message.reply_text(
             f"""
 Your public nickname is now: <b>{nickname}</b>.
 
@@ -177,4 +173,4 @@ Your public nickname is now: <b>{nickname}</b>.
             parse_mode=ParseMode.HTML,
             disable_web_page_preview=True,
         )
-        await update_user_info_cache(update.effective_user.id)
+        await update_user_info_cache(user.id)

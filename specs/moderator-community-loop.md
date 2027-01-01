@@ -29,7 +29,7 @@ This runs in `TELEGRAM_MODERATOR_CHAT_ID`, not the uploaded-meme review chat.
 - `promote_source_candidate()`: currently creates a `meme_source` row with `status='in_moderation'`. The daily source cycle should split this into "prepare source" and "enable source" behavior so the source can cache raw posts before the vote without entering recommendations.
 - `advance_meme_source()`: shared source transition logic with audit trail.
 - `chat_meme_reaction`: existing "one chat user = one mutable vote" pattern for group meme reactions.
-- `src.tgbot.handlers.moderator.registry.add_moderator_handlers()`: the Telegram handler registrar for moderator-facing bot behavior.
+- `src.tgbot.app.add_handlers()`: the Telegram handler registrar, moderator handlers included.
 
 Do not create a generic moderation framework. Keep this feature narrow.
 

@@ -1,11 +1,8 @@
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
-from src.tgbot.handlers.upload.forwarded_meme import (
-    extract_meme_id_from_message,
-    format_age,
-    was_forwarded_from_bot,
-)
+from src.tgbot.handlers.upload.upload_meme import format_age, was_forwarded_from_bot
+from src.tgbot.sharing import find_linked_meme_id
 
 
 def _make_message(**kwargs):
@@ -20,7 +17,7 @@ def test_extract_meme_id_from_plain_url() -> None:
         caption_entities=None,
     )
 
-    assert extract_meme_id_from_message(message) == 222
+    assert find_linked_meme_id(message) == 222
 
 
 def test_extract_meme_id_from_legacy_plain_url() -> None:
@@ -31,7 +28,7 @@ def test_extract_meme_id_from_legacy_plain_url() -> None:
         caption_entities=None,
     )
 
-    assert extract_meme_id_from_message(message) == 222
+    assert find_linked_meme_id(message) == 222
 
 
 def test_extract_meme_id_from_caption_entity() -> None:
@@ -43,7 +40,7 @@ def test_extract_meme_id_from_caption_entity() -> None:
         caption_entities=[entity],
     )
 
-    assert extract_meme_id_from_message(message) == 444
+    assert find_linked_meme_id(message) == 444
 
 
 def test_extract_meme_id_trims_trailing_characters() -> None:
@@ -54,7 +51,7 @@ def test_extract_meme_id_trims_trailing_characters() -> None:
         caption_entities=None,
     )
 
-    assert extract_meme_id_from_message(message) == 888
+    assert find_linked_meme_id(message) == 888
 
 
 def test_format_age_uses_explicit_now() -> None:

@@ -2,10 +2,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from sqlalchemy import delete
 from telegram.constants import ChatType
+from tests.factories import create_user
 
+from src.database import engine, user
 from src.tgbot.constants import UserType
-from src.tgbot.handlers.upload.service import get_user_upload_ban_status
+from src.tgbot.handlers.upload.service import get_invites_of_upload_banned
 from src.tgbot.handlers.upload.upload_meme import (
     get_upload_banned_message,
     handle_message_with_meme,
@@ -33,23 +36,20 @@ def _make_context():
     return SimpleNamespace(bot=SimpleNamespace(id=999))
 
 
-@pytest.mark.asyncio
-async def test_get_user_upload_ban_status_reads_type_and_invites():
-    expected_status = {
-        "type": UserType.UPLOAD_BANNED.value,
-        "invited_users": 2,
-    }
-    with patch(
-        "src.tgbot.handlers.upload.service.fetch_one",
-        new=AsyncMock(return_value=expected_status),
-    ) as fetch_one:
-        status = await get_user_upload_ban_status(UPLOAD_BANNED_USER_ID)
-
-    assert status == expected_status
-    query, params = fetch_one.await_args.args
-    assert params == {"user_id": UPLOAD_BANNED_USER_ID}
-    assert "LEFT JOIN" in str(query)
-    assert "inviter_id" in str(query)
+async def test_invites_are_counted_only_for_an_upload_banned_user():
+    async with engine.begin() as conn:
+        await create_user(conn, UPLOAD_BANNED_USER_ID, type=UserType.UPLOAD_BANNED.value)
+        for invited in (1, 2):
+            await create_user(
+                conn, UPLOAD_BANNED_USER_ID + invited, inviter_id=UPLOAD_BANNED_USER_ID
+            )
+    try:
+        assert await get_invites_of_upload_banned(UPLOAD_BANNED_USER_ID) == 2
+        assert await get_invites_of_upload_banned(UPLOAD_BANNED_USER_ID + 1) is None
+    finally:
+        async with engine.begin() as conn:
+            ids = range(UPLOAD_BANNED_USER_ID, UPLOAD_BANNED_USER_ID + 3)
+            await conn.execute(delete(user).where(user.c.id.in_(ids)))
 
 
 @pytest.mark.asyncio
@@ -69,13 +69,8 @@ async def test_upload_banned_user_gets_invite_count_message():
             ),
         ),
         patch(
-            "src.tgbot.handlers.upload.upload_meme.get_user_upload_ban_status",
-            new=AsyncMock(
-                return_value={
-                    "type": UserType.UPLOAD_BANNED.value,
-                    "invited_users": 1,
-                }
-            ),
+            "src.tgbot.handlers.upload.upload_meme.get_invites_of_upload_banned",
+            new=AsyncMock(return_value=1),
         ),
         patch(
             "src.tgbot.handlers.upload.upload_meme.create_meme_raw_upload",
@@ -105,13 +100,8 @@ async def test_upload_banned_user_can_upload_after_invite_threshold():
             ),
         ),
         patch(
-            "src.tgbot.handlers.upload.upload_meme.get_user_upload_ban_status",
-            new=AsyncMock(
-                return_value={
-                    "type": UserType.UPLOAD_BANNED.value,
-                    "invited_users": 20,
-                }
-            ),
+            "src.tgbot.handlers.upload.upload_meme.get_invites_of_upload_banned",
+            new=AsyncMock(return_value=20),
         ),
         patch(
             "src.tgbot.handlers.upload.upload_meme.count_24h_uploaded_not_approved_memes",
@@ -122,12 +112,8 @@ async def test_upload_banned_user_can_upload_after_invite_threshold():
             new=AsyncMock(return_value={"id": 1}),
         ) as create_meme_raw_upload,
         patch(
-            "src.tgbot.handlers.upload.upload_meme.check_if_user_follows_related_channel",
+            "src.tgbot.handlers.upload.upload_meme.check_if_user_chat_member",
             new=AsyncMock(return_value=False),
-        ),
-        patch(
-            "src.tgbot.handlers.upload.upload_meme.get_related_channel_link",
-            return_value="https://t.me/fastfoodmemes",
         ),
         patch("src.tgbot.handlers.upload.upload_meme.localizer.t", return_value="join {link}"),
     ):

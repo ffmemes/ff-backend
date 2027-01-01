@@ -2,7 +2,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
-from telegram import InlineKeyboardButton, SwitchInlineQueryChosenChat
+from telegram import InlineKeyboardButton, Message, SwitchInlineQueryChosenChat
+from telegram.constants import MessageEntityType
 
 from src import localizer
 from src.config import settings
@@ -12,6 +13,7 @@ MEME_INLINE_SHARE_SENT_PREFIX = "sent"
 MEME_INLINE_SHARE_PICK_PREFIX = "pick"
 
 _SHARE_DEEP_LINK_RE = re.compile(r"^(?:m|s)_(?P<sharer_user_id>\d+)_(?P<meme_id>\d+)$")
+_MEME_LINK_RE = re.compile(r"t\.me/ffmemesbot\?start=(?:m|s)_\d+_(\d+)", re.IGNORECASE)
 _INLINE_SHARE_QUERY_RE = re.compile(r"^m(?P<meme_id>\d+)$")
 
 
@@ -26,6 +28,14 @@ def parse_meme_share_deep_link(deep_link: str | None) -> MemeShareDeepLink | Non
     if match is None:
         return None
     return MemeShareDeepLink(int(match["sharer_user_id"]), int(match["meme_id"]))
+
+
+def find_linked_meme_id(msg: Message) -> int | None:
+    """Bot-sent memes carry the deep link in a TEXT_LINK entity, not in the caption text."""
+    entities = msg.caption_entities or msg.entities or ()
+    links = [e.url for e in entities if e.type == MessageEntityType.TEXT_LINK and e.url]
+    match = _MEME_LINK_RE.search("\n".join([*links, msg.text or msg.caption or ""]))
+    return int(match[1]) if match else None
 
 
 def get_meme_share_link(user_id: int, meme_id: int) -> str:

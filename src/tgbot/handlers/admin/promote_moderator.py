@@ -1,77 +1,57 @@
 import logging
 
-from telegram import Update
+from telegram import Bot, Update
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
-from src.tgbot.constants import TELEGRAM_MODERATOR_CHAT_ID, UserType
+from src.tgbot.constants import UserType
 from src.tgbot.handlers.admin.service import get_user_by_tg_username
-from src.tgbot.repo.users import add_user_tg_chat_membership, get_user_by_id, update_user
-from src.tgbot.user_info import update_user_info_cache
+from src.tgbot.handlers.moderator.invite import create_one_use_invite_link, make_moderator
+from src.tgbot.repo.users import get_user_by_id
+
+logger = logging.getLogger(__name__)
 
 
 async def handle_promote_moderator(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    message = update.effective_message
-    if message is None or message.text is None or message.from_user is None:
+    message, user = update.effective_message, update.effective_user
+    if message is None or user is None:
         return
+    await message.reply_text(await _promote(context.bot, user.id, message.text or ""))
 
-    requester = await get_user_by_id(message.from_user.id)
+
+async def _promote(bot: Bot, requester_id: int, command: str) -> str:
+    requester = await get_user_by_id(requester_id)
     if not requester or requester["type"] != UserType.ADMIN:
-        await message.reply_text("🚫 Only admins can promote moderators.")
-        return
+        return "🚫 Only admins can promote moderators."
 
-    parts = message.text.strip().split(maxsplit=1)
-    if len(parts) < 2:
-        await message.reply_text("Usage: /promotemod <telegram_id|@username>")
-        return
-
-    identifier = parts[1].strip()
-    if identifier == "@":
-        await message.reply_text("🚫 Please provide a valid username after @.")
-        return
-    if identifier.startswith("@"):
-        target = await get_user_by_tg_username(identifier[1:])
-    else:
-        try:
-            telegram_id = int(identifier)
-        except ValueError:
-            await message.reply_text("🚫 Identifier must be a Telegram ID or @username.")
-            return
-        target = await get_user_by_id(telegram_id)
-
+    _command, *identifier = command.split(maxsplit=1)
+    if not identifier:
+        return "Usage: /promotemod <telegram_id|@username>"
+    name = identifier[0].strip()
+    if name == "@":
+        return "🚫 Please provide a valid username after @."
+    try:
+        by_name = name.startswith("@")
+        target = await (get_user_by_tg_username(name[1:]) if by_name else get_user_by_id(int(name)))
+    except ValueError:
+        return "🚫 Identifier must be a Telegram ID or @username."
     if target is None:
-        await message.reply_text("🚫 Could not find the specified user.")
-        return
+        return "🚫 Could not find the specified user."
+    return await _invite(bot, int(str(target["id"])))
 
-    target_id = int(str(target["id"]))
 
+async def _invite(bot: Bot, target_id: int) -> str:
+    link = await create_one_use_invite_link(bot, target_id)
+    if link is None:
+        return "❌ Failed to generate invite link. Try again later."
+    await make_moderator(target_id)
     try:
-        invite_link = await context.bot.create_chat_invite_link(
-            chat_id=TELEGRAM_MODERATOR_CHAT_ID,
-            creates_join_request=False,
-            member_limit=1,
-        )
-    except TelegramError:
-        logging.exception("Failed to generate moderator invite link for user_id=%s", target_id)
-        await message.reply_text("❌ Failed to generate invite link. Try again later.")
-        return
-
-    await update_user(target_id, type=UserType.MODERATOR.value)
-    await add_user_tg_chat_membership(target_id, TELEGRAM_MODERATOR_CHAT_ID)
-    await update_user_info_cache(target_id)
-
-    try:
-        await context.bot.send_message(
+        await bot.send_message(
             chat_id=target_id,
-            text=(
-                "🎉 You have been promoted to moderator! "
-                f"Here is your invite link: {invite_link.invite_link}"
-            ),
+            text=f"🎉 You have been promoted to moderator! Here is your invite link: {link}",
             disable_web_page_preview=True,
         )
     except TelegramError:
-        logging.exception("Failed to send moderator invite to user_id=%s", target_id)
-        await message.reply_text("⚠️ Promotion updated, but sending the invite link failed.")
-        return
-
-    await message.reply_text("✅ User promoted to moderator and invite link sent.")
+        logger.exception("Failed to send moderator invite to user_id=%s", target_id)
+        return "⚠️ Promotion updated, but sending the invite link failed."
+    return "✅ User promoted to moderator and invite link sent."

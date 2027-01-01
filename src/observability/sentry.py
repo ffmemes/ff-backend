@@ -130,7 +130,6 @@ def _part(row: Mapping[str, object], key: str) -> dict[str, object]:
 def capture_handled_issue(
     message: str,
     *,
-    level: Literal["warning", "error"] = "warning",
     user_id: object = None,
     tags: Mapping[str, object] | None = None,
     contexts: Mapping[str, object] | None = None,
@@ -140,7 +139,7 @@ def capture_handled_issue(
     if error is not None:
         contexts["error"] = {"type": type(error).__name__, "message": _scrub_text(str(error))}
     return _capture(
-        level, user_id, tags, contexts, lambda: sentry_sdk.capture_message(message, level)
+        "warning", user_id, tags, contexts, lambda: sentry_sdk.capture_message(message, "warning")
     )
 
 
@@ -148,14 +147,13 @@ def capture_handled_exception(
     message: str,
     error: BaseException,
     *,
-    level: Literal["warning", "error"] = "error",
     user_id: object = None,
     tags: Mapping[str, object] | None = None,
     contexts: Mapping[str, object] | None = None,
 ) -> str | None:
     failure = {"message": message, "type": type(error).__name__}
     contexts = {**(contexts or {}), "handled_failure": failure}
-    return _capture(level, user_id, tags, contexts, lambda: sentry_sdk.capture_exception(error))
+    return _capture("error", user_id, tags, contexts, lambda: sentry_sdk.capture_exception(error))
 
 
 def capture_telegram_storage_upload_failure(
