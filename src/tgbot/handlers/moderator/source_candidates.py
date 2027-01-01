@@ -2,7 +2,11 @@ from telegram import Update
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
-from src.storage.source_voting import record_source_candidate_vote
+from src.storage.source_voting import (
+    VoteRecorded,
+    VoteRefused,
+    record_source_candidate_vote,
+)
 from src.tgbot.handlers.moderator.meme_source import meme_source_admin_pipeline
 from src.tgbot.handlers.moderator.permissions import get_moderator_user_info
 from src.tgbot.logs import log
@@ -18,6 +22,12 @@ from src.tgbot.senders.keyboards import (
 )
 
 _LIST_LIMIT = 20
+_VOTE_REFUSALS = {
+    "closed": "Голосование уже закрыто",
+    "wrong_chat": "Это голосование работает только в модераторском чате",
+    "not_found": "Не удалось учесть голос",
+    "invalid_vote": "Не удалось учесть голос",
+}
 
 
 def _format_candidate_line(candidate: dict) -> str:
@@ -113,34 +123,24 @@ async def handle_source_candidate_vote(
         return
 
     _, poll_id, vote = query.data.split(":")
-    result = await record_source_candidate_vote(
+    match await record_source_candidate_vote(
         poll_id=int(poll_id),
         user_id=update.effective_user.id,
         vote=int(vote),
         chat_id=update.effective_chat.id,
-    )
-
-    status = result["status"]
-    if status in {"recorded", "changed"}:
-        counts = result["counts"]
-        await query.answer("Голос изменен" if status == "changed" else "Голос учтен")
-        try:
-            await query.edit_message_reply_markup(
-                reply_markup=source_candidate_vote_keyboard(
-                    int(poll_id),
-                    yes_count=counts["yes"],
-                    no_count=counts["no"],
+    ):
+        case VoteRecorded(counts=counts, changed=changed):
+            await query.answer("Голос изменен" if changed else "Голос учтен")
+            try:
+                await query.edit_message_reply_markup(
+                    reply_markup=source_candidate_vote_keyboard(
+                        int(poll_id),
+                        yes_count=counts.yes,
+                        no_count=counts.no,
+                    )
                 )
-            )
-        except BadRequest as e:
-            if "Message is not modified" not in str(e):
-                raise
-        return
-
-    if status == "closed":
-        await query.answer("Голосование уже закрыто")
-        return
-    if status == "wrong_chat":
-        await query.answer("Это голосование работает только в модераторском чате")
-        return
-    await query.answer("Не удалось учесть голос")
+            except BadRequest as e:
+                if "Message is not modified" not in str(e):
+                    raise
+        case VoteRefused(reason=reason):
+            await query.answer(_VOTE_REFUSALS[reason])

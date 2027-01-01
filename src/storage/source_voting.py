@@ -1,6 +1,8 @@
+import logging
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
@@ -10,26 +12,21 @@ from telegram.error import TelegramError
 
 from src.database import (
     engine,
+    execute,
     fetch_one,
     meme_source,
     meme_source_candidate,
     meme_source_candidate_poll,
     meme_source_candidate_vote,
 )
-from src.storage import source_vote_reports
 from src.storage.constants import MemeSourceStatus, MemeSourceType
 from src.storage.etl import insert_parsed_posts_from_telegram
 from src.storage.moderation import advance_meme_source
 from src.storage.parsers.schemas import TgChannelPostParsingResult
 from src.storage.parsers.tg import TelegramChannelScraper
+from src.storage.source_vote_reports import post_next_day_source_report
 from src.tgbot.constants import TELEGRAM_MODERATOR_CHAT_ID
 from src.tgbot.senders.keyboards import source_candidate_vote_keyboard
-
-build_source_vote_report = source_vote_reports.build_source_vote_report
-format_source_vote_report = source_vote_reports.format_source_vote_report
-get_unreported_source_vote = source_vote_reports.get_unreported_source_vote
-mark_source_vote_report_sent = source_vote_reports.mark_source_vote_report_sent
-post_next_day_source_report = source_vote_reports.post_next_day_source_report
 
 POLL_STATUS_DRAFT = "draft"
 POLL_STATUS_OPEN = "open"
@@ -49,9 +46,10 @@ VOTE_SKIP_SOURCE = 2
 SOURCE_VOTE_QUORUM = 3
 SOURCE_VOTE_MIN_LIKES = 2
 SOURCE_VOTE_LIKE_SHARE_THRESHOLD = 0.30
-# Weekly cycle (Mon 10:00 MSK): votes accepted 6 days, the next run closes it.
 SOURCE_VOTE_WINDOW = timedelta(days=6)
+CANDIDATE_POSTS = 20
 
+logger = logging.getLogger(__name__)
 _CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
 
 
@@ -59,36 +57,50 @@ def _utcnow() -> datetime:
     return datetime.utcnow()
 
 
-def _telegram_username(source_url: str) -> str:
-    return source_url.rstrip("/").split("/")[-1]
+@dataclass(frozen=True, slots=True)
+class VoteCounts:
+    yes: int
+    no: int
+
+    @property
+    def total(self) -> int:
+        return self.yes + self.no
 
 
-def _candidate_text_fragments(post: TgChannelPostParsingResult) -> list[str]:
-    fragments: list[str] = []
-    if post.content:
-        fragments.append(post.content)
-    link_preview = post.link_preview or {}
-    for key in ("siteName", "title", "description"):
-        value = link_preview.get(key)
-        if isinstance(value, str) and value:
-            fragments.append(value)
-    return fragments
+@dataclass(frozen=True, slots=True)
+class VoteRecorded:
+    counts: VoteCounts
+    changed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class VoteRefused:
+    reason: Literal["invalid_vote", "not_found", "wrong_chat", "closed"]
+
+
+@dataclass(frozen=True, slots=True)
+class PollClosed:
+    status: str
+    counts: VoteCounts
+
+
+@dataclass(frozen=True, slots=True)
+class PollNotClosed:
+    reason: Literal["not_found", "already_closed", "not_due"]
 
 
 def extract_cyrillic_evidence(posts: list[TgChannelPostParsingResult]) -> str | None:
     for post in posts:
-        for fragment in _candidate_text_fragments(post):
-            if _CYRILLIC_RE.search(fragment):
+        preview = post.link_preview or {}
+        for fragment in (post.content, *map(preview.get, ("siteName", "title", "description"))):
+            if isinstance(fragment, str) and _CYRILLIC_RE.search(fragment):
                 return " ".join(fragment.split())[:240]
     return None
 
 
-async def fetch_telegram_candidate_posts(
-    source_url: str,
-    nposts: int = 20,
-) -> list[TgChannelPostParsingResult]:
-    scraper = TelegramChannelScraper(_telegram_username(source_url))
-    return await scraper.get_items(nposts)
+async def fetch_telegram_candidate_posts(source_url: str) -> list[TgChannelPostParsingResult]:
+    username = source_url.rstrip("/").split("/")[-1]
+    return await TelegramChannelScraper(username).get_items(CANDIDATE_POSTS)
 
 
 async def _get_meme_source_by_url(url: str) -> dict[str, Any] | None:
@@ -121,7 +133,6 @@ async def _mark_candidate(
 
 async def _create_or_reuse_prepared_source(
     candidate: dict[str, Any],
-    added_by_user_id: int | None,
 ) -> dict[str, Any] | None:
     existing = await _get_meme_source_by_url(candidate["url"])
     if existing is not None:
@@ -134,7 +145,6 @@ async def _create_or_reuse_prepared_source(
                 "url": candidate["url"],
                 "type": candidate["type"],
                 "status": MemeSourceStatus.IN_MODERATION.value,
-                "added_by": added_by_user_id,
             }
         )
         .on_conflict_do_update(
@@ -265,22 +275,10 @@ async def _prepare_candidate_with_posts(
     }
 
 
-async def _ensure_prepared_source(
-    candidate: dict[str, Any],
-    source: dict[str, Any] | None,
-    added_by_user_id: int | None,
-) -> dict[str, Any] | None:
-    if source is not None:
-        return source
-    return await _create_or_reuse_prepared_source(candidate, added_by_user_id)
-
-
 async def prepare_source_candidate(
     candidate_id: int,
     *,
-    added_by_user_id: int | None = None,
     posts: list[TgChannelPostParsingResult] | None = None,
-    nposts: int = 20,
 ) -> dict[str, Any]:
     candidate = await fetch_one(
         select(meme_source_candidate).where(meme_source_candidate.c.id == candidate_id)
@@ -304,11 +302,11 @@ async def prepare_source_candidate(
 
     if posts is None:
         try:
-            posts = await fetch_telegram_candidate_posts(candidate["url"], nposts=nposts)
+            posts = await fetch_telegram_candidate_posts(candidate["url"])
         except Exception:
             return {"status": "prepare_failed", "candidate": candidate, "source": source}
 
-    source = await _ensure_prepared_source(candidate, source, added_by_user_id)
+    source = source or await _create_or_reuse_prepared_source(candidate)
     if source is None:
         return {"status": "source_create_failed", "candidate": candidate, "source": None}
     if _source_is_parsing_enabled(source):
@@ -320,21 +318,7 @@ async def prepare_source_candidate(
     return await _prepare_candidate_with_posts(candidate, source, posts)
 
 
-def _source_candidate_vote_counts_from_rows(rows: list[dict[str, Any]]) -> dict[str, int]:
-    yes = 0
-    no = 0
-    for row in rows:
-        if row["vote"] == VOTE_ADD_SOURCE:
-            yes = row["voters"]
-        elif row["vote"] == VOTE_SKIP_SOURCE:
-            no = row["voters"]
-    return {"yes": yes, "no": no, "total": yes + no}
-
-
-async def _get_source_candidate_vote_counts_in_transaction(
-    conn: AsyncConnection,
-    poll_id: int,
-) -> dict[str, int]:
+async def _vote_counts(conn: AsyncConnection, poll_id: int) -> VoteCounts:
     result = await conn.execute(
         text(
             """
@@ -346,7 +330,8 @@ async def _get_source_candidate_vote_counts_in_transaction(
         ),
         {"poll_id": poll_id},
     )
-    return _source_candidate_vote_counts_from_rows([row._asdict() for row in result.all()])
+    voters = {row.vote: row.voters for row in result}
+    return VoteCounts(voters.get(VOTE_ADD_SOURCE, 0), voters.get(VOTE_SKIP_SOURCE, 0))
 
 
 async def get_source_candidate_poll(poll_id: int) -> dict[str, Any] | None:
@@ -395,29 +380,25 @@ async def record_source_candidate_vote(
     vote: int,
     chat_id: int,
     now: datetime | None = None,
-) -> dict[str, Any]:
+) -> VoteRecorded | VoteRefused:
     now = now or _utcnow()
     if vote not in (VOTE_ADD_SOURCE, VOTE_SKIP_SOURCE):
-        return {"status": "invalid_vote"}
+        return VoteRefused("invalid_vote")
 
     async with engine.begin() as conn:
         poll = await _get_source_candidate_poll_for_update(conn, poll_id)
         if poll is None:
-            return {"status": "not_found"}
-        if chat_id != TELEGRAM_MODERATOR_CHAT_ID or poll["chat_id"] != TELEGRAM_MODERATOR_CHAT_ID:
-            return {"status": "wrong_chat", "poll": poll}
-        if poll["chat_id"] != chat_id:
-            return {"status": "wrong_chat", "poll": poll}
+            return VoteRefused("not_found")
+        if chat_id != TELEGRAM_MODERATOR_CHAT_ID or poll["chat_id"] != chat_id:
+            return VoteRefused("wrong_chat")
         if poll["status"] != POLL_STATUS_OPEN or poll["closes_at"] <= now:
-            return {"status": "closed", "poll": poll}
+            return VoteRefused("closed")
 
-        existing_result = await conn.execute(
-            select(meme_source_candidate_vote)
+        previous = await conn.scalar(
+            select(meme_source_candidate_vote.c.vote)
             .where(meme_source_candidate_vote.c.poll_id == poll_id)
             .where(meme_source_candidate_vote.c.user_id == user_id)
         )
-        existing_row = existing_result.first()
-        existing = existing_row._asdict() if existing_row is not None else None
         stmt = (
             insert(meme_source_candidate_vote)
             .values(
@@ -437,78 +418,15 @@ async def record_source_candidate_vote(
         )
         await conn.execute(stmt)
 
-        counts = await _get_source_candidate_vote_counts_in_transaction(conn, poll_id)
-    return {
-        "status": "changed" if existing and existing["vote"] != vote else "recorded",
-        "poll": poll,
-        "counts": counts,
-    }
-
-
-def source_vote_passed(counts: dict[str, int]) -> bool:
-    total = counts["total"]
-    return (
-        total >= SOURCE_VOTE_QUORUM
-        and counts["yes"] >= SOURCE_VOTE_MIN_LIKES
-        and counts["yes"] / total > SOURCE_VOTE_LIKE_SHARE_THRESHOLD
-    )
-
-
-async def _set_poll_status(
-    poll_id: int,
-    *,
-    status: str,
-    closed_at: datetime | None = None,
-    result_meme_source_id: int | None = None,
-    data: dict[str, Any] | None = None,
-) -> dict[str, Any] | None:
-    values: dict[str, Any] = {"status": status, "updated_at": _utcnow()}
-    if closed_at is not None:
-        values["closed_at"] = closed_at
-    if result_meme_source_id is not None:
-        values["result_meme_source_id"] = result_meme_source_id
-    if data is not None:
-        values["data"] = data
-    return await fetch_one(
-        meme_source_candidate_poll.update()
-        .where(meme_source_candidate_poll.c.id == poll_id)
-        .values(**values)
-        .returning(meme_source_candidate_poll)
-    )
-
-
-async def _set_poll_status_in_transaction(
-    conn: AsyncConnection,
-    poll_id: int,
-    *,
-    status: str,
-    closed_at: datetime | None = None,
-    result_meme_source_id: int | None = None,
-    data: dict[str, Any] | None = None,
-) -> dict[str, Any] | None:
-    values: dict[str, Any] = {"status": status, "updated_at": _utcnow()}
-    if closed_at is not None:
-        values["closed_at"] = closed_at
-    if result_meme_source_id is not None:
-        values["result_meme_source_id"] = result_meme_source_id
-    if data is not None:
-        values["data"] = data
-
-    result = await conn.execute(
-        meme_source_candidate_poll.update()
-        .where(meme_source_candidate_poll.c.id == poll_id)
-        .values(**values)
-        .returning(meme_source_candidate_poll)
-    )
-    row = result.first()
-    return row._asdict() if row is not None else None
+        counts = await _vote_counts(conn, poll_id)
+    return VoteRecorded(counts, changed=previous is not None and previous != vote)
 
 
 async def _append_source_vote_metadata(
     source_id: int,
     *,
     poll: dict[str, Any],
-    counts: dict[str, int],
+    counts: VoteCounts,
     enabled_at: datetime,
 ) -> dict[str, Any] | None:
     source = await fetch_one(select(meme_source).where(meme_source.c.id == source_id))
@@ -521,8 +439,8 @@ async def _append_source_vote_metadata(
         "candidate_id": poll["candidate_id"],
         "chat_id": poll["chat_id"],
         "message_id": poll["message_id"],
-        "yes": counts["yes"],
-        "no": counts["no"],
+        "yes": counts.yes,
+        "no": counts.no,
         "closed_at": enabled_at.isoformat(),
         "enabled_at": enabled_at.isoformat(),
     }
@@ -536,7 +454,7 @@ async def _append_source_vote_metadata(
 
 async def enable_passed_source_poll(
     poll: dict[str, Any],
-    counts: dict[str, int],
+    counts: VoteCounts,
     now: datetime,
 ) -> dict[str, Any] | None:
     source_id = poll["prepared_meme_source_id"]
@@ -571,26 +489,25 @@ async def enable_passed_source_poll(
 async def close_source_candidate_poll(
     poll_id: int,
     *,
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    now = now or _utcnow()
+    now: datetime,
+) -> PollClosed | PollNotClosed:
     async with engine.begin() as conn:
         poll = await _get_source_candidate_poll_for_update(conn, poll_id)
         if poll is None:
-            return {"status": "not_found"}
+            return PollNotClosed("not_found")
         if poll["status"] != POLL_STATUS_OPEN:
-            return {"status": "already_closed", "poll": poll}
+            return PollNotClosed("already_closed")
         if poll["closes_at"] > now:
-            return {"status": "not_due", "poll": poll}
+            return PollNotClosed("not_due")
 
-        counts = await _get_source_candidate_vote_counts_in_transaction(conn, poll_id)
-        poll_data = dict(poll.get("data") or {})
-        poll_data["final_counts"] = counts
-
+        counts = await _vote_counts(conn, poll_id)
         result_source = None
-        if counts["total"] < SOURCE_VOTE_QUORUM:
+        if counts.total < SOURCE_VOTE_QUORUM:
             status = POLL_STATUS_EXPIRED_NO_QUORUM
-        elif source_vote_passed(counts):
+        elif (
+            counts.yes >= SOURCE_VOTE_MIN_LIKES
+            and counts.yes / counts.total > SOURCE_VOTE_LIKE_SHARE_THRESHOLD
+        ):
             status = POLL_STATUS_PASSED
             result_source = await enable_passed_source_poll(poll, counts, now)
         else:
@@ -608,20 +525,21 @@ async def close_source_candidate_poll(
                 dismissed_reason=f"source_vote:{poll_id}",
             )
 
-        updated_poll = await _set_poll_status_in_transaction(
-            conn,
-            poll_id,
-            status=status,
-            closed_at=now,
-            result_meme_source_id=None if result_source is None else result_source["id"],
-            data=poll_data,
+        final_counts = {"yes": counts.yes, "no": counts.no, "total": counts.total}
+        values: dict[str, object] = {
+            "status": status,
+            "closed_at": now,
+            "updated_at": _utcnow(),
+            "data": {**(poll["data"] or {}), "final_counts": final_counts},
+        }
+        if result_source is not None:
+            values["result_meme_source_id"] = result_source["id"]
+        await conn.execute(
+            meme_source_candidate_poll.update()
+            .where(meme_source_candidate_poll.c.id == poll_id)
+            .values(**values)
         )
-    return {
-        "status": status,
-        "poll": updated_poll,
-        "counts": counts,
-        "source": result_source,
-    }
+    return PollClosed(status, counts)
 
 
 async def select_daily_source_candidate() -> dict[str, Any] | None:
@@ -665,7 +583,6 @@ async def select_daily_source_candidate() -> dict[str, Any] | None:
 
 def format_source_candidate_poll_message(
     candidate: dict[str, Any],
-    _prepared: dict[str, Any],
 ) -> str:
     return "\n".join(
         [
@@ -680,22 +597,17 @@ def format_source_candidate_poll_message(
     )
 
 
-def format_closed_poll_message(result: dict[str, Any]) -> str:
-    counts = result["counts"]
-    status = result["status"]
-    if status == POLL_STATUS_PASSED:
-        outcome = "Источник добавлен."
-    elif status == POLL_STATUS_REJECTED:
-        outcome = "Источник отклонён."
-    elif status == POLL_STATUS_EXPIRED_NO_QUORUM:
-        outcome = "Недостаточно голосов. Автоматически не возвращаем."
-    else:
-        outcome = f"Голосование закрыто: {status}."
+def format_closed_poll_message(closed: PollClosed) -> str:
+    outcome = {
+        POLL_STATUS_PASSED: "Источник добавлен.",
+        POLL_STATUS_REJECTED: "Источник отклонён.",
+        POLL_STATUS_EXPIRED_NO_QUORUM: "Недостаточно голосов. Автоматически не возвращаем.",
+    }[closed.status]
     return (
         f"{outcome}\n\n"
-        f"За: {counts['yes']}\n"
-        f"Против: {counts['no']}\n"
-        f"Всего голосов: {counts['total']}"
+        f"За: {closed.counts.yes}\n"
+        f"Против: {closed.counts.no}\n"
+        f"Всего голосов: {closed.counts.total}"
     )
 
 
@@ -745,8 +657,12 @@ async def mark_source_candidate_poll_open(
     )
 
 
-async def cancel_source_candidate_poll(poll_id: int) -> dict[str, Any] | None:
-    return await _set_poll_status(poll_id, status=POLL_STATUS_CANCELLED)
+async def cancel_source_candidate_poll(poll_id: int) -> None:
+    await execute(
+        meme_source_candidate_poll.update()
+        .where(meme_source_candidate_poll.c.id == poll_id)
+        .values(status=POLL_STATUS_CANCELLED, updated_at=_utcnow())
+    )
 
 
 async def post_source_candidate_poll_message(
@@ -781,35 +697,20 @@ async def post_source_candidate_poll_message(
         await cancel_source_candidate_poll(poll["id"])
         return {"status": "prepared_source_not_found", "poll": poll, "candidate": candidate}
 
-    if poll["message_id"]:
-        opened = await mark_source_candidate_poll_open(
-            poll["id"],
-            message_id=poll["message_id"],
-            opened_at=now,
-        )
-        return {
-            "status": "opened_existing_message",
-            "poll": opened or await get_source_candidate_poll(poll["id"]),
-            "candidate": candidate,
-            "prepared": prepared or {"source": source},
-        }
-
     message = await bot.send_message(
         chat_id=poll["chat_id"],
-        text=format_source_candidate_poll_message(candidate, prepared or {"source": source}),
+        text=format_source_candidate_poll_message(candidate),
         reply_markup=source_candidate_vote_keyboard(poll["id"]),
         disable_web_page_preview=True,
     )
-    if hasattr(bot, "pin_chat_message"):
-        try:
-            await bot.pin_chat_message(
-                chat_id=poll["chat_id"],
-                message_id=message.message_id,
-                disable_notification=True,
-            )
-        except TelegramError:
-            # Best-effort: poll should still stay open even if bot cannot pin.
-            pass
+    try:
+        await bot.pin_chat_message(
+            chat_id=poll["chat_id"],
+            message_id=message.message_id,
+            disable_notification=True,
+        )
+    except TelegramError:
+        logger.warning("Could not pin source poll %s", poll["id"], exc_info=True)
     opened = await mark_source_candidate_poll_open(
         poll["id"],
         message_id=message.message_id,
@@ -872,25 +773,20 @@ async def advance_daily_source_cycle(
 
     due_poll = await get_due_source_candidate_poll(now)
     if due_poll is not None:
-        close_result = await close_source_candidate_poll(due_poll["id"], now=now)
-        result["closed_poll"] = close_result
+        closed = await close_source_candidate_poll(due_poll["id"], now=now)
+        result["closed_poll"] = closed
         if due_poll["message_id"]:
+            if not isinstance(closed, PollClosed):
+                raise TypeError(f"Poll {due_poll['id']} was not closed: {closed.reason}")
             await bot.edit_message_text(
                 chat_id=due_poll["chat_id"],
                 message_id=due_poll["message_id"],
-                text=format_closed_poll_message(close_result),
+                text=format_closed_poll_message(closed),
                 disable_web_page_preview=True,
             )
 
     active_poll = await get_active_source_candidate_poll()
-    if active_poll is not None:
-        if active_poll["status"] == POLL_STATUS_DRAFT:
-            result["new_poll"] = await post_source_candidate_poll_message(
-                bot,
-                active_poll,
-                now=now,
-            )
-            return result
+    if active_poll is not None and active_poll["status"] != POLL_STATUS_DRAFT:
         result["new_poll"] = {"status": "active_poll_exists", "poll": active_poll}
         return result
 
