@@ -121,9 +121,6 @@ meme_source = Table(
 )
 
 
-# Pool of channels we've seen forwarded into already-tracked sources, awaiting
-# moderator promotion into `meme_source`. Never auto-enabled; populated by the
-# TG ETL hook in `discover_source_candidates_from_telegram_posts`.
 meme_source_candidate = Table(
     "meme_source_candidate",
     metadata,
@@ -234,7 +231,6 @@ meme_raw_telegram = Table(
     Column("media", JSONB),
     Column("views", Integer, nullable=False),
     Column("reactions", Integer),
-    # Telethon read at ~20-48h (crossposting stats flow); views is overwritten then too.
     Column("forwards", Integer),
     Column("stats_fetched_at", DateTime),
     Column("forwarded_url", String),
@@ -263,7 +259,7 @@ meme_raw_vk = Table(
     Column("date", DateTime, nullable=False),
     Column("content", String),
     Column("media", JSONB),
-    Column("views", Integer, nullable=False),  # TODO: make nullable
+    Column("views", Integer, nullable=False),
     Column("likes", Integer, nullable=False),
     Column("reposts", Integer, nullable=False),
     Column("comments", Integer, nullable=False),
@@ -284,7 +280,7 @@ meme_raw_upload = Table(
     Column("date", DateTime, nullable=False),
     Column("forward_origin", JSONB),
     Column("media", JSONB, nullable=False),
-    Column("language_code", String),  # user selects a languages for the meme
+    Column("language_code", String),
     Column("created_at", DateTime, server_default=func.now(), nullable=False),
     Column("updated_at", DateTime, onupdate=func.now()),
 )
@@ -333,7 +329,7 @@ user_tg = Table(
     Column("first_name", String, nullable=False),
     Column("last_name", String),
     Column("is_premium", Boolean),
-    Column("language_code", String),  # IETF language tag from telegram
+    Column("language_code", String),
     Column("deep_link", String),
     Column("created_at", DateTime, server_default=func.now(), nullable=False),
     Column("updated_at", DateTime, onupdate=func.now()),
@@ -359,7 +355,7 @@ user = Table(
     metadata,
     Column("id", BigInteger, primary_key=True),
     Column("nickname", String),
-    Column("type", String, nullable=False),  # super_user, moderator,
+    Column("type", String, nullable=False),
     Column("inviter_id", ForeignKey("user.id", ondelete="SET NULL")),
     Column("balance", Integer, nullable=False, server_default="0"),
     Column("created_at", DateTime, server_default=func.now(), nullable=False),
@@ -389,9 +385,6 @@ user_meme_reaction = Table(
 )
 
 
-# Rows dedup moved off user_meme_reaction: what the bot actually delivered.
-# The original meme is meme.duplicate_of. Do not sum both tables: dedup already
-# copied these deliveries onto the original's live rows.
 user_meme_reaction_merged = Table(
     "user_meme_reaction_merged",
     metadata,
@@ -459,7 +452,7 @@ meme_stats = Table(
     Column("nmemes_sent", Integer, nullable=False, server_default="0"),
     Column("age_days", Integer, nullable=False, server_default="99999"),
     Column("raw_impr_rank", Integer, nullable=False, server_default="99999"),
-    Column("sec_to_react", Float, nullable=False, server_default="99999"),  # median
+    Column("sec_to_react", Float, nullable=False, server_default="99999"),
     Column("invited_count", Integer, nullable=False, server_default="0"),
     Column("lr_smoothed", Float, nullable=False, server_default="0"),
     Column("engagement_score", Float, nullable=False, server_default="0"),
@@ -471,7 +464,6 @@ meme_stats = Table(
         nullable=False,
         onupdate=func.now(),
     ),
-    # Copies of the meme columns, kept equal by DB triggers.
     Column("language_code", String),
     Column("meme_source_id", Integer),
     Column("status", String),
@@ -520,7 +512,7 @@ crossposting = Table(
     Column("forwards", Integer),
     Column("reactions", Integer),
     Column("comments", Integer),
-    Column("reactions_detail", JSONB),  # {"😁": 6, "❤": 4, ...}
+    Column("reactions_detail", JSONB),
     Column("stats_updated_at", DateTime),
 )
 
@@ -535,7 +527,7 @@ crossposting_snapshots = Table(
     Column("forwards", Integer),
     Column("reactions", Integer),
     Column("comments", Integer),
-    Column("reactions_detail", JSONB),  # {"😁": 6, "❤": 4, ...}
+    Column("reactions_detail", JSONB),
     Column("message_text", String),
     Column("snapshot_at", DateTime, server_default=func.now(), nullable=False),
 )
@@ -550,14 +542,7 @@ crossposting_decision_log = Table(
     Column("score_version", Integer, nullable=False),
     Column("median_signal", Float),
     Column("candidate_pool_size", Integer),
-    # candidates JSONB: list of {meme_id, source_id, rank, nlikes, ndislikes,
-    # raw_impr_rank, age_days, nmemes_sent, invited_count,
-    # pre_inbot_share_clicks, pre_inbot_share_click_users, caption_present,
-    # src_signal, src_quality_mult, lr_factor, impr_factor, age_factor,
-    # caption_factor, sent_factor, invited_boost, final_score}
     Column("candidates", JSONB, nullable=False),
-    # model_topN_v1 / score_topN_v1 (NULL before 2026-11-27); candidates[] also carry
-    # policy_rank, propensity, model_pred and the model inputs.
     Column("policy", String),
     Column("top_n", Integer),
     Column("explore_eps", Float),
@@ -569,7 +554,6 @@ crossposting_decision_log = Table(
     ),
 )
 
-# Crosspost ranking models as data; one active row per channel.
 crossposting_model = Table(
     "crossposting_model",
     metadata,
@@ -586,8 +570,8 @@ crossposting_model = Table(
     Column("train_from", DateTime),
     Column("train_to", DateTime),
     Column("n_train", Integer, nullable=False),
-    Column("metrics", JSONB),  # walk-forward vs the active model (or the live score)
-    Column("spec_hash", String, nullable=False),  # sha256 of features + alpha + target
+    Column("metrics", JSONB),
+    Column("spec_hash", String, nullable=False),
     Column("coefs_hash", String, nullable=False),
     Column("is_active", Boolean, server_default="false", nullable=False),
     Column("activated_at", DateTime),
@@ -649,12 +633,12 @@ user_deep_link_log = Table(
 telegram_chat = Table(
     "telegram_chat",
     metadata,
-    Column("id", BigInteger, primary_key=True),  # Telegram chat_id
-    Column("type", String(20)),  # group, supergroup, channel, private
+    Column("id", BigInteger, primary_key=True),
+    Column("type", String(20)),
     Column("title", String(256)),
     Column("username", String(128)),
     Column("members_count", Integer),
-    Column("bot_status", String(20)),  # member, left, kicked, None
+    Column("bot_status", String(20)),
     Column("bot_joined_at", DateTime),
     Column("bot_left_at", DateTime),
     Column("created_at", DateTime, server_default=func.now()),
@@ -669,12 +653,12 @@ message_tg = Table(
     Column("date", DateTime),
     Column("chat_id", BigInteger, nullable=False),
     Column("user_id", BigInteger, nullable=False),
-    Column("text", String),  # also stores caption when the message is media
+    Column("text", String),
     Column("reply_to_message_id", BigInteger),
-    Column("sender_chat_id", BigInteger),  # Channel ID when posted as channel (777000 case)
-    Column("media_type", String),  # photo|video|animation|document|sticker|voice|video_note
-    Column("file_id", String),  # best-quality Telegram file_id for the attached media
-    Column("media_group_id", String),  # album grouping id
+    Column("sender_chat_id", BigInteger),
+    Column("media_type", String),
+    Column("file_id", String),
+    Column("media_group_id", String),
     Column("forward_from_chat_id", BigInteger),
     Column("forward_from_message_id", BigInteger),
     Column("forward_from_user_id", BigInteger),
@@ -689,13 +673,11 @@ chat_meme_reaction = Table(
     Column("chat_id", BigInteger, nullable=False),
     Column("meme_id", Integer, ForeignKey("meme.id", ondelete="CASCADE"), nullable=False),
     Column("user_id", BigInteger, nullable=False),
-    Column("reaction", SmallInteger, nullable=False),  # 1 = like, 2 = dislike
+    Column("reaction", SmallInteger, nullable=False),
     Column("reacted_at", DateTime, server_default=func.now(), nullable=False),
     UniqueConstraint("chat_id", "meme_id", "user_id", name="uq_chat_meme_reaction"),
 )
 
-
-# === Experiment Analytics ===
 
 experiment_assignment = Table(
     "experiment_assignment",
@@ -703,7 +685,7 @@ experiment_assignment = Table(
     Column("id", Integer, Identity(), primary_key=True),
     Column("experiment_id", String(100), nullable=False),
     Column("user_id", BigInteger, ForeignKey("user.id", ondelete="CASCADE"), nullable=False),
-    Column("variant", String(50), nullable=False),  # 'control', 'treatment', etc.
+    Column("variant", String(50), nullable=False),
     Column(
         "assignment_metadata",
         JSONB,
@@ -724,9 +706,6 @@ push_content_control = Table(
     Column("pause_reason", String),
 )
 
-# One row per queue refill (stage = maturity stage or low_sent) or push (push_15m, push_24h, ...).
-# items: [[meme_id, engine, nlikes at that moment], ...] in queue order.
-# ponytail: no retention job, about 1 MB a day; delete old rows if the table outgrows its use.
 recommendation_batch = Table(
     "recommendation_batch",
     metadata,
@@ -738,8 +717,6 @@ recommendation_batch = Table(
     Column("items", JSONB, nullable=False),
 )
 
-# Every button press, command and message. No foreign key: the first /start is logged
-# before the user row exists.
 user_action = Table(
     "user_action",
     metadata,
@@ -782,7 +759,6 @@ _MAX_CONNECTION_RETRIES = 3
 
 
 async def _with_retries[T](operation: Callable[[], Awaitable[T]], deadlock_retries: int = 0) -> T:
-    """Broken connections: 3 retries after 25, 50, 100 ms. Deadlocks: after 100, 200 ms."""
     attempt = 0
     while True:
         try:
