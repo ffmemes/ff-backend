@@ -26,10 +26,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import typing
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 JOBS = 2  # production is live: never more than two queries at once
@@ -366,7 +366,7 @@ def lift(path: str, names: list[str], scope: dict) -> dict:
     tree = ast.parse((ROOT / path).read_text())
 
     def name_of(node) -> str | None:
-        if isinstance(node, ast.FunctionDef):
+        if isinstance(node, ast.FunctionDef | ast.ClassDef):
             return node.name
         target = node.targets[0] if isinstance(node, ast.Assign) else getattr(node, "target", None)
         return getattr(target, "id", None)
@@ -380,14 +380,9 @@ def lift(path: str, names: list[str], scope: dict) -> dict:
 
 def channel_rules() -> dict:
     """f24 label SQL and duel boundaries exactly as the daily channel digest uses them."""
-    scope: dict[str, Any] = {
-        "Any": Any,
-        "datetime": dt.datetime,
-        "timedelta": dt.timedelta,
-        "math": math,
-        "statistics": statistics,
-    }
-    lift("src/crossposting/service.py", ["_LABELS_QUERY", "DUEL_FALLBACK_POLICY"], scope)
+    scope = vars(typing) | {"datetime": dt.datetime, "timedelta": dt.timedelta}
+    scope |= {"math": math, "statistics": statistics, "Score": str}
+    lift("src/crossposting/service.py", ["Post", "_LABELS_QUERY", "DUEL_FALLBACK_POLICY"], scope)
     lift("src/crossposting/scoring.py", ["SCORE_VERSION", "AB_ARMS", "AB_SINCE"], scope)
     scope["FALLBACK"] = scope["DUEL_FALLBACK_POLICY"]
     names = [
@@ -417,9 +412,7 @@ def channel_report(weeks: int) -> tuple[dict, list[str]]:
     start = today - dt.timedelta(days=7 * weeks)
     since = min(dt.datetime.combine(start, dt.time()), *rules["AB_SINCE"].values())
     channels = ["tgchannelru", "tgchannelen"]
-    queries = [
-        bind(rules["_LABELS_QUERY"], channel=c, since=since, until="2100-01-01") for c in channels
-    ]
+    queries = [bind(rules["_LABELS_QUERY"], channel=c, since=since) for c in channels]
     queries += [bind(rules["_PICKED_QUERY"], channel=c, since=since) for c in rules["AB_ARMS"]]
     results = many(queries)
     weekly, posts = {}, {}

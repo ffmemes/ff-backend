@@ -4,34 +4,29 @@ import math
 import statistics
 from datetime import UTC, datetime, timedelta
 from html import escape
-from typing import Any
+from typing import TypedDict
 
 from prefect import flow
+from pydantic import TypeAdapter
 from sqlalchemy import text
 from telegram.constants import ParseMode
 
 from src.config import settings
 from src.crossposting.scoring import AB_ARMS, AB_SINCE, SCORE_VERSION
 from src.crossposting.service import DUEL_FALLBACK_POLICY as FALLBACK
-from src.crossposting.service import fetch_labels
+from src.crossposting.service import Post, fetch_labels
 from src.database import fetch_all, fetch_one
 from src.flows.hooks import notify_telegram_on_failure
 from src.tgbot.bot import bot
 from src.tgbot.constants import TELEGRAM_CHANNEL_EN_LINK, TELEGRAM_CHANNEL_RU_LINK
 
 CHANNELS = {"tgchannelru": TELEGRAM_CHANNEL_RU_LINK, "tgchannelen": TELEGRAM_CHANNEL_EN_LINK}
-# Digest: mean forwards per post by the algorithm that picked it, over ALGO_DAYS.
 ALGO_DAYS = timedelta(days=30)
-# Off since 2026-12-28: the digest goes out only when something is broken or the duel has a verdict.
-# True sends it daily.
-SEND_DAILY_NUMBERS = False
 
-# Latest decision per picked meme (a retried flow can log twice) with its picked candidate.
 _PICKED_QUERY = """
     SELECT DISTINCT ON (dl.picked_meme_id)
-           dl.picked_meme_id AS meme_id, dl.decided_at, dl.policy, dl.top_n, dl.model_version,
-           dl.candidate_pool_size,
-           c AS cand
+           dl.picked_meme_id AS meme_id, dl.decided_at, dl.policy, dl.model_version,
+           dl.candidate_pool_size
     FROM crossposting_decision_log dl
     CROSS JOIN LATERAL jsonb_array_elements(dl.candidates) c
     WHERE dl.channel = :channel
@@ -41,18 +36,37 @@ _PICKED_QUERY = """
 """
 
 
-def _now() -> datetime:
-    return datetime.now(UTC).replace(tzinfo=None)
+class Health(TypedDict):
+    last_snapshot: datetime | None
+    posts_24h: int
+    decisions_24h: int
+    posts_to_label: int
 
 
-async def _picked(channel: str, labels: list[dict[str, Any]], since: datetime) -> list[dict]:
+_HEALTH = TypeAdapter(Health)
+
+
+class Digest(TypedDict):
+    channel: str
+    now: datetime
+    posts: list[Post]
+    health: Health
+
+
+async def _picked(channel: str, labels: list[Post], since: datetime) -> list[Post]:
     """Labeled posts joined to the decision that picked them (decided <= 1h before posting)."""
     by_meme = {r["meme_id"]: r for r in labels}
     out = []
     for d in await fetch_all(text(_PICKED_QUERY), {"channel": channel, "since": since}):
         lab = by_meme.get(d["meme_id"])
         if lab and timedelta(0) <= lab["posted_at"] - d["decided_at"] <= timedelta(hours=1):
-            out.append({**d, **lab})
+            decision: Post = {
+                **lab,
+                "policy": d["policy"],
+                "model_version": d["model_version"],
+                "candidate_pool_size": d["candidate_pool_size"],
+            }
+            out.append(decision)
     return out
 
 
@@ -60,8 +74,6 @@ def _diff_se(a: list[float], b: list[float]) -> tuple[float, float]:
     diff = statistics.fmean(a) - statistics.fmean(b)
     return diff, math.sqrt(statistics.variance(a) / len(a) + statistics.variance(b) / len(b))
 
-
-# ── Daily digest ──
 
 _HEALTH_QUERY = """
     SELECT
@@ -79,8 +91,8 @@ _HEALTH_QUERY = """
 """
 
 
-async def _channel_digest(channel: str) -> dict[str, Any]:
-    now = _now()
+async def _channel_digest(channel: str) -> Digest:
+    now = datetime.now(UTC).replace(tzinfo=None)
     since = min(now - ALGO_DAYS, AB_SINCE[channel])
     labels = await fetch_labels(channel, since=since)
     picked = {p["meme_id"]: p for p in await _picked(channel, labels, since=since)}
@@ -88,7 +100,9 @@ async def _channel_digest(channel: str) -> dict[str, Any]:
         "channel": channel,
         "now": now,
         "posts": [picked.get(r["meme_id"], r) for r in sorted(labels, key=_posted_at)],
-        "health": await fetch_one(text(_HEALTH_QUERY), {"channel": channel}),
+        "health": _HEALTH.validate_python(
+            await fetch_one(text(_HEALTH_QUERY), {"channel": channel})
+        ),
     }
 
 
@@ -98,22 +112,17 @@ _DUEL_NAMES = {
 }
 
 
-def _posted_at(r: dict[str, Any]) -> datetime:
+def _posted_at(r: Post) -> datetime:
     return r["posted_at"]
 
 
-def _algo(p: dict[str, Any]) -> str:
+def _algo(p: Post) -> str:
     if p.get("model_version"):
         return f"модель v{p['model_version']}"
     names = {SCORE_VERSION["v4qf"]: "источник", SCORE_VERSION["v2t"]: "техно"}
     return names.get(p.get("score_version"), "формула")
 
 
-# Duel boundaries (experiments/2026-12-11-crosspost-source-proven-duel.md, pre-registered
-# 2026-12-11): weekly looks once both arms have DUEL_FIRST_LOOK labeled posts, hard stop at
-# DUEL_HORIZON. Δ = mean ln(1+f24) of B minus A.
-# EN (experiments/2026-12-31-crosspost-en-tech-duel.md) has no early ship and one futility
-# look, on the first DUEL_EN_LOOK posts of each arm.
 DUEL_HORIZON = 100
 DUEL_FIRST_LOOK = 30
 DUEL_SHIP_Z = 2.8
@@ -129,7 +138,7 @@ def duel_status(
     raw_b: list[int],
     channel: str = "tgchannelru",
 ) -> str:
-    """Which pre-registered boundary the duel is at (a, b: ln(1+f24) per post, oldest first)."""
+    """Pre-registered boundary of the duel, see AB_ARMS (a, b: ln(1+f24), oldest first)."""
     n = min(len(a), len(b))
     if n < 2:
         return "рано"
@@ -156,7 +165,7 @@ def duel_status(
     return f"рано (первый взгляд на {DUEL_FIRST_LOOK}/{DUEL_FIRST_LOOK})"
 
 
-def duel_line(channel: str, posts: list[dict[str, Any]], now: datetime | None = None) -> str | None:
+def duel_line(channel: str, posts: list[Post], now: datetime | None = None) -> str | None:
     """Per-arm readout of the running duel and its boundary; fallback slots are excluded."""
     if channel not in AB_ARMS:
         return None
@@ -192,12 +201,12 @@ def duel_line(channel: str, posts: list[dict[str, Any]], now: datetime | None = 
     return line
 
 
-def _new_posts(d: dict[str, Any]) -> list[dict[str, Any]]:
+def _new_posts(d: Digest) -> list[Post]:
     lo, hi = d["now"] - timedelta(hours=48), d["now"] - timedelta(hours=24)
     return [p for p in d["posts"] if lo <= p["posted_at"] < hi]
 
 
-def pipeline_problems(d: dict[str, Any]) -> list[str]:
+def pipeline_problems(d: Digest) -> list[str]:
     """What is broken in one channel's posting or labeling, as digest lines."""
     h, problems = d["health"], []
     snap = h["last_snapshot"]
@@ -207,7 +216,6 @@ def pipeline_problems(d: dict[str, Any]) -> list[str]:
         problems.append("за 24 ч ни одного поста")
     if h["decisions_24h"] < h["posts_24h"]:
         problems.append(f"решений {h['decisions_24h']} на {h['posts_24h']} постов")
-    # Both B slots of a day fell back to the formula: the duel is not collecting data.
     fallbacks = sum(p.get("policy") == FALLBACK for p in _new_posts(d))
     if fallbacks >= 2:
         problems.append(f"ветка B без мемов: {fallbacks} слота за сутки")
@@ -216,7 +224,7 @@ def pipeline_problems(d: dict[str, Any]) -> list[str]:
     return problems
 
 
-def format_digest(digests: list[dict[str, Any]]) -> str:
+def format_digest(digests: list[Digest]) -> str:
     lines = ["📈 <b>Репосты на пост</b> за первые 24 ч"]
     for d in digests:
         ch, now = d["channel"], d["now"]
@@ -255,7 +263,7 @@ async def send_channel_digest():
     text_ = format_digest(digests)
     verdict = any(f"→ {word}:" in text_ for word in ("СТОП", "ФИНИШ", "ГРАНИЦА"))
     broken = any(pipeline_problems(d) for d in digests)
-    if not (verdict or broken or SEND_DAILY_NUMBERS):
+    if not (verdict or broken):
         return
     await bot.send_message(
         chat_id=settings.CHANNEL_DIGEST_CHAT_ID or settings.ADMIN_LOGS_CHAT_ID,

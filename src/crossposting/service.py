@@ -1,28 +1,30 @@
+"""The posted-meme log and the pick of the next channel post."""
+
 import heapq
 import logging
 import math
 import random
-from collections import defaultdict
-from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import NotRequired, TypedDict
 
+from pydantic import TypeAdapter
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert
 
-from src.config import settings
 from src.crossposting.constants import Channel
 from src.crossposting.scoring import (
     AB_ARMS,
     CHANNEL_PARAMS,
     LIVE,
-    PRESELECT,
     SCORE_VERSION,
-    SCORES,
     SRC_PROVEN_BASE,
     SRC_PROVEN_DEPTH,
     TECH_REGEX,
+    PoolRow,
+    Score,
+    factors,
     score,
-    score_all,
 )
 from src.database import (
     crossposting,
@@ -31,6 +33,7 @@ from src.database import (
     fetch_all,
     fetch_one,
 )
+from src.storage.schemas import MemeData
 
 logger = logging.getLogger(__name__)
 
@@ -42,12 +45,8 @@ async def log_meme_sent(
     caption_text: str | None = None,
     score_version: int = 1,
 ) -> None:
-    # ON CONFLICT DO NOTHING: rewrite-on-repost would corrupt source-quality
-    # measurements (drop the original mature sample out of the [30d, 48h]
-    # window and overwrite its views/forwards with the reward post's stats).
-    # Reward reposts of already-crossposted memes therefore don't refresh
-    # the diversity cap — acceptable since rewards run weekly.
-    insert_statement = (
+    """Keeps the first row of a repost, so source quality is measured on the original post."""
+    await execute(
         insert(crossposting)
         .values(
             meme_id=meme_id,
@@ -59,167 +58,42 @@ async def log_meme_sent(
         .on_conflict_do_nothing()
     )
 
-    await execute(insert_statement)
 
-
-# Scheduled slots are >= 2h apart; a newer post means late runs are catching up.
 CATCH_UP_GAP_MINUTES = 60
 
 
-async def posted_recently(channel: Channel, minutes: int = CATCH_UP_GAP_MINUTES) -> bool:
-    """True if this channel got a post within ``minutes`` (stops catch-up bursts)."""
+async def posted_recently(channel: Channel) -> bool:
+    """True if this channel just got a post: late scheduled runs must not pile up."""
     row = await fetch_one(
         text(
             """
             SELECT 1 FROM crossposting
             WHERE channel = :channel
               AND created_at > NOW() - make_interval(mins => :minutes)
-              -- weekly reward albums (REWARD_ALBUM_SCORE_VERSION = 0) are not ranked slots
               AND score_version IS DISTINCT FROM 0
             LIMIT 1
             """
         ),
-        {"channel": channel.value, "minutes": minutes},
+        {"channel": channel.value, "minutes": CATCH_UP_GAP_MINUTES},
     )
     return row is not None
 
 
-# Shadow inputs for the top-N, one bounded query per decision (~1.3s on prod).
-# Labels: zf = ln(1+forwards) - channel×MSK-week mean over image posts 48h..365d old.
-# ``crossposting.forwards`` is the latest Telethon snapshot (frozen once the post
-# leaves the 30d sweep) — the same field the 2026-10-30 study used, not a 24h snapshot.
-# theta_src: Beta(hits + 4·p̄, misses + 4·(1−p̄)) posterior mean / p̄, clip 0.5–2,
-#   hit = top quartile of ln(1+forwards) within its week.
-# user_taste_z: user weight w = Σ zf of liked posts (liked before the post) / (n + 20);
-#   meme taste = Σ w of its likers / n_likes / stddev(w).
-# src_fwd_pct: PERCENT_RANK of forwards/views among the source's posts with a
-#   Telethon read in the last 30d (meme_raw_telegram.stats_fetched_at); NULL when
-#   the post has no read or the source has < 10 reference posts.
-# ponytail: likes limited to sent_at > now()-90d — user_meme_reaction has no valid
-#   meme_id-leading index on prod, so this window keeps the scan bounded. Widen it
-#   (or precompute weights) if user coverage proves too thin.
-_SHADOW_INPUTS_QUERY = """
-    WITH posts AS MATERIALIZED (
-        SELECT cp.meme_id, cp.created_at, m.meme_source_id AS src,
-               LN(1 + cp.forwards) AS lfw,
-               date_trunc('week', cp.created_at + INTERVAL '3 hours') AS wk
-        FROM crossposting cp
-        JOIN meme m ON m.id = cp.meme_id
-        WHERE cp.channel = :channel
-          AND cp.telegram_message_id IS NOT NULL
-          AND cp.views > 0
-          AND cp.forwards IS NOT NULL
-          AND m.type = 'image'
-          AND cp.created_at < NOW() - INTERVAL '48 hours'
-          AND cp.created_at > NOW() - INTERVAL '365 days'
-    ),
-    weeks AS (
-        SELECT wk, AVG(lfw) AS mu,
-               PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY lfw) AS q75
-        FROM posts GROUP BY wk
-    ),
-    labeled AS MATERIALIZED (
-        SELECT p.meme_id, p.created_at, p.src,
-               p.lfw - w.mu AS zf, (p.lfw >= w.q75)::int AS hit
-        FROM posts p JOIN weeks w USING (wk)
-    ),
-    pbar AS (SELECT AVG(hit) AS p FROM labeled),
-    src AS (SELECT src, SUM(hit) AS h, COUNT(*) AS n FROM labeled GROUP BY src),
-    likes AS MATERIALIZED (
-        SELECT r.meme_id, r.user_id, r.reacted_at
-        FROM user_meme_reaction r
-        WHERE r.sent_at > NOW() - INTERVAL '90 days'
-          AND r.reaction_id = 1
-    ),
-    users AS MATERIALIZED (
-        SELECT lk.user_id, SUM(l.zf) / (COUNT(*) + 20) AS w
-        FROM labeled l
-        JOIN likes lk ON lk.meme_id = l.meme_id AND lk.reacted_at < l.created_at
-        GROUP BY lk.user_id
-    ),
-    wsd AS (SELECT NULLIF(STDDEV_POP(w), 0) AS sd FROM users),
-    src_fwd AS (
-        SELECT r.id, r.meme_source_id,
-               PERCENT_RANK() OVER w AS pct, COUNT(*) OVER w AS n_ref
-        FROM meme_raw_telegram r
-        WHERE r.meme_source_id IN (SELECT meme_source_id FROM meme WHERE id = ANY(:meme_ids))
-          AND r.stats_fetched_at > NOW() - INTERVAL '30 days'
-          AND r.forwards IS NOT NULL
-          AND r.views > 0
-        WINDOW w AS (PARTITION BY r.meme_source_id ORDER BY r.forwards::float / r.views
-                     ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
-    ),
-    taste AS (
-        SELECT lk.meme_id, COUNT(*) AS n_likes, SUM(COALESCE(u.w, 0)) AS wsum
-        FROM likes lk LEFT JOIN users u USING (user_id)
-        WHERE lk.meme_id = ANY(:meme_ids)
-        GROUP BY lk.meme_id
-    )
-    SELECT m.id AS meme_id,
-           LEAST(2.0, GREATEST(0.5,
-               (COALESCE(s.h, 0) + 4 * pbar.p) / (COALESCE(s.n, 0) + 4) / pbar.p
-           ))::float AS theta_src,
-           COALESCE(t.wsum / GREATEST(t.n_likes, 1) / wsd.sd, 0)::float AS user_taste_z,
-           -- Describe Memes content tags (null for memes described before 2026-10-31)
-           m.ocr_result->>'format' AS content_format,
-           CASE WHEN jsonb_typeof(m.ocr_result->'relatable') = 'boolean'
-                THEN (m.ocr_result->>'relatable')::boolean END AS relatable,
-           CASE WHEN jsonb_typeof(m.ocr_result->'politics_news') = 'boolean'
-                THEN (m.ocr_result->>'politics_news')::boolean END AS politics_news,
-           CASE WHEN sf.n_ref >= 10 THEN sf.pct END::float AS src_fwd_pct,
-           share_clicks.pre_inbot_share_clicks,
-           share_clicks.pre_inbot_share_click_users
-    FROM meme m
-    CROSS JOIN pbar CROSS JOIN wsd
-    LEFT JOIN src s ON s.src = m.meme_source_id
-    LEFT JOIN taste t ON t.meme_id = m.id
-    LEFT JOIN src_fwd sf ON sf.id = m.raw_meme_id AND sf.meme_source_id = m.meme_source_id
-    -- in-bot share-link clicks by non-sharers before this decision
-    CROSS JOIN LATERAL (
-        SELECT
-            COUNT(*) AS pre_inbot_share_clicks,
-            COUNT(DISTINCT user_id) AS pre_inbot_share_click_users
-        FROM user_deep_link_log udll
-        CROSS JOIN LATERAL (
-            SELECT substring(
-                udll.deep_link FROM ('^[ms]_([1-9][0-9]{0,18})_' || m.id || '$')
-            ) AS sharer_id
-        ) share_link
-        WHERE udll.created_at < NOW()
-          AND CASE
-              WHEN share_link.sharer_id IS NULL THEN false
-              WHEN length(share_link.sharer_id) = 19
-                AND share_link.sharer_id > '9223372036854775807' THEN false
-              ELSE udll.user_id <> share_link.sharer_id::bigint
-          END
-    ) share_clicks
-    WHERE m.id = ANY(:meme_ids)
-"""
+class Post(TypedDict):
+    """A labeled post; the digest adds the decision that picked it."""
+
+    meme_id: int
+    posted_at: datetime
+    telegram_message_id: int
+    score_version: int
+    f24: int
+    policy: NotRequired[str | None]
+    model_version: NotRequired[int | None]
+    candidate_pool_size: NotRequired[int | None]
 
 
-async def _attach_shadow_inputs(candidates: list[dict[str, Any]], channel: str) -> None:
-    """Attach v5/v5c/v5f inputs + share-click counts to the top-N in place."""
-    meme_ids = [int(c["id"]) for c in candidates]
-    rows = await fetch_all(text(_SHADOW_INPUTS_QUERY), {"channel": channel, "meme_ids": meme_ids})
-    by_id = {int(r["meme_id"]): r for r in rows}
-    for c in candidates:
-        r = by_id.get(int(c["id"]))
-        if r is not None:
-            c["theta_src"] = round(float(r["theta_src"]), 4)
-            c["user_taste_z"] = round(float(r["user_taste_z"]), 4)
-            c["content_format"] = r["content_format"]
-            c["relatable"] = r["relatable"]
-            c["politics_news"] = r["politics_news"]
-            pct = r["src_fwd_pct"]
-            c["src_fwd_pct"] = round(float(pct), 4) if pct is not None else None
-            c["pre_inbot_share_clicks"] = r["pre_inbot_share_clicks"]
-            c["pre_inbot_share_click_users"] = r["pre_inbot_share_click_users"]
-
-
-# zf_24h labels: forwards at the snapshot nearest +24h (21-27h window), ranked image posts.
-# Shared by posting (source prior) and the daily digest.
 _LABELS_QUERY = """
-    SELECT cp.meme_id, m.meme_source_id AS source_id, cp.created_at AS posted_at,
+    SELECT cp.meme_id, cp.created_at AS posted_at,
            cp.telegram_message_id, cp.score_version, s.forwards AS f24
     FROM crossposting cp
     JOIN meme m ON m.id = cp.meme_id
@@ -237,153 +111,21 @@ _LABELS_QUERY = """
     ) s ON true
     WHERE cp.channel = :channel
       AND cp.telegram_message_id IS NOT NULL
-      AND cp.score_version NOT IN (0, 1)  -- reward albums, unranked/default posts
+      AND cp.score_version NOT IN (0, 1)
       AND m.type = 'image'
       AND cp.created_at >= :since
-      AND cp.created_at < :until
 """
 
 
-MSK = timedelta(hours=3)
-PRIOR_K = 5.0  # source prior = sum(zf) / (n + PRIOR_K)
+_POSTS = TypeAdapter(list[Post])
 
 
-def msk_week(t: datetime) -> date:
-    d = (t + MSK).date()
-    return d - timedelta(days=d.weekday())
+async def fetch_labels(channel: str, since: datetime) -> list[Post]:
+    """Posts of ``channel`` since ``since`` with their forwards at about 24 h."""
+    params = {"channel": channel, "since": since}
+    return _POSTS.validate_python(await fetch_all(text(_LABELS_QUERY), params))
 
 
-def add_zf(labels: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Set lf = ln(1 + f24), week and zf = lf - mean over its MSK week, in place (one channel)."""
-    weeks: dict[date, list[float]] = defaultdict(list)
-    for r in labels:
-        r["lf"], r["week"] = math.log1p(r["f24"]), msk_week(r["posted_at"])
-        weeks[r["week"]].append(r["lf"])
-    mu = {w: sum(v) / len(v) for w, v in weeks.items()}
-    for r in labels:
-        r["zf"] = r["lf"] - mu[r["week"]]
-    return labels
-
-
-def source_prior(labels: list[dict[str, Any]], source_id: int, at: datetime) -> tuple[float, int]:
-    """Own-channel source prior as known at ``at``: the source's posts 48h-180d before it, zf
-    against week means of posts matured by then only (later posts, the target included, never
-    count); sum(zf) / (n + 5). labels: add_zf output."""
-    past = [r for r in labels if r["posted_at"] < at - timedelta(hours=48)]
-    weeks: dict[date, list[float]] = defaultdict(list)
-    for r in past:
-        weeks[r["week"]].append(r["lf"])
-    lo = at - timedelta(days=180)
-    zs = [
-        r["lf"] - sum(weeks[r["week"]]) / len(weeks[r["week"]])
-        for r in past
-        if r["source_id"] == source_id and r["posted_at"] >= lo
-    ]
-    return sum(zs) / (len(zs) + PRIOR_K), len(zs)
-
-
-async def fetch_labels(
-    channel: str, since: datetime = datetime(2000, 1, 1), until: datetime = datetime(2100, 1, 1)
-) -> list[dict[str, Any]]:
-    """Labeled posts of ``channel`` with zf (week means over the fetched range)."""
-    params = {"channel": channel, "since": since, "until": until}
-    return add_zf(await fetch_all(text(_LABELS_QUERY), params))
-
-
-# Logged-only inputs: user upload, the source post's views percentile among its source's posts
-# within ±45 days (NULL without a Telegram post or with < 10 reference posts), and OCR text
-# (NULL until described).
-_MODEL_STATIC_QUERY = """
-    SELECT m.id AS meme_id, (ms.type = 'user upload') AS is_upload, v.pct AS src_views_pct,
-           length(m.ocr_result->>'text') AS ocr_text_len,
-           length(m.ocr_result->>'description') AS ocr_desc_len,
-           m.ocr_result->>'format' AS ocr_format,
-           COALESCE(m.ocr_result->>'language', m.language_code) AS ocr_lang
-    FROM meme m
-    JOIN meme_source ms ON ms.id = m.meme_source_id
-    LEFT JOIN meme_raw_telegram r
-        ON r.id = m.raw_meme_id AND r.meme_source_id = m.meme_source_id
-    LEFT JOIN LATERAL (
-        SELECT (COUNT(*) FILTER (WHERE o.views < r.views)
-                + 0.5 * COUNT(*) FILTER (WHERE o.views = r.views))::float / COUNT(*) AS pct,
-               COUNT(*) AS n
-        FROM meme_raw_telegram o
-        WHERE o.meme_source_id = r.meme_source_id
-          AND o.views > 0
-          AND o.date BETWEEN r.date - INTERVAL '45 days' AND r.date + INTERVAL '45 days'
-    ) v ON r.views > 0 AND v.n >= 10
-    WHERE m.id = ANY(:meme_ids)
-"""
-
-
-async def fetch_model_static_inputs(meme_ids: list[int]) -> dict[int, dict[str, Any]]:
-    rows = await fetch_all(text(_MODEL_STATIC_QUERY), {"meme_ids": meme_ids})
-    return {
-        int(r["meme_id"]): {
-            "is_upload": bool(r["is_upload"]),
-            "src_views_pct": _round(r["src_views_pct"], 4),
-            "ocr_text_len": r["ocr_text_len"],
-            "ocr_desc_len": r["ocr_desc_len"],
-            "ocr_format": r["ocr_format"],
-            "ocr_lang": r["ocr_lang"],
-        }
-        for r in rows
-    }
-
-
-async def _attach_model_inputs(candidates: list[dict[str, Any]], channel: str) -> None:
-    """Attach the logged-only inputs and the source prior to the top-N in place."""
-    static = await fetch_model_static_inputs([int(c["id"]) for c in candidates])
-    now = datetime.now(UTC).replace(tzinfo=None)
-    # 190d: the prior reads 180d back, plus the rest of its first MSK week.
-    labels = await fetch_labels(channel, since=now - timedelta(days=190))
-    for c in candidates:
-        if int(c["id"]) in static:
-            c.update(static[int(c["id"])])
-            c["src_prior_z"], c["src_prior_n"] = source_prior(labels, c["meme_source_id"], now)
-
-
-async def log_ranker_decision(
-    channel: str,
-    picked_meme_id: int | None,
-    score_version: int,
-    median_signal: float | None,
-    pool_size: int | None,
-    candidates: list[dict[str, Any]],
-    policy: str | None = None,
-    top_n: int | None = None,
-    explore_eps: float | None = None,
-) -> None:
-    """Insert one row into crossposting_decision_log. Failures must be wrapped
-    in try/except by the caller (logging miss << duplicate album publish).
-    """
-    insert_stmt = insert(crossposting_decision_log).values(
-        channel=channel,
-        picked_meme_id=picked_meme_id,
-        score_version=score_version,
-        median_signal=median_signal,
-        candidate_pool_size=pool_size,
-        candidates=candidates,
-        policy=policy,
-        top_n=top_n,
-        explore_eps=explore_eps,
-    )
-    await execute(insert_stmt)
-
-
-# Columns exposed for MemeData construction. Keep narrow — adding fields here
-# would require matching changes in src/storage/schemas.py:MemeData.
-_PICKED_FIELDS = ("id", "type", "telegram_file_id", "caption")
-
-
-async def _picked_meme_dict(meme_id: int) -> dict[str, Any]:
-    row = await fetch_one(
-        text(f"SELECT {', '.join(_PICKED_FIELDS)} FROM meme WHERE id = :id"), {"id": meme_id}
-    )
-    return dict(row)
-
-
-# Eligible pool, unordered: ranking lives in scoring.py.
 _POOL_QUERY = """
     WITH src_quality AS (
         SELECT
@@ -413,7 +155,6 @@ _POOL_QUERY = """
           AND cp2.telegram_message_id IS NOT NULL
     )
     SELECT
-        -- Scoring columns only: the pool is ~130k rows; picked fields load by id.
         M.id, M.meme_source_id, (M.caption IS NOT NULL) AS has_caption,
         MS.nlikes, MS.ndislikes, MS.raw_impr_rank,
         MS.age_days, MS.nmemes_sent, MS.invited_count,
@@ -431,130 +172,8 @@ _POOL_QUERY = """
       AND M.meme_source_id NOT IN (SELECT meme_source_id FROM recent_src)
 """
 
-# Random pool memes outside the top-N preselect, logged and drawable for exploration.
-POOL_SAMPLE = 5
-# Hard caps: a bad env value must not turn posting into a random draw.
-MAX_TOP_N = 5
-MAX_EXPLORE_EPS = 0.15
+_POOL_ROWS = TypeAdapter(list[PoolRow])
 
-# Flat per-candidate keys still read by docs/analyst/crossposting-*.sql readouts.
-_LEGACY_SHADOWS = ("v5", "v5c", "v5f")
-
-
-def _round(x: float | None, nd: int) -> float | None:
-    return None if x is None else round(float(x), nd)
-
-
-def _build_decision_log(
-    channel: str,
-    top: list[dict[str, Any]],
-    pool_size: int,
-    live: str,
-    pre: str,
-    top_n: int = 1,
-    explore_eps: float = 0.0,
-    rng: Any = random,
-) -> dict[str, Any]:
-    """Score the logged candidates with every score; return log_ranker_decision kwargs.
-
-    The policy ranks all K candidates by the live score, then draws
-    uniformly from all K with probability ``explore_eps``, else from its first ``top_n``.
-    Each candidate logs its policy rank and selection probability (they sum to 1).
-    """
-    scored = [score_all(r, channel) for r in top]
-    picks: dict[str, int] = {}
-    ranks: list[dict[str, int]] = [{} for _ in top]
-    for name in SCORES:
-        vals = [s[name] for _, s in scored]
-        if None in vals:
-            continue
-        order = sorted(range(len(top)), key=lambda i: (-vals[i], top[i]["id"]))
-        for rank, i in enumerate(order, start=1):
-            ranks[i][name] = rank
-        picks[name] = top[order[0]]["id"]
-    # LIVE may need shadow inputs; if they failed to load, fall back to PRESELECT.
-    picked_by = live if live in picks else pre
-    key = [s[picked_by] for _, s in scored]
-    order = sorted(range(len(top)), key=lambda i: (-key[i], top[i]["id"]))
-    policy_rank = {i: rank for rank, i in enumerate(order, start=1)}
-    # Exploit draws from the score's preselect only: pool samples reach a post only through ε.
-    exploit = [i for i in order if not top[i].get("pool_sample")] or order
-    k, n = len(top), max(1, min(top_n, MAX_TOP_N, len(exploit)))
-    explore_eps = min(max(float(explore_eps), 0.0), MAX_EXPLORE_EPS)
-    exploit_set = set(exploit[:n])
-    explore = rng.random() < explore_eps
-    drawn = top[order[rng.randrange(k)] if explore else exploit[rng.randrange(n)]]
-
-    log_candidates = []
-    for i, (row, (factors, scores)) in enumerate(zip(top, scored, strict=True)):
-        factors = {k: _round(v, 4) for k, v in factors.items()}
-        scores = {k: _round(v, 6) for k, v in scores.items()}
-        log_candidates.append(
-            {
-                "rank": None if row.get("pool_sample") else i + 1,  # PRESELECT order
-                "pool_sample": bool(row.get("pool_sample")),
-                "meme_id": row["id"],
-                "source_id": row.get("meme_source_id"),
-                "nlikes": row.get("nlikes"),
-                "ndislikes": row.get("ndislikes"),
-                "raw_impr_rank": row.get("raw_impr_rank"),
-                "age_days": row.get("age_days"),
-                "nmemes_sent": row.get("nmemes_sent"),
-                "invited_count": row.get("invited_count"),
-                "pre_inbot_share_clicks": row.get("pre_inbot_share_clicks") or 0,
-                "pre_inbot_share_click_users": row.get("pre_inbot_share_click_users") or 0,
-                "caption_present": bool(row.get("has_caption")),
-                "src_signal": _round(row.get("src_signal"), 4),
-                "theta_src": row.get("theta_src"),
-                "user_taste_z": row.get("user_taste_z"),
-                "content_format": row.get("content_format"),
-                "relatable": row.get("relatable"),
-                "politics_news": row.get("politics_news"),
-                "src_fwd_pct": row.get("src_fwd_pct"),
-                "src_proven_pct": row.get("src_proven_pct"),
-                "is_upload": row.get("is_upload"),
-                "src_views_pct": row.get("src_views_pct"),
-                "src_prior_z": _round(row.get("src_prior_z"), 4),
-                "src_prior_n": row.get("src_prior_n"),
-                "ocr_text_len": row.get("ocr_text_len"),
-                "ocr_desc_len": row.get("ocr_desc_len"),
-                "ocr_format": row.get("ocr_format"),
-                "ocr_lang": row.get("ocr_lang"),
-                "model_pred": None,
-                "policy_rank": policy_rank[i],
-                "exploit": i in exploit_set,
-                "propensity": (1 - explore_eps) / n * (i in exploit_set) + explore_eps / k,
-                "factors": factors,
-                "scores": scores,
-                "ranks": ranks[i],
-                "picks": picks,
-                "picked_by": picked_by,
-                # legacy flat keys (the only shape on rows before this refactor)
-                **factors,
-                "final_score": scores[picked_by],
-                "like_volume_enabled": "like_volume_factor" in SCORES[picked_by],
-                **{f"score_{n}": scores[n] for n in _LEGACY_SHADOWS},
-                **{f"shadow_{n}_rank": ranks[i][n] for n in _LEGACY_SHADOWS if n in picks},
-                **{f"shadow_{n}_pick_meme_id": picks[n] for n in _LEGACY_SHADOWS if n in picks},
-            }
-        )
-
-    return {
-        "channel": channel,
-        "picked_meme_id": drawn["id"],
-        "score_version": SCORE_VERSION[picked_by],
-        "median_signal": _round(top[0].get("median_signal"), 4),
-        "pool_size": pool_size,
-        "candidates": log_candidates,
-        "policy": "score_topN_v1",
-        "top_n": n,
-        "explore_eps": explore_eps,
-    }
-
-
-# Duel arm B input: the source post's forwards percentile among its source's posts within
-# ±45 days, lifetime reads compared with lifetime reads (the kill-screen definition,
-# docs/analyst/crossposting-src-fwd-killscreen.sql). NULL without a read or < 10 references.
 _SRC_PROVEN_QUERY = """
     SELECT m.id AS meme_id, v.pct
     FROM meme m
@@ -574,18 +193,14 @@ _SRC_PROVEN_QUERY = """
 """
 
 
-async def _attach_src_proven(candidates: list[dict[str, Any]]) -> None:
-    """Set src_proven_pct in place (None when unknown); failures leave it unset → 1.0."""
+async def _src_proven(rows: list[PoolRow]) -> dict[int, float]:
+    """Source-post forwards percentile by meme id; empty on failure, which scores as 1.0."""
     try:
-        rows = await fetch_all(
-            text(_SRC_PROVEN_QUERY), {"meme_ids": [int(c["id"]) for c in candidates]}
-        )
+        found = await fetch_all(text(_SRC_PROVEN_QUERY), {"meme_ids": [r["id"] for r in rows]})
     except Exception:
         logger.warning("crosspost src_proven inputs failed", exc_info=True)
-        return
-    pct = {int(r["meme_id"]): round(float(r["pct"]), 4) for r in rows}
-    for c in candidates:
-        c["src_proven_pct"] = pct.get(int(c["id"]))
+        return {}
+    return {r["meme_id"]: round(float(r["pct"]), 4) for r in found}
 
 
 _TECH_QUERY = """
@@ -595,24 +210,69 @@ _TECH_QUERY = """
 """
 
 
-async def _tech_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The pool rows that are tech memes, marked for tech_only; [] on failure."""
+async def _tech_rows(rows: list[PoolRow]) -> list[PoolRow]:
     try:
         found = await fetch_all(
-            text(_TECH_QUERY), {"meme_ids": [int(r["id"]) for r in rows], "regex": TECH_REGEX}
+            text(_TECH_QUERY), {"meme_ids": [r["id"] for r in rows], "regex": TECH_REGEX}
         )
     except Exception:
         logger.warning("crosspost tech filter failed", exc_info=True)
         return []
     ids = {r["id"] for r in found}
-    return [{**r, "is_tech": True} for r in rows if r["id"] in ids]
+    return [r for r in rows if r["id"] in ids]
 
 
-# A duel B slot that had no meme for its arm: posted by the formula, excluded from the duel.
+class ShareClicks(TypedDict):
+    meme_id: int
+    pre_inbot_share_clicks: int
+    pre_inbot_share_click_users: int
+
+
+_SHARE_CLICKS = TypeAdapter(list[ShareClicks])
+
+_SHARE_CLICKS_QUERY = """
+    SELECT m.id AS meme_id,
+           share_clicks.pre_inbot_share_clicks,
+           share_clicks.pre_inbot_share_click_users
+    FROM meme m
+    CROSS JOIN LATERAL (
+        SELECT
+            COUNT(*) AS pre_inbot_share_clicks,
+            COUNT(DISTINCT user_id) AS pre_inbot_share_click_users
+        FROM user_deep_link_log udll
+        CROSS JOIN LATERAL (
+            SELECT substring(
+                udll.deep_link FROM ('^[ms]_([1-9][0-9]{0,18})_' || m.id || '$')
+            ) AS sharer_id
+        ) share_link
+        WHERE udll.created_at < NOW()
+          AND CASE
+              WHEN share_link.sharer_id IS NULL THEN false
+              WHEN length(share_link.sharer_id) = 19
+                AND share_link.sharer_id > '9223372036854775807' THEN false
+              ELSE udll.user_id <> share_link.sharer_id::bigint
+          END
+    ) share_clicks
+    WHERE m.id = ANY(:meme_ids)
+"""
+
+
+async def _share_clicks(rows: list[PoolRow]) -> dict[int, ShareClicks]:
+    """Logged only, so a failure must not block posting."""
+    try:
+        found = await fetch_all(text(_SHARE_CLICKS_QUERY), {"meme_ids": [r["id"] for r in rows]})
+    except Exception:
+        logger.warning("crosspost share click inputs failed", exc_info=True)
+        return {}
+    return {r["meme_id"]: r for r in _SHARE_CLICKS.validate_python(found)}
+
+
 DUEL_FALLBACK_POLICY = "duel_fallback_v1"
+POLICY = "score_topN_v1"
+LOG_TOP_N = 20
 
 
-async def _duel_arm(channel: str) -> str:
+async def _duel_arm(channel: str) -> Score:
     """Alternate the duel arms over the channel's ranked posts today (MSK)."""
     arms = AB_ARMS[channel]
     try:
@@ -625,78 +285,125 @@ async def _duel_arm(channel: str) -> str:
             ),
             {"channel": channel},
         )
-    except Exception:  # posting must not depend on the duel bookkeeping
+    except Exception:
         logger.warning("crosspost duel arm count failed", exc_info=True)
         return random.choice(arms)
     today = (datetime.now(UTC) + timedelta(hours=3)).date()
     return arms[(today.toordinal() + int(row["n"] if row else 0)) % len(arms)]
 
 
-async def get_next_meme_for_channel(
-    channel: str, log_top_n: int = 20
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """Pick the crosspost meme for ``channel`` (tgchannelru / tgchannelen).
+@dataclass(frozen=True, slots=True)
+class Pick:
+    meme: MemeData
+    channel: str
+    score_version: int
+    median_signal: float | None
+    pool_size: int
+    candidates: list[dict[str, object]]
+    policy: str
 
-    Returns ``(picked_meme, decision_log)``: ``picked_meme`` is a narrow dict for
-    ``MemeData(**...)``; ``decision_log`` is kwargs for ``log_ranker_decision``
-    (its ``score_version`` is also what ``log_meme_sent`` records).
-    Both ``None`` when no candidate passes the filters.
-    """
-    params = {"channel": channel, "language_code": CHANNEL_PARAMS[channel]["language_code"]}
-    rows = await fetch_all(text(_POOL_QUERY), params)
+
+def _round(x: float | None, nd: int) -> float | None:
+    return None if x is None else round(x, nd)
+
+
+def _log_candidate(
+    row: PoolRow,
+    rank: int,
+    parts: dict[str, float],
+    src_proven_pct: float | None,
+    clicks: ShareClicks | None,
+) -> dict[str, object]:
+    return {
+        "meme_id": row["id"],
+        "source_id": row["meme_source_id"],
+        "rank": rank,
+        "policy_rank": rank,
+        "propensity": 1.0 if rank == 1 else 0.0,
+        "nlikes": row["nlikes"],
+        "ndislikes": row["ndislikes"],
+        "raw_impr_rank": row["raw_impr_rank"],
+        "age_days": row["age_days"],
+        "nmemes_sent": row["nmemes_sent"],
+        "invited_count": row["invited_count"],
+        "caption_present": row["has_caption"],
+        "src_signal": _round(row["src_signal"], 4),
+        "src_proven_pct": src_proven_pct,
+        "pre_inbot_share_clicks": clicks["pre_inbot_share_clicks"] if clicks else 0,
+        "pre_inbot_share_click_users": clicks["pre_inbot_share_click_users"] if clicks else 0,
+        "final_score": round(math.prod(parts.values()), 6),
+        **{name: round(value, 4) for name, value in parts.items()},
+    }
+
+
+async def get_next_meme_for_channel(channel: str) -> Pick | None:
+    params = {"channel": channel, "language_code": CHANNEL_PARAMS[channel].language_code}
+    rows = _POOL_ROWS.validate_python(await fetch_all(text(_POOL_QUERY), params))
     if not rows:
-        return None, None
-    pre, live = PRESELECT[channel], LIVE[channel]
-    if channel in AB_ARMS:
-        pre = live = await _duel_arm(channel)
-    deep = "src_proven_mult" in SCORES[pre]
-    fallback, sample_from = False, rows
-    if "tech_only" in SCORES[pre]:
-        rows_ = await _tech_rows(rows)
-        fallback = not rows_
-        if fallback:  # post the formula's pick, out of the duel
-            pre = live = "v2"
-            rows_ = rows
-        else:  # exploration can post a pool sample, so those must be tech too
-            sample_from = rows_
-    elif deep:
-        rows_ = heapq.nsmallest(
-            SRC_PROVEN_DEPTH, rows, key=lambda r: (-score(r, channel, SRC_PROVEN_BASE), r["id"])
+        return None
+
+    arm = await _duel_arm(channel) if channel in AB_ARMS else LIVE[channel]
+    pool, formula = rows, arm
+    proven: dict[int, float] = {}
+
+    def best(n: int, among: list[PoolRow], name: Score) -> list[PoolRow]:
+        return heapq.nsmallest(
+            n, among, key=lambda r: (-score(r, channel, name, proven.get(r["id"])), r["id"])
         )
-        await _attach_src_proven(rows_)
-        rows_ = [r for r in rows_ if r.get("src_proven_pct") is not None]
-        fallback = not rows_
-        if fallback:  # no source reads yet: post the formula's pick, out of the duel
-            pre = live = SRC_PROVEN_BASE
-            rows_ = rows
-    else:
-        rows_ = rows
-    top = heapq.nsmallest(log_top_n, rows_, key=lambda r: (-score(r, channel, pre), r["id"]))
-    if not deep:
-        await _attach_src_proven(top)  # logged for both arms
-    # A few random pool memes outside the top give exploration (and IPS) support off the top.
-    top_ids = {r["id"] for r in top}
-    sample = random.sample(sample_from, min(len(sample_from), log_top_n + POOL_SAMPLE))
-    for r in [r for r in sample if r["id"] not in top_ids][:POOL_SAMPLE]:
-        top.append({**r, "pool_sample": True})
-    # Shadow and logged inputs must never block posting: failures rank by score.
-    try:
-        await _attach_shadow_inputs(top, channel)
-    except Exception:
-        logger.warning("crosspost shadow inputs failed", exc_info=True)
-    try:
-        await _attach_model_inputs(top, channel)
-    except Exception:
-        logger.warning("crosspost model inputs failed", exc_info=True)
-    decision = _build_decision_log(
-        channel,
-        top,
-        pool_size=len(rows_),  # the pool this arm drew from (B: its source-proven memes)
-        live=live,
-        pre=pre,
-        top_n=settings.CROSSPOST_TOP_N,
-        explore_eps=settings.CROSSPOST_EXPLORE_EPS,
+
+    match arm:
+        case "v4qf":
+            deep = best(SRC_PROVEN_DEPTH, rows, SRC_PROVEN_BASE)
+            proven = await _src_proven(deep)
+            pool, formula = [r for r in deep if r["id"] in proven], SRC_PROVEN_BASE
+        case "v2t":
+            pool, formula = await _tech_rows(rows), "v2"
+        case "v2" | "v4q":
+            pass
+    reads_wanted = arm != "v4qf"
+    policy = POLICY
+    if not pool:
+        arm, pool, policy = formula, rows, DUEL_FALLBACK_POLICY
+
+    top = best(LOG_TOP_N, pool, arm)
+    if reads_wanted:
+        proven = await _src_proven(top)
+    clicks = await _share_clicks(top)
+    picked = await fetch_one(
+        text("SELECT id, type, telegram_file_id, caption FROM meme WHERE id = :id"),
+        {"id": top[0]["id"]},
     )
-    if fallback:
-        decision["policy"] = DUEL_FALLBACK_POLICY
-    return await _picked_meme_dict(decision["picked_meme_id"]), decision
+    return Pick(
+        meme=MemeData.model_validate(picked),
+        channel=channel,
+        score_version=SCORE_VERSION[arm],
+        median_signal=_round(top[0]["median_signal"], 4),
+        pool_size=len(pool),
+        candidates=[
+            _log_candidate(
+                row,
+                rank,
+                factors(row, channel, arm, proven.get(row["id"])),
+                proven.get(row["id"]),
+                clicks.get(row["id"]),
+            )
+            for rank, row in enumerate(top, start=1)
+        ],
+        policy=policy,
+    )
+
+
+async def log_ranker_decision(pick: Pick) -> None:
+    await execute(
+        insert(crossposting_decision_log).values(
+            channel=pick.channel,
+            picked_meme_id=pick.meme.id,
+            score_version=pick.score_version,
+            median_signal=pick.median_signal,
+            candidate_pool_size=pick.pool_size,
+            candidates=pick.candidates,
+            policy=pick.policy,
+            top_n=1,
+            explore_eps=0.0,
+        )
+    )

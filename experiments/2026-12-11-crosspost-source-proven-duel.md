@@ -12,7 +12,7 @@ check_on: 2027-01-25
 decided:
 result: unknown
 learning:
-code: AB_ARMS / v4qf / SRC_PROVEN_DEPTH in src/crossposting/scoring.py; _attach_src_proven, _duel_arm in src/crossposting/service.py; SOURCE_STATS_BACKFILL in src/flows/crossposting/stats_collector.py; duel line of `python scripts/ff.py metrics`
+code: AB_ARMS / v4qf / SRC_PROVEN_DEPTH in src/crossposting/scoring.py; _src_proven, _duel_arm in src/crossposting/service.py; SOURCE_STATS_BACKFILL in src/flows/crossposting/stats_collector.py; duel line of `python scripts/ff.py metrics`
 readout: duel line of `python scripts/ff.py metrics`; docs/analyst/crossposting-src-fwd-killscreen.sql (step 0)
 ---
 
@@ -77,7 +77,7 @@ only source posts aged 20–48h while picks are ~2 years old (3.6% coverage).
    - Daily check (deterministic, a message only when something is off): B pool size, alarms (B slots with no pool,
      arm imbalance > 3, stale snapshots).
    - Weekly (channel agent, Mondays): applies the boundary (PR: remove the arm, or promote B to
-     `LIVE`/`PRESELECT`), rolls back breakage, reports the source mix per arm, prepares the next
+     `LIVE`), rolls back breakage, reports the source mix per arm, prepares the next
      challenger as shadow-only code with its kill-screen ρ (so a new duel starts the week one ends),
      and proposes one process change. Thursdays: health only.
    - Owner: approves each new duel, anything changing volume/format/captions, and threshold changes.

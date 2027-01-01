@@ -8,16 +8,21 @@ from sqlalchemy.dialects.postgresql import insert
 
 from src.crossposting import scoring
 from src.crossposting.scoring import LIVE, SCORE_VERSION, score
-from src.crossposting.service import fetch_labels, get_next_meme_for_channel, log_ranker_decision
+from src.crossposting.service import (
+    Pick,
+    fetch_labels,
+    get_next_meme_for_channel,
+    log_ranker_decision,
+)
 from src.database import (
     crossposting,
     crossposting_decision_log,
     crossposting_snapshots,
     engine,
-    meme_raw_telegram,
     user_deep_link_log,
 )
 from src.flows.crossposting.meme import _clean_caption
+from src.storage.schemas import MemeData
 from tests.factories import (
     TEST_ID_START,
     cleanup_test_data,
@@ -79,9 +84,11 @@ def test_like_volume_factor_raises_score_for_more_likes():
         "median_signal": 10.0,
         "has_caption": False,
     }
-    v4 = score({**base, "nlikes": 80}, "tgchannelru", "v4")
-    assert v4 > score(base, "tgchannelru", "v4")
-    assert v4 / score({**base, "nlikes": 80}, "tgchannelru", "v2") == pytest.approx(math.log(81))
+    v4 = score({**base, "nlikes": 80}, "tgchannelru", "v4q", None)
+    assert v4 > score(base, "tgchannelru", "v4q", None)
+    assert v4 / score({**base, "nlikes": 80}, "tgchannelru", "v2", None) == pytest.approx(
+        math.log(81)
+    )
 
 
 # ── Integration tests for get_next_meme_for_tgchannelru ranker ───────────
@@ -128,9 +135,6 @@ async def _insert_crossposting(
 @pytest_asyncio.fixture()
 async def clean_xpost(monkeypatch):
     monkeypatch.setattr("src.crossposting.service.AB_ARMS", {})
-    # deterministic top-1 picks; the top-N draw is covered in tests/crossposting/test_digest.py
-    monkeypatch.setattr("src.crossposting.service.settings.CROSSPOST_TOP_N", 1)
-    monkeypatch.setattr("src.crossposting.service.settings.CROSSPOST_EXPLORE_EPS", 0.0)
     async with engine.connect() as conn:
         await _wipe(conn)
     yield
@@ -169,15 +173,14 @@ async def test_select_excludes_source_posted_within_24h(clean_xpost):
         await create_meme_stats(conn, meme_id=10004, nlikes=10, ndislikes=2)
         await conn.commit()
 
-    picked, decision = await get_next_meme_for_channel("tgchannelru")
-    assert picked is not None, "Source B candidate should remain selectable"
-    assert picked["id"] == 10004, (
+    pick = await get_next_meme_for_channel("tgchannelru")
+    assert pick is not None, "Source B candidate should remain selectable"
+    assert pick.meme.id == 10004, (
         "diversity cap must exclude source 10001 and prefer source 10003 candidate"
     )
-    assert decision is not None
-    assert decision["picked_meme_id"] == 10004
-    assert decision["candidates"][0]["meme_id"] == 10004
-    assert decision["score_version"] == SCORE_VERSION[LIVE["tgchannelru"]]
+    assert pick.meme.id == 10004
+    assert pick.candidates[0]["meme_id"] == 10004
+    assert pick.score_version == SCORE_VERSION[LIVE["tgchannelru"]]
 
 
 @pytest.mark.asyncio
@@ -196,14 +199,11 @@ async def test_like_volume_prefers_higher_nlikes_same_source(clean_xpost):
         await create_meme_stats(conn, meme_id=10502, nlikes=80, ndislikes=20, nmemes_sent=200)
         await conn.commit()
 
-    picked, decision = await get_next_meme_for_channel("tgchannelru")
-    assert picked is not None
-    assert picked["id"] == 10502
-    assert decision["score_version"] == SCORE_VERSION[LIVE["tgchannelru"]]
-    assert (
-        decision["candidates"][0]["like_volume_factor"]
-        > decision["candidates"][1]["like_volume_factor"]
-    )
+    pick = await get_next_meme_for_channel("tgchannelru")
+    assert pick is not None
+    assert pick.meme.id == 10502
+    assert pick.score_version == SCORE_VERSION[LIVE["tgchannelru"]]
+    assert pick.candidates[0]["like_volume_factor"] > pick.candidates[1]["like_volume_factor"]
 
 
 @pytest.mark.asyncio
@@ -217,11 +217,10 @@ async def test_live_edit_switches_picking_score(clean_xpost, monkeypatch):
         await create_meme_stats(conn, meme_id=10511, nlikes=20, ndislikes=5)
         await conn.commit()
 
-    picked, decision = await get_next_meme_for_channel("tgchannelru")
-    assert picked is not None
-    assert decision["score_version"] == 2
-    assert decision["candidates"][0]["picked_by"] == "v2"
-    assert decision["candidates"][0]["like_volume_enabled"] is False
+    pick = await get_next_meme_for_channel("tgchannelru")
+    assert pick is not None
+    assert pick.score_version == 2
+    assert "like_volume_factor" not in pick.candidates[0]
 
 
 @pytest.mark.asyncio
@@ -246,9 +245,8 @@ async def test_select_returns_none_when_all_filtered(clean_xpost):
         await _insert_crossposting(conn, "tgchannelru", 10013, hours_ago=72, views=100, forwards=5)
         await conn.commit()
 
-    picked, decision = await get_next_meme_for_channel("tgchannelru")
-    assert picked is None
-    assert decision is None
+    pick = await get_next_meme_for_channel("tgchannelru")
+    assert pick is None
 
 
 @pytest.mark.asyncio
@@ -298,18 +296,18 @@ async def test_source_quality_applied_when_n_above_threshold(clean_xpost):
         await create_meme_stats(conn, meme_id=10250, nlikes=10, ndislikes=2)
         await conn.commit()
 
-    picked, decision = await get_next_meme_for_channel("tgchannelru")
-    assert picked is not None
-    assert picked["id"] == 10150, (
+    pick = await get_next_meme_for_channel("tgchannelru")
+    assert pick is not None
+    assert pick.meme.id == 10150, (
         "good_source candidate should outrank bad_source via SQ multiplier"
     )
-    # Decision log captures both candidates with their src_quality_mult
-    assert decision is not None
-    candidate_meme_ids = [c["meme_id"] for c in decision["candidates"]]
-    assert 10150 in candidate_meme_ids and 10250 in candidate_meme_ids
-    picked_breakdown = decision["candidates"][0]
-    other_breakdown = next(c for c in decision["candidates"] if c["meme_id"] == 10250)
-    assert picked_breakdown["src_quality_mult"] > other_breakdown["src_quality_mult"], (
+    # Decision log captures both candidates with their source quality multiplier
+    candidate_meme_ids = [c["meme_id"] for c in pick.candidates]
+    assert 10150 in candidate_meme_ids
+    assert 10250 in candidate_meme_ids
+    picked_breakdown = pick.candidates[0]
+    other_breakdown = next(c for c in pick.candidates if c["meme_id"] == 10250)
+    assert picked_breakdown["src_quality_q"] > other_breakdown["src_quality_q"], (
         "good_source mult must exceed bad_source mult"
     )
 
@@ -317,20 +315,19 @@ async def test_source_quality_applied_when_n_above_threshold(clean_xpost):
 @pytest.mark.asyncio
 async def test_source_quality_half_when_no_snapshots(clean_xpost):
     async with engine.connect() as conn:
-        await create_meme_source(conn, id=10300, language_code="ru")
+        await create_meme_source(conn, id=10300, language_code="en")
         await create_meme(
-            conn, id=10301, meme_source_id=10300, language_code="ru", type="image", status="ok"
+            conn, id=10301, meme_source_id=10300, language_code="en", type="image", status="ok"
         )
         await create_meme_stats(conn, meme_id=10301, nlikes=10, ndislikes=2)
         await conn.commit()
 
-    picked, decision = await get_next_meme_for_channel("tgchannelru")
-    assert picked is not None
-    assert picked["id"] == 10301
-    assert decision is not None
+    pick = await get_next_meme_for_channel("tgchannelen")
+    assert pick is not None
+    assert pick.meme.id == 10301
     # Cold-start: src_signal None → 0.5 (what the pre-refactor SQL ORDER BY applied:
     # GREATEST(0.5, NULL) = 0.5; the old logged breakdown wrongly said 1.0)
-    only_candidate = decision["candidates"][0]
+    only_candidate = pick.candidates[0]
     assert only_candidate["src_signal"] is None
     assert only_candidate["src_quality_mult"] == 0.5
 
@@ -410,89 +407,12 @@ async def test_decision_log_shadow_counts_pre_posting_share_clicks(clean_xpost):
         )
         await conn.commit()
 
-    picked, decision = await get_next_meme_for_channel("tgchannelru")
-    assert picked is not None
-    assert picked["id"] == 10351
-    assert decision is not None
-    only_candidate = decision["candidates"][0]
+    pick = await get_next_meme_for_channel("tgchannelru")
+    assert pick is not None
+    assert pick.meme.id == 10351
+    only_candidate = pick.candidates[0]
     assert only_candidate["pre_inbot_share_clicks"] == 3
     assert only_candidate["pre_inbot_share_click_users"] == 2
-
-
-@pytest.mark.asyncio
-async def test_v5_shadow_logs_content_tags_from_ocr_result(clean_xpost):
-    tags = {"format": "tweet_screenshot", "relatable": True, "politics_news": False}
-    async with engine.connect() as conn:
-        await create_meme_source(conn, id=10700, language_code="ru")
-        # A mature posted meme so the v5 enrichment has a forwards baseline.
-        await create_meme(conn, id=10701, meme_source_id=10700)
-        await _insert_crossposting(
-            conn,
-            "tgchannelru",
-            10701,
-            hours_ago=100,
-            views=100,
-            forwards=5,
-            telegram_message_id=999701,
-        )
-        await create_meme(conn, id=10702, meme_source_id=10700, ocr_result=tags)
-        await create_meme_stats(conn, meme_id=10702, nlikes=10, ndislikes=2)
-        await conn.commit()
-
-    picked, decision = await get_next_meme_for_channel("tgchannelru")
-    assert picked["id"] == 10702
-    cand = decision["candidates"][0]
-    assert (cand["content_format"], cand["relatable"], cand["politics_news"]) == (
-        "tweet_screenshot",
-        True,
-        False,
-    )
-    assert cand["score_v5c"] == round(cand["score_v5"] * 0.85**2, 6)
-    assert cand["shadow_v5c_pick_meme_id"] == 10702
-
-
-@pytest.mark.asyncio
-async def test_v5f_shadow_logs_src_fwd_pct(clean_xpost):
-    now = datetime.now(UTC).replace(tzinfo=None)
-    async with engine.connect() as conn:
-        await create_meme_source(conn, id=10800, language_code="ru")
-        await create_meme(conn, id=10801, meme_source_id=10800)
-        await _insert_crossposting(
-            conn,
-            "tgchannelru",
-            10801,
-            hours_ago=100,
-            views=100,
-            forwards=5,
-            telegram_message_id=999801,
-        )
-        # 11 source posts with a Telethon read; the candidate's own post has the top rate.
-        await conn.execute(
-            insert(meme_raw_telegram),
-            [
-                {
-                    "id": 10810 + i,
-                    "meme_source_id": 10800,
-                    "post_id": i,
-                    "url": f"https://t.me/x/{i}",
-                    "date": now,
-                    "views": 1000,
-                    "forwards": i,
-                    "stats_fetched_at": now,
-                }
-                for i in range(11)
-            ],
-        )
-        await create_meme(conn, id=10802, meme_source_id=10800, raw_meme_id=10820)
-        await create_meme_stats(conn, meme_id=10802, nlikes=10, ndislikes=2)
-        await conn.commit()
-
-    picked, decision = await get_next_meme_for_channel("tgchannelru")
-    assert picked["id"] == 10802
-    cand = decision["candidates"][0]
-    assert cand["src_fwd_pct"] == 1.0
-    assert cand["score_v5f"] == round(cand["score_v5"] * 1.5, 6)
-    assert cand["shadow_v5f_pick_meme_id"] == 10802
 
 
 @pytest.mark.asyncio
@@ -505,11 +425,10 @@ async def test_en_ranker_decision_log_has_shadow_share_fields(clean_xpost):
         await create_meme_stats(conn, meme_id=10361, nlikes=10, ndislikes=2)
         await conn.commit()
 
-    picked, decision = await get_next_meme_for_channel("tgchannelen")
-    assert picked is not None
-    assert picked["id"] == 10361
-    assert decision is not None
-    only_candidate = decision["candidates"][0]
+    pick = await get_next_meme_for_channel("tgchannelen")
+    assert pick is not None
+    assert pick.meme.id == 10361
+    only_candidate = pick.candidates[0]
     assert only_candidate["pre_inbot_share_clicks"] == 0
     assert only_candidate["pre_inbot_share_click_users"] == 0
 
@@ -520,7 +439,7 @@ async def test_ranker_decision_log_records_top5(clean_xpost):
     async with engine.connect() as conn:
         await create_meme_source(conn, id=10400, language_code="ru")
         # Create 7 eligible candidates from the same source (so all pass filters
-        # and rank by score). log_top_n defaults to 20 → all 7 logged.
+        # and rank by score). LOG_TOP_N is 20 → all 7 logged.
         for i in range(7):
             mid = 10401 + i
             await create_meme(
@@ -535,11 +454,10 @@ async def test_ranker_decision_log_records_top5(clean_xpost):
             await create_meme_stats(conn, meme_id=mid, nlikes=20 - i, ndislikes=2)
         await conn.commit()
 
-    picked, decision = await get_next_meme_for_channel("tgchannelru")
-    assert picked is not None
-    assert decision is not None
+    pick = await get_next_meme_for_channel("tgchannelru")
+    assert pick is not None
     # Persist via the actual logger (exercising the SQL path)
-    await log_ranker_decision(**decision)
+    await log_ranker_decision(pick)
 
     async with engine.connect() as conn:
         rows = (
@@ -559,7 +477,7 @@ async def test_ranker_decision_log_records_top5(clean_xpost):
     assert len(rows) == 1
     row = rows[0]
     assert row["channel"] == "tgchannelru"
-    assert row["picked_meme_id"] == picked["id"]
+    assert row["picked_meme_id"] == pick.meme.id
     assert row["score_version"] == SCORE_VERSION[LIVE["tgchannelru"]]
     assert row["candidate_pool_size"] == 7  # 7 eligible memes
     assert len(row["candidates"]) == 7  # all 7 logged (top-20)
@@ -578,55 +496,25 @@ async def test_ranker_decision_log_records_top5(clean_xpost):
         "pre_inbot_share_click_users",
         "caption_present",
         "src_signal",
-        "src_quality_mult",
+        "src_quality_q",
         "lr_factor",
-        "impr_factor",
+        "impr_factor_q",
         "age_factor",
         "caption_factor",
         "sent_factor",
         "invited_boost",
         "like_volume_factor",
-        "like_volume_enabled",
+        "policy_rank",
+        "propensity",
+        "src_proven_pct",
         "final_score",
     }
     assert required_keys.issubset(row["candidates"][0].keys())
-    assert row["candidates"][0]["like_volume_enabled"] is True
+    assert [c["propensity"] for c in row["candidates"]] == [1.0] + [0.0] * 6
     assert row["candidates"][0]["like_volume_factor"] > 1.0
     # Rank order matches list order
     ranks = [c["rank"] for c in row["candidates"]]
     assert ranks == [1, 2, 3, 4, 5, 6, 7]
-
-
-@pytest.mark.asyncio
-async def test_pool_sample_is_logged_and_explorable(clean_xpost, monkeypatch):
-    monkeypatch.setattr("src.crossposting.service.settings.CROSSPOST_TOP_N", 3)
-    monkeypatch.setattr("src.crossposting.service.settings.CROSSPOST_EXPLORE_EPS", 0.1)
-    async with engine.connect() as conn:
-        await create_meme_source(conn, id=10600, language_code="ru")
-        for i in range(23):
-            await create_meme(conn, id=10601 + i, meme_source_id=10600)
-            await create_meme_stats(conn, meme_id=10601 + i, nlikes=10 + i, ndislikes=2)
-        await conn.commit()
-
-    picked, decision = await get_next_meme_for_channel("tgchannelru")
-    cands = decision["candidates"]
-    sample = [c for c in cands if c["pool_sample"]]
-    assert len(cands) == 23 and len(sample) == 3  # top-20 + the 3 memes left in the pool
-    assert {c["meme_id"] for c in sample} == {10601, 10602, 10603}  # lowest v4 scores
-    assert all(c["rank"] is None and "src_prior_z" in c for c in sample)
-    assert (sample[0]["is_upload"], sample[0]["src_views_pct"], sample[0]["src_prior_n"]) == (
-        False,
-        None,
-        0,
-    )
-    assert sum(c["propensity"] for c in cands) == pytest.approx(1)
-    assert min(c["propensity"] for c in cands) == pytest.approx(0.1 / 23)
-    assert (decision["policy"], decision["top_n"], decision["explore_eps"]) == (
-        "score_topN_v1",
-        3,
-        0.1,
-    )
-    await log_ranker_decision(**decision)
 
 
 @pytest.mark.asyncio
@@ -661,7 +549,7 @@ async def test_labels_take_the_snapshot_nearest_24h(clean_xpost):
         await conn.commit()
 
     labels = await fetch_labels("tgchannelru", since=posted - timedelta(hours=1))
-    assert [(r["meme_id"], r["f24"], r["zf"]) for r in labels] == [(10951, 8, 0.0)]
+    assert [(r["meme_id"], r["f24"]) for r in labels] == [(10951, 8)]
 
 
 @pytest.mark.asyncio
@@ -672,19 +560,21 @@ async def test_ranker_decision_log_does_not_propagate_db_errors(clean_xpost):
     with pytest.raises(Exception):
         # Missing channel — DB-level NOT NULL violation
         await log_ranker_decision(
-            channel=None,  # type: ignore[arg-type]
-            picked_meme_id=99999,
-            score_version=2,
-            median_signal=1.0,
-            pool_size=1,
-            candidates=[{"rank": 1, "meme_id": 99999}],
+            Pick(
+                meme=MemeData(id=99999, type="image", telegram_file_id="x", caption=None),
+                channel=None,  # type: ignore[arg-type]  # DB-level NOT NULL violation
+                score_version=2,
+                median_signal=1.0,
+                pool_size=1,
+                candidates=[{"rank": 1, "meme_id": 99999}],
+                policy="score_topN_v1",
+            )
         )
 
 
 @pytest.mark.asyncio
 async def test_tech_arm_posts_only_tech_and_labels_fallback_as_v2(clean_xpost, monkeypatch):
     monkeypatch.setattr("src.crossposting.service.AB_ARMS", {"tgchannelen": ("v2t", "v2t")})
-    monkeypatch.setattr("src.crossposting.service.settings.CROSSPOST_EXPLORE_EPS", 0.15)
     memes = {  # the non-tech ones have more likes, so v2 would take them first
         11001: ({"description": "An AI-generated barber; dress code"}, 90),
         11002: (None, 80),
@@ -699,15 +589,15 @@ async def test_tech_arm_posts_only_tech_and_labels_fallback_as_v2(clean_xpost, m
             await create_meme_stats(conn, meme_id=meme_id, nlikes=likes, ndislikes=2)
         await conn.commit()
 
-    picked, decision = await get_next_meme_for_channel("tgchannelen")
-    assert picked["id"] == 11003 and decision["score_version"] == SCORE_VERSION["v2t"]
-    # exploration draws from the logged candidates, so none of them may be non-tech
-    assert [c["meme_id"] for c in decision["candidates"]] == [11003]
+    pick = await get_next_meme_for_channel("tgchannelen")
+    assert pick.meme.id == 11003
+    assert pick.score_version == SCORE_VERSION["v2t"]
+    assert [c["meme_id"] for c in pick.candidates] == [11003]
 
     async with engine.connect() as conn:
         await _insert_crossposting(conn, "tgchannelen", 11003, hours_ago=48)
         await conn.commit()
-    picked, decision = await get_next_meme_for_channel("tgchannelen")
-    assert picked["id"] in (11001, 11002)
-    assert decision["score_version"] == SCORE_VERSION["v2"]
-    assert decision["policy"] == "duel_fallback_v1"
+    pick = await get_next_meme_for_channel("tgchannelen")
+    assert pick.meme.id in (11001, 11002)
+    assert pick.score_version == SCORE_VERSION["v2"]
+    assert pick.policy == "duel_fallback_v1"

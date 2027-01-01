@@ -4,8 +4,7 @@ import math
 
 import pytest
 
-from src.crossposting.scoring import FACTORS, score
-from src.crossposting.service import _build_decision_log
+from src.crossposting.scoring import factors, score
 
 
 def _cand(mid, nlikes, **kw):
@@ -25,113 +24,41 @@ def _cand(mid, nlikes, **kw):
     }
 
 
-def test_v5_ru_and_en():
-    r = _cand(1, 10, theta_src=1.5, user_taste_z=0.4)
-    assert math.isclose(score(r, "tgchannelru", "v5"), math.log(11) * 1.5 * math.exp(0.2))
-    # EN ignores like volume, full-strength taste
-    assert math.isclose(score(r, "tgchannelen", "v5"), 1.5 * math.exp(0.4))
-    assert score(_cand(1, 999, theta_src=2.0), "tgchannelen", "v5") == 2.0
-    assert score(_cand(1, 10), "tgchannelru", "v5") is None  # no shadow inputs
-
-
-def test_content_and_src_fwd_mults():
-    content, fwd = FACTORS["content_mult_v1"], FACTORS["src_fwd_mult"]
-    assert content(_cand(1, 5), "tgchannelru") == 1.0
-    assert math.isclose(content(_cand(1, 5, content_format="tweet_screenshot"), ""), 0.85)
-    assert math.isclose(
-        content(_cand(1, 5, content_format="tweet_screenshot", relatable=True), ""), 0.85**2
-    )
-    assert fwd(_cand(1, 5), "") == 1.0
-    assert fwd(_cand(1, 5, src_fwd_pct=0.0), "") == 0.5
-    assert fwd(_cand(1, 5, src_fwd_pct=1.0), "") == 1.5
+def _f(name, channel="tgchannelru", **kw):
+    return factors(_cand(1, 5, **kw), channel, name, None)
 
 
 def test_factors_mirror_old_sql_quirks():
     # int-typed CASE bind: the "0.8/0.5" impression penalty was always 0 in prod
-    assert FACTORS["impr_factor"](_cand(1, 5, raw_impr_rank=2), "tgchannelru") == 0.0
-    assert FACTORS["impr_factor"](_cand(1, 5, raw_impr_rank=1), "tgchannelen") == 1.0
-    f = FACTORS["src_quality_mult"]
-    assert f(_cand(1, 5, src_signal=None), "") == 0.5  # GREATEST(0.5, NULL) = 0.5
-    assert f(_cand(1, 5, median_signal=0), "") == 0.5  # NULLIF(median, 0)
-    assert f(_cand(1, 5, src_signal=0.0), "") == 0.5
-    assert f(_cand(1, 5, src_signal=100.0), "") == 2.0
-    assert f(_cand(1, 5, src_signal=15.0), "") == 1.5
+    assert _f("v2", raw_impr_rank=2)["impr_factor"] == 0.0
+    assert _f("v2", "tgchannelen")["impr_factor"] == 1.0
 
+    def mult(**kw):
+        return _f("v2", **kw)["src_quality_mult"]
 
-def test_decision_log_ranks_picks_and_legacy_keys():
-    tags = {"content_format": "tweet_screenshot", "relatable": True}
-    cands = [
-        _cand(101, 100, theta_src=1.0, user_taste_z=0.0, src_fwd_pct=0.1, **tags),
-        _cand(102, 100, theta_src=0.9, user_taste_z=0.0, src_fwd_pct=0.9),
-        _cand(103, 100, theta_src=0.8, user_taste_z=0.0),
-    ]
-    log = _build_decision_log("tgchannelru", cands, pool_size=50, live="v4", pre="v4")
-    a, b, c = log["candidates"]
-    assert log["picked_meme_id"] == 101 and log["score_version"] == 4  # live = v4, ties → id
-    assert a["picked_by"] == "v4" and a["picks"]["v5"] == 101
-    assert a["picks"] == {
-        "v2": 101,
-        "v4": 101,
-        "v5": 101,
-        "v5c": 102,
-        "v5f": 102,
-        "v2q": 101,
-        "v4q": 101,
-        "v4qf": 101,
-    }
-    assert (a["ranks"]["v5f"], b["ranks"]["v5f"], c["ranks"]["v5f"]) == (3, 1, 2)
-    # legacy flat keys used by docs/analyst readouts
-    assert a["score_v5c"] == a["scores"]["v5c"] and a["final_score"] == a["scores"]["v4"]
-    assert a["shadow_v5f_rank"] == 3 and a["shadow_v5c_pick_meme_id"] == 102
-    assert a["lr_factor"] == a["factors"]["lr_factor"] and a["like_volume_enabled"] is True
-    assert c["src_fwd_pct"] is None and c["score_v5f"] == c["score_v5"]
-
-
-def test_live_shadow_falls_back_to_preselect_without_inputs():
-    log = _build_decision_log("tgchannelen", [_cand(101, 100)], pool_size=1, live="v5", pre="v2")
-    top = log["candidates"][0]
-    assert top["picked_by"] == "v2" and log["score_version"] == 2
-    assert top["score_v5"] is None and "shadow_v5_rank" not in top
-
-
-def test_live_shadow_picks_when_promoted():
-    cands = [_cand(101, 100, theta_src=0.5), _cand(102, 20, theta_src=2.0)]
-    log = _build_decision_log("tgchannelen", cands, pool_size=2, live="v5", pre="v2")
-    assert log["picked_meme_id"] == 102 and log["score_version"] == 5
-    assert log["candidates"][0]["final_score"] == log["candidates"][0]["score_v5"]
+    assert mult(src_signal=None) == 0.5  # GREATEST(0.5, NULL) = 0.5
+    assert mult(median_signal=0) == 0.5  # NULLIF(median, 0)
+    assert mult(src_signal=0.0) == 0.5
+    assert mult(src_signal=100.0) == 2.0
+    assert mult(src_signal=15.0) == 1.5
 
 
 def test_quirk_fix_factors():
-    f = FACTORS
+    assert _f("v4q", raw_impr_rank=2)["impr_factor_q"] == 0.8
+    assert _f("v4q", "tgchannelen", raw_impr_rank=2)["impr_factor_q"] == 0.5
+    assert _f("v4q", src_signal=None)["src_quality_q"] == 1.0
+    assert _f("v4q", src_signal=100.0)["src_quality_q"] == 2.0
     low = _cand(1, 5, raw_impr_rank=2)
-    assert f["impr_factor"](low, "tgchannelru") == 0.0
-    assert f["impr_factor_q"](low, "tgchannelru") == 0.8
-    assert f["impr_factor_q"](low, "tgchannelen") == 0.5
-    assert f["src_quality_mult"](_cand(1, 5, src_signal=None), "") == 0.5
-    assert f["src_quality_q"](_cand(1, 5, src_signal=None), "") == 1.0
-    assert f["src_quality_q"](_cand(1, 5, src_signal=100.0), "") == 2.0
-    assert score(low, "tgchannelru", "v4") == 0.0 and score(low, "tgchannelru", "v4q") > 0
+    assert score(low, "tgchannelru", "v2", None) == 0.0
+    assert score(low, "tgchannelru", "v4q", None) > 0
 
 
 def test_src_proven_mult_reranks_only_with_a_read():
-    from src.crossposting.scoring import score
-
-    row = {
-        "nlikes": 50,
-        "ndislikes": 10,
-        "raw_impr_rank": 0,
-        "age_days": 400,
-        "has_caption": False,
-        "nmemes_sent": 60,
-        "src_signal": None,
-        "median_signal": None,
-        "invited_count": 0,
-    }
-    base = score(row, "tgchannelru", "v4q")
-    assert score(row, "tgchannelru", "v4qf") == base
-    hi, lo = ({**row, "src_proven_pct": p} for p in (1.0, 0.0))
-    assert score(hi, "tgchannelru", "v4qf") == pytest.approx(2.25 * base)
-    assert score(lo, "tgchannelru", "v4qf") == pytest.approx(0.25 * base)
+    row = _cand(1, 50, src_signal=None, median_signal=None)
+    base = score(row, "tgchannelru", "v4q", None)
+    assert score(row, "tgchannelru", "v4qf", None) == base
+    assert score(row, "tgchannelru", "v4qf", 1.0) == pytest.approx(2.25 * base)
+    assert score(row, "tgchannelru", "v4qf", 0.0) == pytest.approx(0.25 * base)
 
 
 @pytest.mark.asyncio
