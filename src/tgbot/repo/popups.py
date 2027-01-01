@@ -25,9 +25,7 @@ async def create_user_popup_log(
     user_id: int,
     popup_id: str,
 ) -> bool:
-    # Returns True if a new row was inserted (caller "won the lease"), False if a
-    # row already existed. Callers that need atomic single-fire semantics can use
-    # the return value as a lease.
+    """True for the one caller that inserted the row."""
     insert_query = (
         insert(user_popup_logs)
         .values(
@@ -50,11 +48,11 @@ async def update_user_popup_log(
         user_popup_logs.update()
         .where(user_popup_logs.c.user_id == user_id)
         .where(user_popup_logs.c.popup_id == popup_id)
-        .where(user_popup_logs.c.reacted_at.is_(None))  # not sure abot that
+        .where(user_popup_logs.c.reacted_at.is_(None))
         .values(reacted_at=datetime.utcnow())
     )
     res = await execute(update_query)
     reaction_is_new = res.rowcount > 0
     if not reaction_is_new:
         logging.warning(f"User {user_id} already reacted to popup {popup_id}!")
-    return reaction_is_new  # so I can filter double clicks
+    return reaction_is_new

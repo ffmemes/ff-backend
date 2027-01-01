@@ -1,43 +1,47 @@
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TypedDict
 
-from sqlalchemy import select, text
+from sqlalchemy import text
 from telegram import Bot
 
-from src.database import execute, fetch_one, meme_source
+from src.database import execute, fetch_one_as
 from src.tgbot.constants import TELEGRAM_MODERATOR_CHAT_ID
 
 
-def _utcnow() -> datetime:
-    return datetime.utcnow()
+class SourceReport(TypedDict):
+    id: int
+    url: str
+    status: str
+    memes_created: int
+    ok_memes: int
+    duplicate_memes: int
+    ad_memes: int
+    rejected_memes: int
+    likes: int
+    dislikes: int
+    memes_more_likes: int
+    memes_more_dislikes: int
 
 
-async def get_unreported_source_vote(now: datetime | None = None) -> dict[str, Any] | None:
-    now = now or _utcnow()
-    report_before = now - timedelta(hours=20)
-    return await fetch_one(
+async def post_source_report(bot: Bot, now: datetime) -> None:
+    """Report once what a source gave since the vote let it in, at least 20 hours ago."""
+    report = await fetch_one_as(
         text(
             """
-            SELECT *
-            FROM meme_source
-            WHERE data ? 'source_vote'
-              AND data->'source_vote' ? 'enabled_at'
-              AND NOT (data->'source_vote' ? 'report_sent_at')
-              AND (data->'source_vote'->>'enabled_at')::timestamp <= :report_before
-            ORDER BY (data->'source_vote'->>'enabled_at')::timestamp ASC
-            LIMIT 1
-            """
-        ),
-        {"report_before": report_before},
-    )
-
-
-async def build_source_vote_report(source: dict[str, Any]) -> dict[str, Any]:
-    enabled_at = datetime.fromisoformat(source["data"]["source_vote"]["enabled_at"])
-    return await fetch_one(
-        text(
-            """
+            WITH source AS (
+                SELECT id, url, status,
+                    (data->'source_vote'->>'enabled_at')::timestamp AS enabled_at
+                FROM meme_source
+                WHERE data->'source_vote' ? 'enabled_at'
+                  AND NOT data->'source_vote' ? 'report_sent_at'
+                  AND (data->'source_vote'->>'enabled_at')::timestamp <= :enabled_before
+                ORDER BY enabled_at
+                LIMIT 1
+            )
             SELECT
+                source.id,
+                source.url,
+                source.status,
                 COUNT(m.id) AS memes_created,
                 COUNT(m.id) FILTER (WHERE m.status = 'ok') AS ok_memes,
                 COUNT(m.id) FILTER (WHERE m.status = 'duplicate') AS duplicate_memes,
@@ -45,72 +49,51 @@ async def build_source_vote_report(source: dict[str, Any]) -> dict[str, Any]:
                 COUNT(m.id) FILTER (WHERE m.status = 'rejected') AS rejected_memes,
                 COALESCE(SUM(ms.nlikes), 0) AS likes,
                 COALESCE(SUM(ms.ndislikes), 0) AS dislikes,
-                COUNT(m.id) FILTER (
-                    WHERE COALESCE(ms.nlikes, 0) > COALESCE(ms.ndislikes, 0)
-                ) AS memes_more_likes,
-                COUNT(m.id) FILTER (
-                    WHERE COALESCE(ms.ndislikes, 0) > COALESCE(ms.nlikes, 0)
-                ) AS memes_more_dislikes
-            FROM meme m
-            LEFT JOIN meme_stats ms
-                ON ms.meme_id = m.id
-            WHERE m.meme_source_id = :source_id
-              AND m.created_at >= :enabled_at
+                COUNT(m.id) FILTER (WHERE ms.nlikes > ms.ndislikes) AS memes_more_likes,
+                COUNT(m.id) FILTER (WHERE ms.ndislikes > ms.nlikes) AS memes_more_dislikes
+            FROM source
+            LEFT JOIN meme m ON m.meme_source_id = source.id AND m.created_at >= source.enabled_at
+            LEFT JOIN meme_stats ms ON ms.meme_id = m.id
+            GROUP BY source.id, source.url, source.status
             """
         ),
-        {"source_id": source["id"], "enabled_at": enabled_at},
+        {"enabled_before": now - timedelta(hours=20)},
+        row=SourceReport,
     )
-
-
-def format_source_vote_report(source: dict[str, Any], report: dict[str, Any]) -> str:
-    return "\n".join(
-        [
-            "Отчёт по источнику за первую неделю",
-            "",
-            f"Источник: {source['url']}",
-            f"Статус источника: {source['status']}",
-            f"Мемов создано: {report['memes_created']}",
-            f"OK мемов в рекомендациях: {report['ok_memes']}",
-            f"Лайков: {report['likes']}",
-            f"Дизлайков: {report['dislikes']}",
-            f"Мемов с лайков больше, чем дизлайков: {report['memes_more_likes']}",
-            f"Мемов с дизлайков больше, чем лайков: {report['memes_more_dislikes']}",
-            f"Дубликаты / реклама / отклонено: "
-            f"{report['duplicate_memes']} / {report['ad_memes']} / {report['rejected_memes']}",
-        ]
-    )
-
-
-async def mark_source_vote_report_sent(source_id: int, now: datetime | None = None) -> None:
-    now = now or _utcnow()
-    source = await fetch_one(select(meme_source).where(meme_source.c.id == source_id))
-    if source is None:
+    if report is None:
         return
-    data = dict(source.get("data") or {})
-    source_vote = dict(data.get("source_vote") or {})
-    source_vote["report_sent_at"] = now.isoformat()
-    data["source_vote"] = source_vote
-    await execute(
-        meme_source.update()
-        .where(meme_source.c.id == source_id)
-        .values(data=data, updated_at=_utcnow())
-    )
-
-
-async def post_next_day_source_report(
-    bot: Bot,
-    *,
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    now = now or _utcnow()
-    source = await get_unreported_source_vote(now)
-    if source is None:
-        return {"status": "no_report"}
-    report = await build_source_vote_report(source)
     await bot.send_message(
         chat_id=TELEGRAM_MODERATOR_CHAT_ID,
-        text=format_source_vote_report(source, report),
+        text=format_source_report(report),
         disable_web_page_preview=True,
     )
-    await mark_source_vote_report_sent(source["id"], now)
-    return {"status": "reported", "source": source, "report": report}
+    await execute(
+        text(
+            """
+            UPDATE meme_source
+            SET updated_at = NOW(),
+                data = jsonb_set(
+                    data, '{source_vote,report_sent_at}', to_jsonb(CAST(:now AS text))
+                )
+            WHERE id = :id
+            """
+        ),
+        {"id": report["id"], "now": now.isoformat()},
+    )
+
+
+def format_source_report(report: SourceReport) -> str:
+    return (
+        "Отчёт по источнику за первую неделю\n"
+        "\n"
+        f"Источник: {report['url']}\n"
+        f"Статус источника: {report['status']}\n"
+        f"Мемов создано: {report['memes_created']}\n"
+        f"OK мемов в рекомендациях: {report['ok_memes']}\n"
+        f"Лайков: {report['likes']}\n"
+        f"Дизлайков: {report['dislikes']}\n"
+        f"Мемов с лайков больше, чем дизлайков: {report['memes_more_likes']}\n"
+        f"Мемов с дизлайков больше, чем лайков: {report['memes_more_dislikes']}\n"
+        "Дубликаты / реклама / отклонено: "
+        f"{report['duplicate_memes']} / {report['ad_memes']} / {report['rejected_memes']}"
+    )

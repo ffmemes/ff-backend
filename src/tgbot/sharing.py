@@ -2,75 +2,59 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
-from telegram import InlineKeyboardButton, SwitchInlineQueryChosenChat
+from telegram import InlineKeyboardButton, Message, SwitchInlineQueryChosenChat
+from telegram.constants import MessageEntityType
 
 from src import localizer
 from src.config import settings
-from src.tgbot.buttons import styled_inline_keyboard_button
 
 MEME_REACTION_CONTEXT_ONBOARD = "onboard"
-MEME_SHARE_DEEP_LINK_PREFIX = "m"
-# Clicks from inline-sent memes use "s_", URL shares keep "m_".
-MEME_INLINE_SHARE_DEEP_LINK_PREFIX = "s"
-# chosen_inline_result is logged to user_deep_link_log as sent_{sharer}_{meme}.
 MEME_INLINE_SHARE_SENT_PREFIX = "sent"
-# inline query from the share button = the sharer picked a chat: pick_{sharer}_{meme}_{chat_type}.
 MEME_INLINE_SHARE_PICK_PREFIX = "pick"
 
 _SHARE_DEEP_LINK_RE = re.compile(r"^(?:m|s)_(?P<sharer_user_id>\d+)_(?P<meme_id>\d+)$")
+_MEME_LINK_RE = re.compile(r"t\.me/ffmemesbot\?start=(?:m|s)_\d+_(\d+)", re.IGNORECASE)
 _INLINE_SHARE_QUERY_RE = re.compile(r"^m(?P<meme_id>\d+)$")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MemeShareDeepLink:
     sharer_user_id: int
     meme_id: int
 
 
 def parse_meme_share_deep_link(deep_link: str | None) -> MemeShareDeepLink | None:
-    if not deep_link:
-        return None
-
-    match = _SHARE_DEEP_LINK_RE.match(deep_link)
+    match = _SHARE_DEEP_LINK_RE.match(deep_link or "")
     if match is None:
         return None
-
-    return MemeShareDeepLink(
-        sharer_user_id=int(match.group("sharer_user_id")),
-        meme_id=int(match.group("meme_id")),
-    )
+    return MemeShareDeepLink(int(match["sharer_user_id"]), int(match["meme_id"]))
 
 
-def get_meme_share_deep_link(user_id: int, meme_id: int) -> str:
-    return f"{MEME_SHARE_DEEP_LINK_PREFIX}_{user_id}_{meme_id}"
+def find_linked_meme_id(msg: Message) -> int | None:
+    """Bot-sent memes carry the deep link in a TEXT_LINK entity, not in the caption text."""
+    entities = msg.caption_entities or msg.entities or ()
+    links = [e.url for e in entities if e.type == MessageEntityType.TEXT_LINK and e.url]
+    match = _MEME_LINK_RE.search("\n".join([*links, msg.text or msg.caption or ""]))
+    return int(match[1]) if match else None
 
 
 def get_meme_share_link(user_id: int, meme_id: int) -> str:
-    deep_link = get_meme_share_deep_link(user_id, meme_id)
-    return f"https://t.me/{settings.TELEGRAM_BOT_USERNAME}?start={deep_link}"
+    return f"https://t.me/{settings.TELEGRAM_BOT_USERNAME}?start=m_{user_id}_{meme_id}"
 
 
 def get_meme_share_button_text(interface_lang: str | None) -> str:
     return localizer.t("meme.share_button", interface_lang)
 
 
-def get_meme_share_text(interface_lang: str | None) -> str:
-    return localizer.t("meme.share_text", interface_lang)
-
-
 def get_meme_share_url(user_id: int, meme_id: int, interface_lang: str | None) -> str:
-    params = urlencode(
-        {
-            "url": get_meme_share_link(user_id, meme_id),
-            "text": get_meme_share_text(interface_lang),
-        }
-    )
+    text = localizer.t("meme.share_text", interface_lang)
+    params = urlencode({"url": get_meme_share_link(user_id, meme_id), "text": text})
     return f"https://t.me/share/url?{params}"
 
 
 def get_inline_share_link(user_id: int, meme_id: int) -> str:
-    deep_link = f"{MEME_INLINE_SHARE_DEEP_LINK_PREFIX}_{user_id}_{meme_id}"
-    return f"https://t.me/{settings.TELEGRAM_BOT_USERNAME}?start={deep_link}"
+    """Clicks from inline-sent memes carry "s_", URL shares keep "m_"."""
+    return f"https://t.me/{settings.TELEGRAM_BOT_USERNAME}?start=s_{user_id}_{meme_id}"
 
 
 def get_inline_share_query(meme_id: int) -> str:
@@ -79,7 +63,7 @@ def get_inline_share_query(meme_id: int) -> str:
 
 def parse_inline_share_query(query: str | None) -> int | None:
     match = _INLINE_SHARE_QUERY_RE.match((query or "").strip())
-    return int(match.group("meme_id")) if match else None
+    return int(match["meme_id"]) if match else None
 
 
 def build_meme_share_button(
@@ -91,18 +75,13 @@ def build_meme_share_button(
     style: str | None = None,
 ) -> InlineKeyboardButton:
     if settings.INLINE_SHARE_ENABLED:
-        return styled_inline_keyboard_button(
-            text,
-            switch_inline_query_chosen_chat=SwitchInlineQueryChosenChat(
-                query=get_inline_share_query(meme_id),
-                allow_user_chats=True,
-                allow_group_chats=True,
-                allow_channel_chats=True,
-            ),
-            style=style,
+        chosen_chat = SwitchInlineQueryChosenChat(
+            query=get_inline_share_query(meme_id),
+            allow_user_chats=True,
+            allow_group_chats=True,
+            allow_channel_chats=True,
         )
-    return styled_inline_keyboard_button(
-        text,
-        url=get_meme_share_url(user_id, meme_id, interface_lang),
-        style=style,
+        return InlineKeyboardButton(text, switch_inline_query_chosen_chat=chosen_chat, style=style)
+    return InlineKeyboardButton(
+        text, url=get_meme_share_url(user_id, meme_id, interface_lang), style=style
     )

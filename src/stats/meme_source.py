@@ -4,8 +4,6 @@ from src.database import execute
 
 
 async def calculate_meme_source_stats() -> None:
-    # Count reactions per meme first: grouping 27M reaction rows straight by
-    # source needed a disk sort for the COUNT(DISTINCT ...) columns.
     insert_query = """
         WITH MEME_REACTIONS AS (
             SELECT

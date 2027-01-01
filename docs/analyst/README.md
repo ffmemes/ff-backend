@@ -80,7 +80,7 @@ treated as shares; count non-self clicks only.
 
 ## Engine Names (recommended_by column)
 No hardcoded engine list or expected LRs here; they drift. Sources of truth:
-- Feed engines: `CandidatesRetriever.engine_map` in `src/recommendations/candidates.py`.
+- Feed engines: `ENGINES` in `src/recommendations/candidates.py`.
 - Blend weights per maturity stage: `GROWING_BLEND_WEIGHTS` / `MATURE_BLEND_WEIGHTS` in `src/feed_turn/planner.py`.
 - Other labels: `low_sent_pool` (moderators), `cold_start_*`, `broadcast_*` (retention pushes; keep them out of feed dwell/LR analysis, see `broadcast-reengagement.sql`).
 - Old rows still carry removed engines (e.g. `multiply_all_scores`, `best_memes_from_each_source`); they are no longer served.

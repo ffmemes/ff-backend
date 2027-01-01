@@ -26,6 +26,7 @@ from src.database import (
     user_meme_reaction,
     user_tg,
 )
+from src.tgbot.sharing import MemeShareDeepLink
 
 NEW_USER_ID = 90201
 EXISTING_USER_ID = 90202
@@ -216,7 +217,7 @@ async def test_new_user_en_gets_first_meme_then_picker():
     # Bare EN / unknown must not block the first meme on the picker.
     set_langs.assert_awaited_once_with(NEW_USER_ID, ["en"])
     onboarding.assert_awaited_once_with(update, context.bot)
-    picker.assert_awaited_once_with(update, context)
+    picker.assert_awaited_once_with(update)
 
 
 @pytest.mark.asyncio
@@ -271,6 +272,7 @@ async def test_language_settings_done_sends_a_meme_only_before_the_first_one(rea
     update = SimpleNamespace(
         effective_user=_make_tg_user(),
         callback_query=SimpleNamespace(
+            data="l:end",
             answer=AsyncMock(),
             message=SimpleNamespace(delete=AsyncMock()),
         ),
@@ -309,7 +311,7 @@ async def test_new_user_no_deep_link_runs_universal_side_effects(cleanup):
     assert u_row is not None, "user row missing"
     assert len(dl_rows) == 1, "user_deep_link_log row missing"
     mocks["lang_picker"].assert_called_once()
-    mocks["invited"].assert_called_once()
+    mocks["invited"].assert_not_called()
     mocks["onboarding"].assert_called_once()
     mocks["next_message"].assert_not_called()
     mocks["kitchen"].assert_not_called()
@@ -352,10 +354,10 @@ async def test_new_user_share_link_branch_inits_languages(cleanup):
 @pytest.mark.asyncio
 async def test_new_user_share_link_keeps_only_shared_meme_language(cleanup):
     from src.tgbot.handlers.start import handle_start
-    from src.tgbot.repo.languages import add_user_language, get_user_languages
+    from src.tgbot.repo.languages import add_user_languages, get_user_languages
 
-    async def send_ru_meme(bot, user_id, deep_link, reaction_context=None):
-        await add_user_language(user_id, "ru")  # what the real share-click path does
+    async def send_ru_meme(bot, user_id, share, reaction_context):
+        await add_user_languages(user_id, ["ru"])  # what the real share-click path does
         return True
 
     patches = _patch_handlers()
@@ -510,7 +512,7 @@ async def test_existing_user_share_link_with_prior_reaction_serves_shared_meme(c
     mocks["shared_reward"].assert_called_once_with(
         context.bot,
         EXISTING_USER_ID,
-        "m_12345_10001",
+        MemeShareDeepLink(sharer_user_id=12345, meme_id=10001),
     )
 
 

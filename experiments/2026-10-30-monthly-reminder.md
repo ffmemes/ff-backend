@@ -27,7 +27,7 @@ it after deploy). When the flag goes on: set `status: running` and `started:`.
 - Audience: `user_stats.last_reaction_at` 29-365 days ago, not blocked (1,859 users on
   2026-10-30, so about 930 pushed). One HQ meme via `send_meme_broadcast`,
   `broadcast_id = monthly-reminder-YYYY-MM`.
-- Holdout 50% (`MONTHLY_REMINDER_HOLDOUT_PCT`), kept on until the readout so the 30d
+- Holdout 50% (`MONTHLY_REMINDER_HOLDOUT_PCT` in `src/flows/broadcasts/meme.py`), kept on until the readout so the 30d
   window stays clean.
 - Prior evidence: the 2026-09-07 dormant blast brought about +110 returns in 24h,
   about 95 still active a month later, about 20 blocks.

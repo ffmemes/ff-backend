@@ -2,17 +2,15 @@
 against the migrated schema."""
 
 import datetime as dt
-import importlib.util
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
-spec = importlib.util.spec_from_file_location(
-    "ff", Path(__file__).resolve().parents[2] / "scripts" / "ff.py"
-)
-ff = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ff)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+
+import ff  # noqa: E402
 
 
 def test_split_and_read_only_guard():
@@ -44,11 +42,13 @@ def test_channel_rules_still_load_from_the_digest():
             "posted_at": rules["AB_SINCE"]["tgchannelru"] + dt.timedelta(hours=i),
             "score_version": rules["SCORE_VERSION"][rules["AB_ARMS"]["tgchannelru"][i % 2]],
             "f24": 5 + i % 2,
+            "policy": None,
+            "candidate_pool_size": None,
         }
         for i in range(8)
     ]
     assert "n=4" in rules["duel_line"]("tgchannelru", posts)
-    assert "::int" in ff.bind(rules["_PICKED_QUERY"], channel="c", since="2026-01-01")
+    assert "::int" in ff.bind("SELECT '1'::int, :since", since="2026-01-01")
 
 
 def test_placebo_has_the_same_shape_and_ends_before_the_change():
@@ -78,10 +78,10 @@ def test_decision_log_checks():
         "**Result 2027-01-06:** z\n## B\n**Check.** 2027-01-11: y\n## C\nno check\n"
     )
     assert ff.decision_checks(text) == [
-        {"title": "A", "check_on": "2027-01-06", "has_result": True},
-        {"title": "A", "check_on": "2027-02-17", "has_result": False},
-        {"title": "B", "check_on": "2027-01-11", "has_result": False},
-        {"title": "C", "check_on": None, "has_result": False},
+        ("A", "2027-01-06", True),
+        ("A", "2027-02-17", False),
+        ("B", "2027-01-11", False),
+        ("C", "", False),
     ]
 
 
@@ -95,7 +95,6 @@ def test_queries_match_the_schema(monkeypatch):
         *ff.weekly_queries(2).values(),
         *(ff.ab_query(*s) for s in spans.values()),
         ff.bind(rules["_LABELS_QUERY"], **values),
-        ff.bind(rules["_PICKED_QUERY"], **values),
     ]
     for query in queries:
         ff.run(query)

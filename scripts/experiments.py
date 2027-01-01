@@ -21,7 +21,7 @@ STATUSES = ("proposed", "running", "shipped", "killed", "inconclusive")
 OPEN = ("proposed", "running")
 
 
-def parse(path: Path) -> dict:
+def parse(path: Path) -> dict[str, str]:
     """Flat `key: value` front matter between the first two `---` lines."""
     lines = path.read_text(encoding="utf-8").splitlines()
     if not lines or lines[0].strip() != "---":
@@ -38,16 +38,8 @@ def parse(path: Path) -> dict:
     raise ValueError(f"{path.name}: front matter not closed")
 
 
-def load() -> list[dict]:
+def load() -> list[dict[str, str]]:
     return [parse(p) for p in sorted(DIR.glob("*.md")) if p != README]
-
-
-def _row(cells) -> str:
-    return "| " + " | ".join(str(c).replace("|", "\\|") for c in cells) + " |"
-
-
-def _table(header, rows) -> list[str]:
-    return [_row(header), _row(["---"] * len(header)), *(_row(r) for r in rows)]
 
 
 TEMPLATE = """\
@@ -115,58 +107,73 @@ Status: {" | ".join(STATUSES)}.
 """
 
 
-def render(exps: list[dict]) -> str:
-    def link(e):
-        return f"[{e['id']}]({e['file']})"
+def _table(columns: tuple[str, ...], exps: list[dict[str, str]]) -> list[str]:
+    lines = ["| " + " | ".join(columns) + " |", "| " + " | ".join("---" for _ in columns) + " |"]
+    for e in exps:
+        cells = {
+            **e,
+            "experiment": f"[{e['id']}]({e['file']})",
+            "primary metric": e["primary_metric"],
+            "check_on": e["check_on"] or "-",
+            "decided": e["decided"] or "-",
+        }
+        lines.append("| " + " | ".join(cells[c].replace("|", "\\|") for c in columns) + " |")
+    return lines
 
-    open_ = sorted(
-        (e for e in exps if e["status"] in OPEN),
-        key=lambda e: (e["check_on"] or "9999", e["id"]),
-    )
-    done = sorted(
-        (e for e in exps if e["status"] not in OPEN),
-        key=lambda e: (e["decided"] or e["started"], e["id"]),
-        reverse=True,
-    )
-    out = [HEADER, f"## Open ({len(open_)})", ""]
-    out += _table(
-        ["check_on", "track", "experiment", "status", "primary metric", "hypothesis"],
-        (
-            [
-                e["check_on"] or "-",
-                e["track"],
-                link(e),
-                e["status"],
-                e["primary_metric"],
-                e["hypothesis"],
-            ]
-            for e in open_
+
+def decided_on(e: dict[str, str]) -> str:
+    return e["decided"] or e["started"]
+
+
+def render(exps: list[dict[str, str]]) -> str:
+    pending = [e for e in exps if e["status"] in OPEN]
+    pending.sort(key=lambda e: (e["check_on"] or "9999", e["id"]))
+    done = [e for e in exps if e["status"] not in OPEN]
+    done.sort(key=lambda e: (decided_on(e), e["id"]), reverse=True)
+    lines = [
+        HEADER,
+        f"## Open ({len(pending)})",
+        "",
+        *_table(
+            ("check_on", "track", "experiment", "status", "primary metric", "hypothesis"), pending
         ),
-    )
-    out += ["", f"## Decided ({len(done)}, newest first)", ""]
-    out += _table(
-        ["decided", "track", "experiment", "status", "result", "learning"],
-        (
-            [
-                e["decided"] or "-",
-                e["track"],
-                link(e),
-                e["status"],
-                e["result"],
-                e["learning"],
-            ]
-            for e in done
-        ),
-    )
-    return "\n".join(out) + "\n"
+        "",
+        f"## Decided ({len(done)}, newest first)",
+        "",
+        *_table(("decided", "track", "experiment", "status", "result", "learning"), done),
+    ]
+    return "\n".join(lines) + "\n"
 
 
-def overdue(e: dict, today: str) -> bool:
-    return e["status"] == "running" and (not e["check_on"] or e["check_on"] <= today)
+def today() -> dt.date:
+    return dt.datetime.now().astimezone().date()
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+def overdue(e: dict[str, str]) -> bool:
+    return e["status"] == "running" and e["check_on"] <= str(today())
+
+
+def print_list(exps: list[dict[str, str]]) -> None:
+    for e in exps:
+        late = "OVERDUE" if e["check_on"] else "NO DATE"
+        print(
+            f"{e['id']:<38} {e['status']:<12} {e['check_on'] or '-':<10} "
+            f"{late if overdue(e) else '':<7} {e['primary_metric'][:40]:<40} {e['result'][:70]}"
+        )
+
+
+def print_readout(e: dict[str, str]) -> None:
+    print(f"file: experiments/{e['file']}")
+    commands = {".sql": 'psql "$ANALYST_DATABASE_URL" -f', ".py": "python"}
+    for path in e["readout"].split(","):
+        if path.strip():
+            print(commands.get(Path(path.strip()).suffix, "read:"), path.strip())
+    if not e["readout"]:
+        print("no readout recorded")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Experiment ledger CLI.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list").add_argument("--status", choices=STATUSES)
     sub.add_parser("due")
@@ -174,42 +181,20 @@ def main(argv=None) -> int:
     sub.add_parser("readout").add_argument("id")
     args = ap.parse_args(argv)
     exps = load()
-    today = dt.date.today().isoformat()
-
-    if args.cmd in ("list", "due"):
-        rows = exps
-        if args.cmd == "due":
-            rows = [e for e in exps if overdue(e, today)]
-        elif args.status:
-            rows = [e for e in exps if e["status"] == args.status]
-        for e in rows:
-            flag = ""
-            if overdue(e, today):
-                flag = "OVERDUE" if e["check_on"] else "NO DATE"
-            print(
-                f"{e['id']:<38} {e['status']:<12} {e['check_on'] or '-':<10} "
-                f"{flag:<7} {e['primary_metric'][:40]:<40} {e['result'][:70]}"
-            )
-    elif args.cmd == "index":
-        README.write_text(render(exps), encoding="utf-8")
-        print(f"wrote {README.relative_to(DIR.parent)} ({len(exps)} experiments)")
-    elif args.cmd == "readout":
-        match = [e for e in exps if e["id"] == args.id]
-        if not match:
-            print(f"no experiment with id {args.id}", file=sys.stderr)
-            return 1
-        e = match[0]
-        print(f"file: experiments/{e['file']}")
-        paths = [p.strip() for p in e["readout"].split(",") if p.strip()]
-        if not paths:
-            print("no readout recorded")
-        for p in paths:
-            if p.endswith(".sql"):
-                print(f'psql "$ANALYST_DATABASE_URL" -f {p}')
-            elif p.endswith(".py"):
-                print(f"python {p}")
-            else:
-                print(f"read: {p}")
+    match args.cmd:
+        case "list":
+            print_list([e for e in exps if args.status in {None, e["status"]}])
+        case "due":
+            print_list([e for e in exps if overdue(e)])
+        case "index":
+            README.write_text(render(exps), encoding="utf-8")
+            print(f"wrote {README.relative_to(DIR.parent)} ({len(exps)} experiments)")
+        case "readout":
+            found = next((e for e in exps if e["id"] == args.id), None)
+            if found is None:
+                print(f"no experiment with id {args.id}", file=sys.stderr)
+                return 1
+            print_readout(found)
     return 0
 
 

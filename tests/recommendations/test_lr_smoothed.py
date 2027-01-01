@@ -16,7 +16,7 @@ from src.database import (
     user_meme_reaction,
     user_meme_source_stats,
 )
-from src.recommendations.candidates import get_lr_smoothed, get_text_light_lr_smoothed
+from src.recommendations.candidates import fetch_candidates
 
 
 @pytest_asyncio.fixture()
@@ -115,14 +115,14 @@ async def conn():
         await conn.commit()
 
         queue_key = redis.get_meme_queue_key(1)
-        await redis.delete_by_key(queue_key)
+        await redis.redis_client.delete(queue_key)
         queue_key = redis.get_meme_queue_key(51)
-        await redis.delete_by_key(queue_key)
+        await redis.redis_client.delete(queue_key)
 
 
 @pytest.mark.asyncio
 async def test_calculate_meme_reactions_stats(conn: AsyncConnection):
-    res = await get_lr_smoothed(1)
+    res = await fetch_candidates("lr_smoothed", 1, 10)
 
     assert len(res) == 4
 
@@ -137,7 +137,7 @@ async def test_text_light_lr_smoothed_excludes_memes_over_30_ocr_words(conn: Asy
     )
     await conn.commit()
 
-    res = await get_text_light_lr_smoothed(1)
+    res = await fetch_candidates("text_light_lr_smoothed", 1, 10)
     result_ids = {row["id"] for row in res}
 
     assert 5 not in result_ids

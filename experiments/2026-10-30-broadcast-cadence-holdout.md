@@ -77,7 +77,7 @@ deployed. Evidence from the 2026-09-07 blast suggests a first run brings about
   is > 0 and blocks are < 1%. Otherwise drop it.
 - **Monthly reminder** (2026-12-11, after the first run's 30d window closes):
   keep it if `react_30d_pct` treated − holdout is ≥ +3 pp and
-  `blocked_30d_pct` treated is < 2%. Then set `MONTHLY_REMINDER_HOLDOUT_PCT=0`.
+  `blocked_30d_pct` treated is < 2%. Then set `MONTHLY_REMINDER_HOLDOUT_PCT = 0` in `src/flows/broadcasts/meme.py`.
   Otherwise set `MONTHLY_REMINDER_ENABLED=false`.
 - If samples are too small (< 150 users per arm), extend 2 weeks rather than
   decide.

@@ -16,7 +16,7 @@ async def test_uploaded_meme_auto_review_captures_unhandled_failure():
 
     with (
         patch(
-            "src.tgbot.handlers.upload.moderation._uploaded_meme_auto_review",
+            "src.tgbot.handlers.upload.moderation._auto_review",
             new=AsyncMock(side_effect=error),
         ),
         patch("src.tgbot.handlers.upload.moderation.capture_handled_exception") as capture,

@@ -3,7 +3,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.flows.storage import memes
-from src.storage.deduplication import DeduplicationResult
 
 
 @pytest.mark.asyncio
@@ -24,14 +23,13 @@ async def test_final_meme_pipeline_deduplicates_batch_before_ok_promotion(monkey
 
     async def fake_deduplicate(meme):
         calls.append(("dedup", meme["id"]))
-        return DeduplicationResult(meme["id"])
 
     async def fake_promote(meme_id):
         calls.append(("promote", meme_id))
 
     async def fake_sweep():
         calls.append(("sweep",))
-        return {"resolved": 0, "reactions_moved": 0, "reactions_archived": 0}
+        return []
 
     monkeypatch.setattr(memes, "get_run_logger", lambda: FakeLogger())
     monkeypatch.setattr(memes, "get_pending_memes", AsyncMock(return_value=pending_memes))

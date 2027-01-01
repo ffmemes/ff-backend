@@ -1,5 +1,3 @@
-"""One randomized content decision inside the existing weekly send opportunity."""
-
 import asyncio
 import hashlib
 import json
@@ -10,12 +8,19 @@ from telegram.error import BadRequest, RetryAfter
 
 from src.config import settings
 from src.database import engine, execute, fetch_one
+from src.recommendations import broadcast_pick
 from src.tgbot.bot import bot
 from src.tgbot.senders.meme import send_meme_to_user
 
 logger = logging.getLogger(__name__)
 CAMPAIGN = "dormant_push_exploration_v1"
 MAX_ENROLLMENTS_PER_RUN = 100
+STATE_TIMESTAMPS = {"sending": "attempted_at", "accepted": "accepted_at"}
+STATES_BEFORE = {
+    "accepted": "state IN ('sending', 'unknown')",
+    "failed": "state = 'sending'",
+    "unknown": "state = 'sending'",
+}
 
 
 def content_variant(user_id: int) -> str:
@@ -24,8 +29,7 @@ def content_variant(user_id: int) -> str:
 
 
 async def reserve_opportunity(user_id: int, allow_enrollment: bool) -> dict | None:
-    # A committed unique row owns this opportunity even if the process dies.
-    # Do not retry this transaction after an ambiguous commit.
+    """The committed row owns the push, so this is never retried after an unclear commit."""
     async with engine.begin() as conn:
         await conn.execute(
             text(
@@ -54,7 +58,6 @@ async def reserve_opportunity(user_id: int, allow_enrollment: bool) -> dict | No
         enrolled = bool(
             allow_enrollment
             and settings.DORMANT_PUSH_EXPLORATION_ENABLED
-            and settings.BROADCAST_HIGH_QUALITY_PICK_ENABLED
             and settings.BROADCAST_CADENCE_HOLDOUT_ENABLED
             and control["enabled"]
             and control["open"]
@@ -120,24 +123,13 @@ async def reserve_opportunity(user_id: int, allow_enrollment: bool) -> dict | No
 
 
 async def _update(opportunity_id: int, state: str, **fields) -> None:
-    allowed = {"meme_id", "recommended_by", "selection", "error_code", "telegram_message_id"}
-    if fields.keys() - allowed:
-        raise ValueError("unsupported opportunity field")
     assignments = ["state = :state"]
     for key in fields:
-        assignments.append(
-            f"{key} = CAST(:{key} AS jsonb)" if key == "selection" else f"{key} = :{key}"
-        )
-    if state == "sending":
-        assignments.append("attempted_at = timezone('UTC', now())")
-    if state == "accepted":
-        assignments.append("accepted_at = timezone('UTC', now())")
-    # Accepted delivery survives any later failure to record local callbacks.
-    expected = "state IN ('reserved', 'selected')"
-    if state == "accepted":
-        expected = "state IN ('sending', 'unknown')"
-    elif state in {"failed", "unknown"}:
-        expected = "state = 'sending'"
+        value = f"CAST(:{key} AS jsonb)" if key == "selection" else f":{key}"
+        assignments.append(f"{key} = {value}")
+    if state in STATE_TIMESTAMPS:
+        assignments.append(f"{STATE_TIMESTAMPS[state]} = timezone('UTC', now())")
+    expected = STATES_BEFORE.get(state, "state IN ('reserved', 'selected')")
     result = await execute(
         text(
             f"UPDATE push_content_opportunity SET {', '.join(assignments)} "
@@ -187,22 +179,17 @@ class EligibilityChanged(Exception):
 
 
 async def dispatch_opportunity(user_id: int, allow_enrollment: bool = True) -> str:
-    from src.recommendations.broadcast_pick import (
-        pick_exploration_meme,
-        pick_reengagement_meme,
-    )
-
     opportunity = await reserve_opportunity(user_id, allow_enrollment)
     if opportunity is None:
         return "duplicate_or_ineligible"
     opportunity_id = opportunity["id"]
     try:
         if opportunity["enrolled"]:
-            meme, label, selection = await pick_exploration_meme(
+            meme, label, selection = await broadcast_pick.pick_exploration_meme(
                 user_id, opportunity["variant"], opportunity["opportunity_at"].isoformat()
             )
         else:
-            meme, label = await pick_reengagement_meme(user_id)
+            meme, label = await broadcast_pick.pick_reengagement_meme(user_id)
             selection = {
                 "policy_version": "legacy_outside_experiment",
                 "arm_probability": 1.0,
@@ -265,7 +252,6 @@ async def dispatch_opportunity(user_id: int, allow_enrollment: bool = True) -> s
             await _update(opportunity_id, "failed", error_code="forbidden")
     except (Exception, asyncio.CancelledError) as exc:
         if message_id is not None:
-            # Telegram acceptance is known even if local persistence failed.
             try:
                 await _update(
                     opportunity_id,

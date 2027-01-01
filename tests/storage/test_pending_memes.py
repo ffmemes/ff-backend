@@ -1,7 +1,7 @@
 import pytest
 
 from src.database import engine
-from src.storage.etl import create_new_memes
+from src.storage.meme_status import retry_broken_memes
 from src.storage.service import get_pending_memes
 from tests.factories import TEST_ID_START, cleanup_test_data, create_meme, create_meme_source
 
@@ -16,7 +16,7 @@ async def test_only_a_moderator_lets_an_upload_into_the_feed(source_type, pendin
         await create_meme(conn, id=SOURCE_ID, meme_source_id=SOURCE_ID, status=status)
         await conn.commit()
         try:
-            await create_new_memes([], [])
+            await retry_broken_memes()
             assert (SOURCE_ID in [row["id"] for row in await get_pending_memes()]) is pending
         finally:
             await cleanup_test_data(conn)

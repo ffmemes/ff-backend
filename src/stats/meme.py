@@ -1,33 +1,34 @@
-import logging
+from datetime import datetime
+from typing import TypedDict
 
 from sqlalchemy import text
 
-from src.database import execute, fetch_all
+from src.database import execute, fetch_all_as
 
-logger = logging.getLogger(__name__)
 
-LOW_SENT_POOL_SKIP_RATE_ALERT_THRESHOLD = 0.5
-LOW_SENT_POOL_SKIP_RATE_ALERT_MIN_SENDS = 10
-LOW_SENT_POOL_SKIP_RATE_ALERT_LOOKBACK_DAYS = 7
-LOW_SENT_POOL_SKIP_RATE_ALERT_LIMIT = 20
+class LowSentPoolAlert(TypedDict):
+    meme_id: int
+    meme_status: str
+    meme_source_id: int
+    source_type: str
+    source_status: str
+    source_url: str
+    sends: int
+    likes: int
+    skips: int
+    explicit_reactions: int
+    last_sent_at: datetime
+    published_age_days: float
+    like_rate: float
+    skip_rate: float
+    already_rejected_or_snoozed: bool
 
 
 async def calculate_meme_reactions_and_engagement(
     lookback_hours: int = 3,
     meme_ids: list[int] | None = None,
 ) -> None:
-    """Basic counts (nlikes, ndislikes, nmemes_sent, age_days, sec_to_react).
-
-    Recomputes memes that were sent or reacted to in the last `lookback_hours`
-    hours, plus originals that absorbed a duplicate within that window
-    (`meme.duplicate_of` set and `meme.updated_at` recent), or exactly
-    `meme_ids` when given. Other memes keep their rows unchanged.
-
-    lr_smoothed and engagement_score need every reaction of every user who
-    rated the meme, which is nearly the whole table, so the hourly heavy flow
-    computes them (`calculate_meme_scores`).
-    """
-
+    """Counts for recently active memes, or exactly `meme_ids`. Other rows stay as they are."""
     if meme_ids:
         recent_meme_ids_cte = "SELECT NULL::integer AS meme_id WHERE FALSE"
     else:
@@ -121,26 +122,7 @@ async def calculate_meme_scores(
     min_user_reactions: int = 10,
     min_meme_reactions: int = 3,
 ) -> None:
-    """lr_smoothed + engagement_score from every reaction of the memes' raters.
-
-    Each user's baseline is a running average over that user's whole history,
-    so a meme's score depends on reactions to other memes too. Scores every
-    meme in one pass over user_meme_reaction.
-
-    lr_smoothed algorithm:
-        1. like_symmetrical: reaction_id=1 → +1, else → -1
-        2. user_like_rate = running avg(like_symmetrical) per user
-        3. like_smoothed = like_symmetrical - user_like_rate
-        4. lr_smoothed = avg(like_smoothed) per meme
-
-    engagement_score algorithm:
-        Like → +1.0, Slow dislike (>3s) → -1.0, Fast dislike (≤3s) → -0.5,
-        Skip (sent, no reaction, user continued) → -0.3
-        Same running-average user-bias correction as lr_smoothed.
-
-    Rows whose scores did not change are not written.
-    """
-
+    """lr_smoothed and engagement_score: like minus the rater's running average, per meme."""
     query = """
         WITH BASE_REACTIONS AS (
             SELECT
@@ -155,20 +137,17 @@ async def calculate_meme_scores(
             FROM user_meme_reaction R
             INNER JOIN meme
                 ON R.meme_id = meme.id
-            -- Friend-challenge answers are game picks, not feed impressions.
             WHERE R.recommended_by IS DISTINCT FROM 'friend_challenge'
         ),
 
         WITH_USER_AVGS AS (
             SELECT *,
-                -- lr_smoothed: running avg of like_sym per user
                 AVG(like_sym) OVER (
                     PARTITION BY user_id ORDER BY sent_at
                 ) AS lr_avg,
                 COUNT(like_sym) OVER (
                     PARTITION BY user_id ORDER BY sent_at
                 ) AS n_user_lr_reactions,
-                -- engagement: value assignment
                 CASE
                     WHEN reaction_id = 1 THEN 1.0
                     WHEN reaction_id = 2
@@ -188,12 +167,10 @@ async def calculate_meme_scores(
         SMOOTHED AS (
             SELECT
                 meme_id,
-                -- lr_smoothed per reaction
                 CASE WHEN n_user_lr_reactions >= :min_user_reactions
                     THEN like_sym - lr_avg
                     ELSE NULL
                 END AS lr_smoothed_val,
-                -- engagement smoothed per reaction
                 CASE WHEN engagement_value IS NOT NULL THEN
                     engagement_value - AVG(engagement_value) OVER (
                         PARTITION BY user_id ORDER BY sent_at
@@ -239,17 +216,9 @@ async def calculate_meme_scores(
 
 
 async def get_low_sent_pool_skip_rate_alerts(
-    skip_rate_threshold: float = LOW_SENT_POOL_SKIP_RATE_ALERT_THRESHOLD,
-    min_sends: int = LOW_SENT_POOL_SKIP_RATE_ALERT_MIN_SENDS,
-    lookback_days: int = LOW_SENT_POOL_SKIP_RATE_ALERT_LOOKBACK_DAYS,
-    limit: int = LOW_SENT_POOL_SKIP_RATE_ALERT_LIMIT,
-) -> list[dict]:
-    """Return low_sent_pool memes whose explicit down/skip rate is above threshold.
-
-    This is a shadow guardrail only. It reads historical delivery/reaction rows
-    and intentionally does not update meme status or recommendation eligibility.
-    """
-
+    skip_rate_threshold: float, min_sends: int, lookback_days: int, limit: int
+) -> list[LowSentPoolAlert]:
+    """Shadow guardrail: reads reactions, changes no status or eligibility."""
     query = """
         WITH LOW_SENT_REACTIONS AS (
             SELECT
@@ -258,7 +227,6 @@ async def get_low_sent_pool_skip_rate_alerts(
                 COUNT(*) FILTER (WHERE R.reaction_id = 1) AS likes,
                 COUNT(*) FILTER (WHERE R.reaction_id = 2) AS skips,
                 COUNT(*) FILTER (WHERE R.reaction_id IS NOT NULL) AS explicit_reactions,
-                MIN(R.sent_at) AS first_sent_at,
                 MAX(R.sent_at) AS last_sent_at
             FROM user_meme_reaction R
             WHERE R.recommended_by = 'low_sent_pool'
@@ -269,7 +237,6 @@ async def get_low_sent_pool_skip_rate_alerts(
             M.id AS meme_id,
             M.status AS meme_status,
             M.meme_source_id,
-            M.published_at,
             MS.type AS source_type,
             MS.status AS source_status,
             CASE
@@ -283,7 +250,6 @@ async def get_low_sent_pool_skip_rate_alerts(
             LSR.likes,
             LSR.skips,
             LSR.explicit_reactions,
-            LSR.first_sent_at,
             LSR.last_sent_at,
             EXTRACT(EPOCH FROM (NOW() - M.published_at)) / 86400.0 AS published_age_days,
             (LSR.likes::float / NULLIF(LSR.explicit_reactions, 0)) AS like_rate,
@@ -311,7 +277,7 @@ async def get_low_sent_pool_skip_rate_alerts(
             meme_id ASC
         LIMIT :limit
     """
-    return await fetch_all(
+    return await fetch_all_as(
         text(query),
         {
             "skip_rate_threshold": skip_rate_threshold,
@@ -319,19 +285,12 @@ async def get_low_sent_pool_skip_rate_alerts(
             "lookback_days": lookback_days,
             "limit": limit,
         },
+        row=LowSentPoolAlert,
     )
 
 
 async def calculate_meme_raw_impressions_stats() -> None:
-    """raw_impr_rank: within-(source, meme type) quartile, 0 = best.
-
-    Ranked by source reaction rate (reactions / views), not views: on 3,622 memes
-    from 97 sources (2026-10-31) the views quartile predicted our like rate at
-    Spearman +0.02, the reaction-rate percentile at +0.22 [0.18, 0.27]
-    (top vs bottom quintile like rate 0.44 vs 0.35). Rows without reactions
-    (VK, old TG rows, reactions disabled) get their own quartiles by views, so
-    old memes are not pushed below every newly rated one.
-    """
+    """raw_impr_rank: quartile within (source, meme type) by source reaction rate, 0 = best."""
     insert_query = """
         WITH MEME_RAW_IMPRESSIONS AS (
             SELECT
@@ -370,17 +329,12 @@ async def calculate_meme_raw_impressions_stats() -> None:
 
 
 async def reconcile_meme_stats_ranking_columns() -> None:
-    """Repair meme_stats copies of meme columns that the sync triggers missed.
-
-    A meme updated while its first meme_stats row is being inserted by another
-    transaction keeps the pre-update values in the copy; this rewrites only such rows.
-    """
+    """Repairs meme_stats copies of meme columns that the sync triggers missed."""
     await execute(text("SELECT refresh_meme_stats_ranking_columns(NULL)"))
 
 
-async def calculate_meme_invited_count():
-    # ruff: noqa: W605
-    # Counts non-self bot starts from in-bot share links (m_{user_id}_{meme_id})
+async def calculate_meme_invited_count() -> None:
+    """Non-self bot starts from in-bot share links (m_{user_id}_{meme_id})."""
     insert_query = """
         WITH PARSED_SHARE_CLICKS AS (
             SELECT
@@ -435,11 +389,7 @@ async def calculate_meme_invited_count():
 
 
 async def calculate_meme_share_weight() -> None:
-    """How likely a meme is to be sent to a friend; feed engines multiply their score by it.
-
-    forward rate of the source post: 0.8 (lowest fifth) to 1.2 (highest), 1 when unknown
-    * 1 + ln(1 + people who pressed Share or came through the meme's share link)
-    """
+    """How likely a meme is to be sent to a friend; feed engines multiply their score by it."""
     query = r"""
         WITH PEOPLE AS (
             SELECT

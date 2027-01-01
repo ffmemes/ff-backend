@@ -1,115 +1,65 @@
-from typing import Any
-
 from prefect import flow, get_run_logger
 
 from src.flows.hooks import notify_telegram_on_failure
 from src.storage import ads
-from src.storage.constants import MemeStatus
+from src.storage.constants import MemeSourceType, MemeStatus
 from src.storage.deduplication import (
+    PendingMeme,
     deduplicate_pending_meme,
     sweep_file_id_duplicates,
 )
-from src.storage.etl import (
-    etl_memes_from_raw_telegram_posts,
-    etl_memes_from_raw_vk_posts,
-)
+from src.storage.etl import UnloadedMeme, create_memes_from_posts, get_unloaded_memes
 from src.storage.meme_status import promote_if_ready, set_meme_status
-from src.storage.service import (
-    get_pending_memes,
-    get_unloaded_tg_memes,
-    get_unloaded_vk_memes,
-    update_meme,
-)
-from src.storage.upload import (
-    download_meme_content_file,
-    upload_meme_content_to_tg,
-)
+from src.storage.service import get_pending_memes, update_meme
+from src.storage.upload import download_meme_content_file, upload_meme_content_to_tg
 from src.storage.watermark import add_watermark_to_meme_content
 
+RUSSIAN_LETTERS = set("йцукенгшщзхъёфывапролджэячсмитьбю")
+MAX_CONSECUTIVE_FAILURES = 5
 
-async def analyse_meme_caption(meme: dict[str, Any]) -> None:
-    if meme["caption"] is None:
+
+async def analyse_meme_caption(meme: PendingMeme) -> None:
+    caption = meme["caption"]
+    if caption is None:
         return
-
-    if ads.text_is_adverisement(meme["caption"]):
+    if ads.text_is_adverisement(caption):
         await set_meme_status(meme["id"], MemeStatus.AD)
         return
-
-    new_caption = ads.filter_caption(meme["caption"])
-    if new_caption != meme["caption"]:
-        await update_meme(meme["id"], caption=new_caption)
-
-    if meme["language_code"] == "en":
-        _ru_chars = set("йцукенгшщзхъёфывапролджэячсмитьбю")
-        if len(set(meme["caption"]) & _ru_chars) > 0:
-            await update_meme(meme["id"], language_code="ru")
-            return
+    if ads.has_mention(caption):
+        await update_meme(meme["id"], caption=None)
+    if meme["language_code"] == "en" and RUSSIAN_LETTERS.intersection(caption):
+        await update_meme(meme["id"], language_code="ru")
 
 
-async def upload_meme_to_telegram(
-    meme: dict[str, Any],
-) -> dict[str, Any] | None:
-    logger = get_run_logger()
-
-    logger.info(f"Downloading meme {meme['id']} content file.")
-    meme_original_content = await download_meme_content_file(meme["content_url"])
-    if meme_original_content is None:
-        logger.warning(f"Can't download {meme['id']}/{meme['type']} content")
+async def upload_meme_to_telegram(meme: UnloadedMeme) -> bool:
+    original = await download_meme_content_file(meme["content_url"])
+    if original is None:
         await set_meme_status(meme["id"], MemeStatus.BROKEN_CONTENT_LINK)
-        return None
-
-    watermarked_meme_content = add_watermark_to_meme_content(meme_original_content, meme["type"])
-    if watermarked_meme_content is None:
-        logger.warning(f"Can't add watermark to {meme['id']}/{meme['type']} content")
-        return None
-
-    meme_result = await upload_meme_content_to_tg(meme, watermarked_meme_content)
-    if meme_result is None:
-        logger.warning(f"Can't upload {meme['id']}/{meme['type']} content to Telegram")
-        return None
-
-    return meme_result
+        return False
+    watermarked = add_watermark_to_meme_content(original, meme["type"])
+    if watermarked is None:
+        return False
+    return await upload_meme_content_to_tg(meme["id"], meme["type"], watermarked) is not None
 
 
-async def _process_unloaded_memes(
-    unloaded_memes: list[dict[str, Any]],
-    source_name: str,
-) -> None:
-    """Shared pipeline: download, watermark, upload to TG storage.
-
-    Resilient per-meme: a single download/upload failure doesn't kill the batch.
-    Stops early if too many consecutive failures (likely systemic issue).
-    """
+async def _load_memes(source_type: MemeSourceType, meme_source_id: int | None = None) -> None:
+    """Turn raw posts into memes and store their files; a row of failures stops the batch."""
     logger = get_run_logger()
-    total = len(unloaded_memes)
-    logger.info(f"Processing {total} unloaded {source_name} memes.")
-
-    ok_count = 0
-    fail_count = 0
-    consecutive_fails = 0
-
-    for i, unloaded_meme in enumerate(unloaded_memes):
+    await create_memes_from_posts(source_type, meme_source_id)
+    memes = await get_unloaded_memes(source_type, meme_source_id)
+    uploaded = failures_in_a_row = 0
+    for meme in memes:
         try:
-            meme = await upload_meme_to_telegram(unloaded_meme)
-        except Exception as e:
-            logger.warning(f"Meme {unloaded_meme['id']}: upload error: {e}")
-            meme = None
-
-        if not meme:
-            fail_count += 1
-            consecutive_fails += 1
-            if consecutive_fails >= 5:
-                logger.error(
-                    f"5 consecutive failures — stopping batch. "
-                    f"Processed {i + 1}/{total}, {ok_count} ok, {fail_count} failed."
-                )
-                break
-            continue
-
-        ok_count += 1
-        consecutive_fails = 0
-
-    logger.info(f"Batch done: {ok_count} uploaded, {fail_count} failed out of {total}.")
+            stored = await upload_meme_to_telegram(meme)
+        except Exception:
+            logger.warning("Meme %s: upload error", meme["id"], exc_info=True)
+            stored = False
+        uploaded += stored
+        failures_in_a_row = 0 if stored else failures_in_a_row + 1
+        if failures_in_a_row == MAX_CONSECUTIVE_FAILURES:
+            logger.error("%s consecutive failures, stopping the batch", failures_in_a_row)
+            break
+    logger.info("Uploaded %s of %s %s memes", uploaded, len(memes), source_type.value)
 
 
 @flow(
@@ -123,25 +73,12 @@ async def _process_unloaded_memes(
     on_failure=[notify_telegram_on_failure],
 )
 async def tg_meme_pipeline() -> None:
-    logger = get_run_logger()
-    logger.info("ETLing memes from 'meme_raw_telegram' table.")
-    await etl_memes_from_raw_telegram_posts()
-
-    unloaded_memes = await get_unloaded_tg_memes(limit=100)
-    await _process_unloaded_memes(unloaded_memes, "Telegram")
+    await _load_memes(MemeSourceType.TELEGRAM)
 
 
-async def process_cached_telegram_source(meme_source_id: int, limit: int = 100) -> None:
-    """Process cached raw Telegram posts for one just-enabled source."""
-    await etl_memes_from_raw_telegram_posts([meme_source_id], fresh_only=False)
-    unloaded_memes = await get_unloaded_tg_memes(
-        limit=limit,
-        meme_source_ids=[meme_source_id],
-        fresh_only=False,
-    )
-    await _process_unloaded_memes(unloaded_memes, "prepared Telegram source")
-    # Run the same finalization path as scheduled pipelines so dedup logic
-    # (file_id exact + OCR fuzzy) is applied before memes become publishable.
+async def process_cached_telegram_source(meme_source_id: int) -> None:
+    """Show the stored posts of a source that was just enabled."""
+    await _load_memes(MemeSourceType.TELEGRAM, meme_source_id)
     await final_meme_pipeline()
 
 
@@ -155,12 +92,7 @@ async def process_cached_telegram_source(meme_source_id: int, limit: int = 100) 
     on_failure=[notify_telegram_on_failure],
 )
 async def vk_meme_pipeline() -> None:
-    logger = get_run_logger()
-    logger.info("ETLing memes from 'meme_raw_vk' table.")
-    await etl_memes_from_raw_vk_posts()
-
-    unloaded_memes = await get_unloaded_vk_memes(limit=100)
-    await _process_unloaded_memes(unloaded_memes, "VK")
+    await _load_memes(MemeSourceType.VK)
 
 
 @flow(
@@ -171,25 +103,16 @@ async def vk_meme_pipeline() -> None:
     on_failure=[notify_telegram_on_failure],
 )
 async def final_meme_pipeline() -> None:
+    """Memes go one by one, so the second copy in the same batch finds the first."""
     logger = get_run_logger()
-
     memes = await get_pending_memes()
-    logger.info(f"Final meme pipeline has {len(memes)} pending memes.")
-
+    logger.info("Final meme pipeline has %s pending memes.", len(memes))
     for meme in memes:
         await analyse_meme_caption(meme)
-
-        result = await deduplicate_pending_meme(meme)
-        if result.duplicate_found:
-            logger.info(
-                "Meme %s resolved as %s duplicate of %s before ok promotion.",
-                result.meme_id,
-                result.reason,
-                result.duplicate_of,
-            )
-        # One by one, so the second copy in the same batch finds the first.
+        merge = await deduplicate_pending_meme(meme)
+        if merge is not None:
+            logger.info("Duplicate before promotion: %s", merge)
         await promote_if_ready(meme["id"])
-
-    file_id_duplicates = await sweep_file_id_duplicates()
-    if file_id_duplicates["resolved"]:
-        logger.info("Resolved file_id duplicates: %s", file_id_duplicates)
+    merges = await sweep_file_id_duplicates()
+    if merges:
+        logger.info("Duplicates by file_id: %s", merges)

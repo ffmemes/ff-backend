@@ -19,7 +19,7 @@
 
 ### Broadcast HQ meme pick — SHIPPING
 **What:** retention pushes pick affinity×LR meme (`broadcast_reengagement_hq`) vs queue fallback.
-**SQL:** `docs/analyst/broadcast-reengagement.sql`. Kill switch `BROADCAST_HIGH_QUALITY_PICK_ENABLED`.
+**SQL:** `docs/analyst/broadcast-reengagement.sql`.
 
 ### Per-engine session continuation rate (dashboard)
 **What:** SQL/readout for % of times a user continues scrolling after a meme from each `recommended_by` engine.
@@ -34,7 +34,7 @@
 
 ### ~~Align VK ETL guards with TG~~ — SHIPPED
 **What:** VK ETL `parsing_enabled` + top-view gate; unload broken-link retry; parse auto-snooze (same as TG).
-**Files:** `src/storage/etl.py`, `src/storage/service.py`, `src/flows/parsers/vk.py`
+**Files:** `src/storage/etl.py`, `src/storage/service.py`, `src/storage/source_parsing.py`
 **Tests:** `tests/storage/test_vk_etl_parity.py`
 
 ### Auto-discover sources from forwards
@@ -53,7 +53,7 @@
 
 ### Language list SSOT
 **What:** One registry for meme languages (feed / upload / source admin currently diverge).
-**Files:** `handlers/language.py`, `handlers/upload/constants.py`, `senders/keyboards.py`
+**Files:** `handlers/language.py`, `handlers/upload/service.py`, `senders/keyboards.py`
 
 ### Drop or wire orphan tables
 **What:** `user_wrapped` (Redis-only wrapped today); inventory `meme_raw_ig` then freeze or drop.
@@ -67,7 +67,7 @@
 
 ### PTB handler layout pass
 **What:** Clearer **регистратор Telegram-хендлеров** boundaries as moderator features grow.
-**Files:** `src/tgbot/app.py`, `handlers/moderator/registry.py`
+**Files:** `src/tgbot/app.py`
 
 ## Explicitly not doing right now
 

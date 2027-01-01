@@ -6,11 +6,11 @@ from sqlalchemy import select
 
 from src.database import engine, meme
 from src.storage.constants import MemeStatus
-from src.storage.etl import create_new_memes
 from src.storage.meme_status import (
     move_locked_meme,
     move_source_memes,
     promote_if_ready,
+    retry_broken_memes,
     set_meme_status,
 )
 from src.tgbot.handlers.upload.service import get_meme_id_by_upload_id
@@ -45,7 +45,7 @@ async def stored():
 )
 async def test_broken_memes_are_retried_except_instagram(add_meme, source_type, expected):
     await add_meme("broken_content_link", source_type)
-    await create_new_memes([], [])
+    await retry_broken_memes()
     assert (await stored()).status == expected
 
 
@@ -81,7 +81,7 @@ async def test_only_a_new_meme_with_a_file_is_promoted(add_meme, status, file_id
     assert (await stored()).status == expected
 
 
-@pytest.mark.parametrize(("allowed", "moved"), [({"ok"}, True), ({"created"}, False), (None, True)])
+@pytest.mark.parametrize(("allowed", "moved"), [({"ok"}, True), ({"created"}, False)])
 async def test_locked_meme_moves_only_from_an_allowed_status(add_meme, allowed, moved):
     await add_meme("ok")
     async with engine.begin() as conn:

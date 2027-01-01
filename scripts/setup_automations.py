@@ -8,13 +8,15 @@ Idempotent — deletes and recreates all ff:* automations.
 
 import asyncio
 import sys
+from dataclasses import dataclass
 from datetime import timedelta
+from uuid import UUID
 
 from prefect.automations import Automation, EventTrigger, Posture
 from prefect.client.orchestration import get_client
 from prefect.events.actions import PauseDeployment, RunDeployment
+from prefect.exceptions import ObjectNotFound
 
-# Full deployment names: "flow_name/deployment_name"
 DEPLOYMENT_NAMES = {
     "parse_tg": "Parse Telegram Channels/Parse Telegram Sources",
     "parse_vk": "Parse VK Groups/Parse VK Sources",
@@ -23,183 +25,97 @@ DEPLOYMENT_NAMES = {
     "final_pipeline": "Final Memes Pipeline/Final Meme Pipeline",
     "stats_meme": "Calculate meme_stats/Calculate meme_stats",
     "stats_user": "Calculate user_stats/Calculate user_stats",
-    "stats_source": "Calculate meme_source_stats/Calculate meme_source_stats",
-    "stats_ums": "Calculate user_meme_source_stats/Calculate user_meme_source_stats",
     "describe": "Describe Memes (OpenRouter Vision)/Describe Memes (OpenRouter)",
 }
 
 PREFIX = "ff:"
+COMPLETED = frozenset({"prefect.flow-run.Completed"})
+FAILED = frozenset(
+    {"prefect.flow-run.Failed", "prefect.flow-run.TimedOut", "prefect.flow-run.Crashed"}
+)
 
 
-async def resolve_deployment_ids() -> dict[str, str]:
-    """Look up deployment UUIDs by name."""
-    ids = {}
-    async with get_client() as client:
-        for key, name in DEPLOYMENT_NAMES.items():
-            try:
-                dep = await client.read_deployment_by_name(name)
-                ids[key] = dep.id
-                print(f"  + {key}: {dep.id}")
-            except Exception as e:
-                print(f"  - {key} ({name}): {e}")
-    return ids
+@dataclass(frozen=True, slots=True)
+class Rule:
+    """When `watch` emits `events` (or, proactive, fails to), act on the `target` deployment."""
+
+    name: str
+    description: str
+    watch: str
+    target: str
+    within_minutes: int = 0
+    threshold: int = 1
+    posture: Posture = Posture.Reactive
+    events: frozenset[str] = COMPLETED
+    action: type[RunDeployment] | type[PauseDeployment] = RunDeployment
 
 
-async def delete_existing_automations():
-    """Delete all automations with our prefix."""
-    async with get_client() as client:
-        automations = await client.read_automations()
-        count = 0
-        for auto in automations:
-            if auto.name.startswith(PREFIX):
-                await client.delete_automation(auto.id)
-                print(f"  Deleted: {auto.name}")
-                count += 1
-        if count == 0:
-            print("  (none found)")
+def chain(source: str, target: str, name: str, description: str) -> Rule:
+    return Rule(f"chain:{source}->{name}", description, source, target)
 
 
-def _deployment_trigger(
-    deployment_id,
-    event: str | set[str],
-    posture=Posture.Reactive,
-    threshold=1,
-    within_minutes=0,
-) -> EventTrigger:
-    expect = event if isinstance(event, set) else {event}
-    return EventTrigger(
-        posture=posture,
-        expect=expect,
-        match_related={
-            "prefect.resource.id": f"prefect.deployment.{deployment_id}",
-            "prefect.resource.role": "deployment",
-        },
-        threshold=threshold,
-        within=timedelta(minutes=within_minutes),
+def monitor(key: str, minutes: int, description: str) -> Rule:
+    return Rule(f"monitor:{key}", description, key, key, minutes, posture=Posture.Proactive)
+
+
+def circuit(key: str, minutes: int, description: str) -> Rule:
+    return Rule(
+        f"circuit:{key}", description, key, key, minutes, 3, events=FAILED, action=PauseDeployment
     )
 
 
-async def create_automations(ids: dict):
-    """Create all automations."""
-    created = []
-
-    # ── Flow chaining: parser -> pipeline ──
-    chains = [
-        ("parse_tg", "tg_pipeline", "TG parser -> TG pipeline"),
-        ("parse_vk", "vk_pipeline", "VK parser -> VK pipeline"),
-    ]
-    for source, target, desc in chains:
-        if source in ids and target in ids:
-            auto = Automation(
-                name=f"{PREFIX}chain:{source}->{target}",
-                description=desc,
-                trigger=_deployment_trigger(ids[source], "prefect.flow-run.Completed"),
-                actions=[RunDeployment(deployment_id=ids[target])],
-            )
-            await auto.acreate()
-            created.append(auto.name)
-
-    # ── Flow chaining: pipeline -> final_pipeline ──
-    for pipeline_key in ("tg_pipeline", "vk_pipeline"):
-        if pipeline_key in ids and "final_pipeline" in ids:
-            auto = Automation(
-                name=f"{PREFIX}chain:{pipeline_key}->final",
-                description=f"{pipeline_key} -> final pipeline",
-                trigger=_deployment_trigger(ids[pipeline_key], "prefect.flow-run.Completed"),
-                actions=[RunDeployment(deployment_id=ids["final_pipeline"])],
-            )
-            await auto.acreate()
-            created.append(auto.name)
-
-    # ── Proactive monitors (replace watchdog) ──
-    # If a flow hasn't completed within its expected window, re-trigger it.
-    monitors = [
-        ("stats_meme", 75, "meme_stats not completed in 75 min"),
-        ("stats_user", 75, "user_stats not completed in 75 min"),
-        ("parse_tg", 120, "TG parser not completed in 2 hours"),
-    ]
-    for dep_key, minutes, desc in monitors:
-        if dep_key in ids:
-            auto = Automation(
-                name=f"{PREFIX}monitor:{dep_key}",
-                description=f"Auto-retrigger: {desc}",
-                trigger=_deployment_trigger(
-                    ids[dep_key],
-                    "prefect.flow-run.Completed",
-                    posture=Posture.Proactive,
-                    within_minutes=minutes,
-                ),
-                actions=[RunDeployment(deployment_id=ids[dep_key])],
-            )
-            await auto.acreate()
-            created.append(auto.name)
-
-    # ── Safety net: final pipeline not completed in 3h ──
-    if "final_pipeline" in ids:
-        auto = Automation(
-            name=f"{PREFIX}monitor:final_pipeline",
-            description="Safety net: final pipeline not completed in 3 hours",
-            trigger=_deployment_trigger(
-                ids["final_pipeline"],
-                "prefect.flow-run.Completed",
-                posture=Posture.Proactive,
-                within_minutes=180,
-            ),
-            actions=[RunDeployment(deployment_id=ids["final_pipeline"])],
-        )
-        await auto.acreate()
-        created.append(auto.name)
-
-    # ── Circuit breakers: pause deployment after repeated failures ──
-    # Match Failed, TimedOut, and Crashed — all are terminal failure states.
-    # Previously only matched Failed, so timeouts never triggered the breaker.
-    circuit_failure_events = {
-        "prefect.flow-run.Failed",
-        "prefect.flow-run.TimedOut",
-        "prefect.flow-run.Crashed",
-    }
-    circuits = [
-        ("parse_tg", 3, 30, "Pause TG parser after 3 failures in 30 min"),
-        ("parse_vk", 3, 30, "Pause VK parser after 3 failures in 30 min"),
-        ("describe", 3, 60, "Pause describe_memes after 3 failures in 1h"),
-    ]
-    for dep_key, failures, minutes, desc in circuits:
-        if dep_key in ids:
-            auto = Automation(
-                name=f"{PREFIX}circuit:{dep_key}",
-                description=desc,
-                trigger=_deployment_trigger(
-                    ids[dep_key],
-                    circuit_failure_events,
-                    threshold=failures,
-                    within_minutes=minutes,
-                ),
-                actions=[PauseDeployment(deployment_id=ids[dep_key])],
-            )
-            await auto.acreate()
-            created.append(auto.name)
-
-    for name in created:
-        print(f"  Created: {name}")
-
-    print(f"\nTotal: {len(created)} automations created.")
+RULES = (
+    chain("parse_tg", "tg_pipeline", "tg_pipeline", "TG parser -> TG pipeline"),
+    chain("parse_vk", "vk_pipeline", "vk_pipeline", "VK parser -> VK pipeline"),
+    chain("tg_pipeline", "final_pipeline", "final", "tg_pipeline -> final pipeline"),
+    chain("vk_pipeline", "final_pipeline", "final", "vk_pipeline -> final pipeline"),
+    monitor("stats_meme", 75, "Auto-retrigger: meme_stats not completed in 75 min"),
+    monitor("stats_user", 75, "Auto-retrigger: user_stats not completed in 75 min"),
+    monitor("parse_tg", 120, "Auto-retrigger: TG parser not completed in 2 hours"),
+    monitor("final_pipeline", 180, "Safety net: final pipeline not completed in 3 hours"),
+    circuit("parse_tg", 30, "Pause TG parser after 3 failures in 30 min"),
+    circuit("parse_vk", 30, "Pause VK parser after 3 failures in 30 min"),
+    circuit("describe", 60, "Pause describe_memes after 3 failures in 1h"),
+)
 
 
-async def main():
-    print("Step 1: Deleting existing ff:* automations...")
-    await delete_existing_automations()
+def automation(rule: Rule, ids: dict[str, UUID]) -> Automation:
+    return Automation(
+        name=f"{PREFIX}{rule.name}",
+        description=rule.description,
+        trigger=EventTrigger(
+            posture=rule.posture,
+            expect=set(rule.events),
+            match_related={
+                "prefect.resource.id": f"prefect.deployment.{ids[rule.watch]}",
+                "prefect.resource.role": "deployment",
+            },
+            threshold=rule.threshold,
+            within=timedelta(minutes=rule.within_minutes),
+        ),
+        actions=[rule.action(deployment_id=ids[rule.target])],
+    )
 
-    print("\nStep 2: Resolving deployment IDs...")
-    ids = await resolve_deployment_ids()
 
+async def main() -> None:
+    ids: dict[str, UUID] = {}
+    async with get_client() as client:
+        for old in await client.read_automations():
+            if old.name.startswith(PREFIX):
+                await client.delete_automation(old.id)
+                print(f"Deleted: {old.name}")
+        for key, name in DEPLOYMENT_NAMES.items():
+            try:
+                ids[key] = (await client.read_deployment_by_name(name)).id
+            except ObjectNotFound:
+                print(f"No deployment: {name}")
     if not ids:
-        print("\nERROR: No deployments found. Start serve_flows.py first.")
-        sys.exit(1)
+        sys.exit("ERROR: No deployments found. Start serve_flows.py first.")
 
-    print(f"\nStep 3: Creating automations ({len(ids)} deployments found)...")
-    await create_automations(ids)
-
-    print("\nDone! Automations are active.")
+    for rule in RULES:
+        if rule.watch in ids and rule.target in ids:
+            await automation(rule, ids).acreate()
+            print(f"Created: {PREFIX}{rule.name}")
 
 
 if __name__ == "__main__":

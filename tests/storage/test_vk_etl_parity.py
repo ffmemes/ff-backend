@@ -5,20 +5,19 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from src.database import engine, fetch_one, meme, meme_raw_vk, meme_source
-from src.storage import etl as vk_etl
+from src.storage import source_parsing
 from src.storage.constants import MemeSourceStatus, MemeSourceType
 from src.storage.etl import (
-    create_new_memes,
-    etl_memes_from_raw_vk_posts,
+    create_memes_from_posts,
+    get_unloaded_memes,
     insert_parsed_posts_from_vk,
 )
 from src.storage.parsers.schemas import VkGroupPostParsingResult
-from src.storage.service import get_unloaded_vk_memes
-from tests.factories import TEST_ID_START, cleanup_test_data, create_meme, create_meme_source
+from tests.factories import TEST_ID_START, cleanup_test_data, create_meme_source
 
 IN_MODERATION_SOURCE_ID = TEST_ID_START + 3100
 ENABLED_SOURCE_ID = TEST_ID_START + 3101
@@ -66,28 +65,6 @@ async def conn():
 
 
 @pytest.mark.asyncio
-async def test_vk_etl_sql_requires_parsing_enabled(monkeypatch):
-    captured = []
-
-    async def fake_fetch_all(query, params=None):
-        captured.append((str(query), params))
-        return []
-
-    async def fake_create_new_memes(transformed, missing):
-        return None
-
-    monkeypatch.setattr(vk_etl, "fetch_all", fake_fetch_all)
-    monkeypatch.setattr(vk_etl, "create_new_memes", fake_create_new_memes)
-
-    await etl_memes_from_raw_vk_posts(fresh_only=True)
-
-    transform_sql, transform_params = captured[0]
-    assert "MS.status = 'parsing_enabled'" in transform_sql
-    assert "top_viewed_recent_posts" in transform_sql
-    assert transform_params["fresh_only"] is True
-
-
-@pytest.mark.asyncio
 async def test_vk_etl_skips_in_moderation_source(conn: AsyncConnection):
     await create_meme_source(
         conn,
@@ -102,7 +79,7 @@ async def test_vk_etl_skips_in_moderation_source(conn: AsyncConnection):
         IN_MODERATION_SOURCE_ID,
         [_vk_post(IN_MODERATION_SOURCE_ID, "5001")],
     )
-    await etl_memes_from_raw_vk_posts()
+    await create_memes_from_posts(MemeSourceType.VK)
 
     row = await fetch_one(
         select(func.count().label("n"))
@@ -127,7 +104,7 @@ async def test_vk_etl_processes_enabled_source(conn: AsyncConnection):
         ENABLED_SOURCE_ID,
         [_vk_post(ENABLED_SOURCE_ID, "5002", views=200)],
     )
-    await etl_memes_from_raw_vk_posts()
+    await create_memes_from_posts(MemeSourceType.VK)
 
     created = await fetch_one(select(meme).where(meme.c.meme_source_id == ENABLED_SOURCE_ID))
     assert created is not None
@@ -161,7 +138,7 @@ async def test_vk_etl_promotes_top_five_views_from_latest_ten(conn: AsyncConnect
         _vk_post(TOP_VIEWED_SOURCE_ID, "6012", views=500, date=base + timedelta(minutes=11)),
     ]
     await insert_parsed_posts_from_vk(TOP_VIEWED_SOURCE_ID, posts)
-    await etl_memes_from_raw_vk_posts([TOP_VIEWED_SOURCE_ID], fresh_only=False)
+    await create_memes_from_posts(MemeSourceType.VK, TOP_VIEWED_SOURCE_ID)
 
     created = await fetch_one(
         select(func.count().label("n"))
@@ -185,74 +162,91 @@ async def test_vk_etl_promotes_top_five_views_from_latest_ten(conn: AsyncConnect
 
 
 @pytest.mark.asyncio
-async def test_get_unloaded_vk_requires_parsing_enabled(monkeypatch):
-    captured = []
+async def test_unloaded_vk_memes_need_an_enabled_source(conn: AsyncConnection):
+    await create_meme_source(
+        conn,
+        id=ENABLED_SOURCE_ID,
+        type=MemeSourceType.VK.value,
+        url=f"https://vk.com/club{ENABLED_SOURCE_ID}",
+        status=MemeSourceStatus.PARSING_ENABLED.value,
+    )
+    await conn.commit()
+    await insert_parsed_posts_from_vk(ENABLED_SOURCE_ID, [_vk_post(ENABLED_SOURCE_ID, "7001")])
+    await create_memes_from_posts(MemeSourceType.VK)
 
-    async def fake_fetch_all(query, params=None):
-        captured.append((str(query), params))
-        return []
+    async def unloaded_urls() -> list[str]:
+        return [row["content_url"] for row in await get_unloaded_memes(MemeSourceType.VK)]
 
-    monkeypatch.setattr("src.storage.service.fetch_all", fake_fetch_all)
-    await get_unloaded_vk_memes(limit=10)
-
-    sql, params = captured[0]
-    assert "parsing_enabled" in sql
-    assert "broken_content_link" in sql
-    assert params["fresh_only"] is True
+    assert await unloaded_urls() == ["https://example.com/vk_7001.jpg"]
+    await conn.execute(
+        update(meme)
+        .where(meme.c.meme_source_id == ENABLED_SOURCE_ID)
+        .values(telegram_file_id="stored", status="ok")
+    )
+    await conn.commit()
+    assert await unloaded_urls() == []
+    await conn.execute(
+        update(meme)
+        .where(meme.c.meme_source_id == ENABLED_SOURCE_ID)
+        .values(status="broken_content_link")
+    )
+    await conn.commit()
+    assert await unloaded_urls() == ["https://example.com/vk_7001.jpg"]
+    await conn.execute(
+        update(meme_source)
+        .where(meme_source.c.id == ENABLED_SOURCE_ID)
+        .values(status="parsing_disabled")
+    )
+    await conn.commit()
+    assert await unloaded_urls() == []
 
 
 @pytest.mark.asyncio
 async def test_parse_vk_source_calls_auto_snooze(monkeypatch):
-    from src.flows.parsers import vk as vk_flow
-
     posts = [_vk_post(1, "1")]
-    scraper = AsyncMock()
-    scraper.get_items = AsyncMock(return_value=posts)
-    monkeypatch.setattr(vk_flow, "VkGroupScraper", lambda url: scraper)
-    monkeypatch.setattr(vk_flow, "insert_parsed_posts_from_vk", AsyncMock())
-    monkeypatch.setattr(vk_flow, "update_meme_source", AsyncMock())
-    monkeypatch.setattr(vk_flow, "maybe_auto_snooze_source", AsyncMock(return_value=None))
-    monkeypatch.setattr(vk_flow, "get_run_logger", lambda: MagicMock())
-    monkeypatch.setattr(vk_flow.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(source_parsing, "fetch_vk_posts", AsyncMock(return_value=posts))
+    monkeypatch.setattr(source_parsing, "insert_parsed_posts_from_vk", AsyncMock())
+    monkeypatch.setattr(source_parsing, "update_meme_source", AsyncMock())
+    monkeypatch.setattr(source_parsing, "maybe_auto_snooze_source", AsyncMock(return_value=None))
+    monkeypatch.setattr(source_parsing, "get_run_logger", MagicMock)
+    monkeypatch.setattr(source_parsing.asyncio, "sleep", AsyncMock())
 
-    # prefect flow wrapper — call underlying function if needed
-    fn = getattr(vk_flow.parse_vk_source, "fn", vk_flow.parse_vk_source)
-    await fn(42, "https://vk.com/club42", nposts=5)
+    await source_parsing.parse_vk_source.fn(42, "https://vk.com/club42", nposts=5)
 
-    vk_flow.maybe_auto_snooze_source.assert_awaited_once_with(42, 1)
-    vk_flow.insert_parsed_posts_from_vk.assert_awaited_once()
+    source_parsing.maybe_auto_snooze_source.assert_awaited_once_with(42, 1)
+    source_parsing.insert_parsed_posts_from_vk.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_etl_keeps_corrected_caption_and_language(conn: AsyncConnection):
     """The parser sees a post for a day; it used to put the raw caption and language back."""
-    await create_meme_source(conn, id=ENABLED_SOURCE_ID, language_code="ru")
-    known = await create_meme(
-        conn, id=TEST_ID_START + 3110, meme_source_id=ENABLED_SOURCE_ID, language_code="en"
+    await create_meme_source(
+        conn,
+        id=ENABLED_SOURCE_ID,
+        type=MemeSourceType.VK.value,
+        language_code="ru",
+        status=MemeSourceStatus.PARSING_ENABLED.value,
     )
     await conn.commit()
-    post = {
-        "meme_source_id": ENABLED_SOURCE_ID,
-        "caption": "me_irl @other_channel",
-        "status": "created",
-        "type": "image",
-        "language_code": "ru",
-        "published_at": datetime.utcnow(),
-    }
-    new_raw_id = TEST_ID_START + 3111
-    missing = [{"meme_source_id": ENABLED_SOURCE_ID, "raw_meme_id": new_raw_id}]
-
-    await create_new_memes(
-        [{**post, "raw_meme_id": known["raw_meme_id"]}, {**post, "raw_meme_id": new_raw_id}],
-        missing,
+    posts = [_vk_post(ENABLED_SOURCE_ID, "7101"), _vk_post(ENABLED_SOURCE_ID, "7102")]
+    await insert_parsed_posts_from_vk(ENABLED_SOURCE_ID, posts[:1])
+    await create_memes_from_posts(MemeSourceType.VK)
+    await conn.execute(
+        update(meme)
+        .where(meme.c.meme_source_id == ENABLED_SOURCE_ID)
+        .values(language_code="en", caption=None)
     )
+    await conn.commit()
+
+    await insert_parsed_posts_from_vk(ENABLED_SOURCE_ID, posts)
+    await create_memes_from_posts(MemeSourceType.VK)
 
     rows = await conn.execute(
-        select(meme.c.raw_meme_id, meme.c.language_code, meme.c.caption).where(
-            meme.c.meme_source_id == ENABLED_SOURCE_ID
-        )
+        select(meme_raw_vk.c.post_id, meme.c.language_code, meme.c.caption)
+        .join(meme_raw_vk, meme_raw_vk.c.id == meme.c.raw_meme_id)
+        .where(meme.c.meme_source_id == ENABLED_SOURCE_ID)
     )
-    assert {row.raw_meme_id: (row.language_code, row.caption) for row in rows} == {
-        known["raw_meme_id"]: ("en", None),
-        new_raw_id: ("ru", "me_irl @other_channel"),
+    assert {row.post_id: (row.language_code, row.caption) for row in rows} == {
+        "7101": ("en", None),
+        "7102": ("ru", "мем"),
     }

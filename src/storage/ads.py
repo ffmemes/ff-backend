@@ -1,5 +1,6 @@
+MAX_MEME_CAPTION_LENGTH = 200
+
 STOP_WORDS = [
-    # Russian ads / promos
     "читать далее",
     "теперь в телеграм",
     "t.me/",
@@ -51,7 +52,6 @@ STOP_WORDS = [
     "узнай подробнее",
     "узнать подробнее",
     "бесплатн",
-    # English ads / movie piracy / NSFW
     "download movie",
     "download film",
     "click here",
@@ -66,33 +66,10 @@ STOP_WORDS = [
 MENTION_WORDS = ["@", "http", "t.me/"]
 
 
-def text_is_adverisement(original_text: str | None) -> bool:
-    if original_text is None:
-        return False
-
+def text_is_adverisement(original_text: str) -> bool:
     text = original_text.lower().strip()
-
-    # memes usually have short captions
-    if len(text) > 200:
-        return True
-
-    for word in STOP_WORDS:
-        if word in text:
-            return True
-
-    return False
+    return len(text) > MAX_MEME_CAPTION_LENGTH or any(word in text for word in STOP_WORDS)
 
 
-def filter_caption(original_text: str | None) -> str | None:
-    """removes links from caption"""
-    if original_text is None:
-        return None
-
-    if text_is_adverisement(original_text):
-        return None
-
-    for mw in MENTION_WORDS:
-        if mw in original_text:
-            return None
-
-    return original_text
+def has_mention(caption: str) -> bool:
+    return any(word in caption for word in MENTION_WORDS)

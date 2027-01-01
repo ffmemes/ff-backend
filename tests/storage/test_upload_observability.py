@@ -14,7 +14,7 @@ async def test_upload_meme_content_bad_request_captures_sentry_context(monkeypat
     set_status = AsyncMock()
     capture_failure = Mock()
 
-    monkeypatch.setattr(upload, "_upload_meme_content_to_tg", store_upload)
+    monkeypatch.setattr(upload, "_store", store_upload)
     monkeypatch.setattr(upload, "set_meme_status", set_status)
     monkeypatch.setattr(upload, "capture_telegram_storage_upload_failure", capture_failure)
     monkeypatch.setattr(upload.asyncio, "sleep", AsyncMock())
@@ -23,17 +23,14 @@ async def test_upload_meme_content_bad_request_captures_sentry_context(monkeypat
     context = {"user_upload": {"upload_id": 202, "user_id": 303}}
 
     result = await upload.upload_meme_content_to_tg(
-        meme,
+        101,
+        MemeType.IMAGE,
         b"image-bytes",
         observability_context=context,
     )
 
     assert result is None
-    store_upload.assert_awaited_once_with(
-        meme_id=101,
-        meme_type=MemeType.IMAGE,
-        content=b"image-bytes",
-    )
+    store_upload.assert_awaited_once_with(101, MemeType.IMAGE, b"image-bytes")
     set_status.assert_awaited_once_with(101, MemeStatus.BROKEN_CONTENT_LINK)
     capture_failure.assert_called_once_with(
         meme,

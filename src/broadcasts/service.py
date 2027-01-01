@@ -1,108 +1,96 @@
 import asyncio
 import hashlib
 import logging
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
+from typing import Literal, TypedDict
 
 from sqlalchemy import text
 from telegram.error import BadRequest, Forbidden, RetryAfter
 
-from src.database import fetch_all
+from src.database import fetch_all, fetch_all_as
+from src.recommendations import broadcast_pick
 from src.redis import redis_client
 from src.tgbot.bot import bot
-from src.tgbot.service import assign_experiment, mark_user_blocked
+from src.tgbot.repo.experiments import assign_experiment
+from src.tgbot.senders import meme as meme_sender
+from src.tgbot.user_info import mark_user_blocked
 
 logger = logging.getLogger(__name__)
 
-
-# Lifetime taps (likes + skips). Below this line a push to someone who left costs
-# more blocks than it brings active days: docs/analyst/research/2026-12-23-touchpoints.
 HEAVY_USER_MIN_TAPS = 100
 
+Outcome = Literal["sent", "blocked", "failed", "no_meme", "rate_limited"]
 
-# ── User queries ────────────────────────────────────────
+
+class BroadcastUser(TypedDict):
+    user_id: int
+    language_code: str
+
+
+async def _user_ids(query: str, **params: object) -> list[int]:
+    return [row["user_id"] for row in await fetch_all(text(query), params)]
 
 
 async def get_user_ids_active_minutes_ago(
-    from_minutes_ago: int,
-    to_minutes_ago: int,
-    min_taps: int = 0,
+    from_minutes_ago: int, to_minutes_ago: int, min_taps: int = 0
 ) -> list[int]:
-    assert from_minutes_ago < to_minutes_ago
-    insert_query = f"""
-        SELECT
-            id
-        FROM "user"
-        WHERE 1=1
-            AND blocked_bot_at IS NULL
-            AND type NOT IN ('waitlist', 'blocked_bot')
-            AND last_active_at BETWEEN
-                NOW() - INTERVAL '{to_minutes_ago} MINUTES'
-                AND
-                NOW() - INTERVAL '{from_minutes_ago} MINUTES'
-            -- last_active_at moves without reactions (/start, buttons), so
-            -- anchor the cadence on a real reaction near the step window.
-            AND EXISTS (
-                SELECT 1 FROM user_meme_reaction R
-                WHERE R.user_id = "user".id
-                  AND R.reacted_at >= NOW() - INTERVAL '{to_minutes_ago + 60} MINUTES'
-            )
-            AND COALESCE(
-                (SELECT nlikes + ndislikes FROM user_stats WHERE user_id = "user".id), 0
-            ) >= :min_taps
+    """`last_active_at` also moves on /start and buttons, so a reaction near that time is needed."""
+    query = """
+        SELECT u.id AS user_id
+        FROM "user" u
+        WHERE u.blocked_bot_at IS NULL
+          AND u.type NOT IN ('waitlist', 'blocked_bot')
+          AND u.last_active_at BETWEEN NOW() - :to_minutes_ago * INTERVAL '1 minute'
+                                   AND NOW() - :from_minutes_ago * INTERVAL '1 minute'
+          AND EXISTS (
+              SELECT 1 FROM user_meme_reaction r
+              WHERE r.user_id = u.id
+                AND r.reacted_at >= NOW() - :reacted_minutes_ago * INTERVAL '1 minute'
+          )
+          AND COALESCE(
+              (SELECT nlikes + ndislikes FROM user_stats WHERE user_id = u.id), 0
+          ) >= :min_taps
     """
-    res = await fetch_all(text(insert_query), {"min_taps": min_taps})
-    return [r["id"] for r in res]
-
-
-async def get_push_capped_user_ids(
-    user_ids: list[int], max_per_day: int = 3, min_gap_hours: int = 2
-) -> set[int]:
-    """Users who got max_per_day broadcast pushes in 24h or one within min_gap_hours.
-
-    Reacting to a push moves last_active_at, so without a cap the 15m step
-    re-fires after every reacted push (heavy users got up to 20 a day).
-    """
-    if not user_ids:
-        return set()
-    rows = await fetch_all(
-        text(
-            """
-            SELECT user_id
-            FROM user_meme_reaction
-            WHERE user_id = ANY(:user_ids)
-              AND recommended_by LIKE 'broadcast%'
-              AND sent_at > NOW() - INTERVAL '24 hours'
-            GROUP BY user_id
-            HAVING COUNT(*) >= :max_per_day
-                OR MAX(sent_at) > NOW() - :min_gap_hours * INTERVAL '1 hour'
-            """
-        ),
-        {"user_ids": user_ids, "max_per_day": max_per_day, "min_gap_hours": min_gap_hours},
+    return await _user_ids(
+        query,
+        from_minutes_ago=from_minutes_ago,
+        to_minutes_ago=to_minutes_ago,
+        reacted_minutes_ago=to_minutes_ago + 60,
+        min_taps=min_taps,
     )
-    return {r["user_id"] for r in rows}
+
+
+async def get_push_capped_user_ids(user_ids: list[int]) -> list[int]:
+    """Three pushes in 24 hours or one in the last two.
+
+    Reacting to a push moves `last_active_at`, so the 15-minute step would fire again and again.
+    """
+    query = """
+        SELECT user_id
+        FROM user_meme_reaction
+        WHERE user_id = ANY(:user_ids)
+          AND recommended_by LIKE 'broadcast%'
+          AND sent_at > NOW() - INTERVAL '24 hours'
+        GROUP BY user_id
+        HAVING COUNT(*) >= 3 OR MAX(sent_at) > NOW() - INTERVAL '2 hours'
+        ORDER BY user_id
+    """
+    return await _user_ids(query, user_ids=user_ids)
 
 
 async def get_monthly_reminder_user_ids() -> list[int]:
-    """Non-blocked users with 100+ lifetime taps whose last one was 29-365 days ago.
-
-    Never-reacted users have no user_stats.last_reaction_at, so they are out.
+    query = """
+        SELECT u.id AS user_id
+        FROM "user" u
+        JOIN user_stats us ON us.user_id = u.id
+        WHERE u.blocked_bot_at IS NULL
+          AND u.type NOT IN ('waitlist', 'blocked_bot')
+          AND us.last_reaction_at BETWEEN NOW() - INTERVAL '365 days' AND NOW() - INTERVAL '29 days'
+          AND us.nlikes + us.ndislikes >= :min_taps
+        ORDER BY us.last_reaction_at DESC
     """
-    rows = await fetch_all(
-        text(
-            """
-            SELECT u.id
-            FROM "user" u
-            JOIN user_stats us ON us.user_id = u.id
-            WHERE u.blocked_bot_at IS NULL
-              AND u.type NOT IN ('waitlist', 'blocked_bot')
-              AND us.last_reaction_at BETWEEN NOW() - INTERVAL '365 days'
-                                          AND NOW() - INTERVAL '29 days'
-              AND us.nlikes + us.ndislikes >= :min_taps
-            ORDER BY us.last_reaction_at DESC
-            """
-        ),
-        {"min_taps": HEAVY_USER_MIN_TAPS},
-    )
-    return [r["id"] for r in rows]
+    return await _user_ids(query, min_taps=HEAVY_USER_MIN_TAPS)
 
 
 def holdout_variant(experiment_id: str, user_id: int, holdout_pct: int) -> str:
@@ -130,85 +118,41 @@ async def drop_holdout(experiment_id: str, user_ids: list[int], holdout_pct: int
     return treated
 
 
-async def get_users_to_broadcast_meme_from_tgchannelru(
-    meme_id: int,
-):
-    # select users
-    # 1. with language ru
-    # 2. who hadn't followed the channel
-    # 3. who didn't watch the meme
-
-    select_query = f"""
-        SELECT DISTINCT UL.user_id
-        FROM user_language UL
-        LEFT JOIN user_meme_reaction UMR
-            ON UMR.user_id = UL.user_id
-            AND UMR.meme_id = {meme_id}
-        LEFT JOIN user_tg_chat_membership UTCM
-            ON UTCM.user_tg_id = UL.user_id
-        JOIN "user" U
-            ON U.id = UL.user_id
-        WHERE 1=1
-            AND UL.language_code = 'ru'
-            AND UMR.user_id IS NULL
-            AND UTCM.user_tg_id IS NULL
-            AND U.blocked_bot_at IS NULL
-            AND U.type NOT IN ('waitlist', 'blocked_bot')
+async def get_users_to_broadcast_from_tgchannelru(meme_id: int | None) -> list[int]:
+    """Russian readers outside the channel who have not seen the meme, if the post is one."""
+    query = """
+        SELECT DISTINCT ul.user_id
+        FROM user_language ul
+        JOIN "user" u ON u.id = ul.user_id
+        LEFT JOIN user_meme_reaction r ON r.user_id = ul.user_id AND r.meme_id = :meme_id
+        LEFT JOIN user_tg_chat_membership m ON m.user_tg_id = ul.user_id
+        WHERE ul.language_code = 'ru'
+          AND r.user_id IS NULL
+          AND m.user_tg_id IS NULL
+          AND u.blocked_bot_at IS NULL
+          AND u.type NOT IN ('waitlist', 'blocked_bot')
     """
+    return await _user_ids(query, meme_id=meme_id)
 
-    return await fetch_all(text(select_query))
 
-
-async def get_users_to_broadcast_post_from_tgchannelru():
-    # select users
-    # 1. with language ru
-    # 2. who hadn't followed the channel
-
-    select_query = """
-        SELECT DISTINCT UL.user_id
-        FROM user_language UL
-        LEFT JOIN user_tg_chat_membership UTCM
-            ON UTCM.user_tg_id = UL.user_id
-        JOIN "user" U
-            ON U.id = UL.user_id
-        WHERE 1=1
-            AND UL.language_code = 'ru'
-            AND UTCM.user_tg_id IS NULL
-            AND U.blocked_bot_at IS NULL
-            AND U.type NOT IN ('waitlist', 'blocked_bot')
+async def get_users_with_language(language_code: str) -> list[int]:
+    query = """
+        SELECT ul.user_id
+        FROM user_language ul
+        JOIN "user" u ON u.id = ul.user_id
+        WHERE ul.language_code = :language_code
+          AND u.blocked_bot_at IS NULL
+          AND u.type NOT IN ('waitlist', 'blocked_bot')
     """
-
-    return await fetch_all(text(select_query))
-
-
-async def get_users_with_language(
-    language_code: str,
-):
-    select_query = """
-        SELECT UL.user_id
-        FROM user_language UL
-        JOIN "user" U
-            ON U.id = UL.user_id
-        WHERE UL.language_code = :language_code
-            AND U.blocked_bot_at IS NULL
-            AND U.type NOT IN ('waitlist', 'blocked_bot')
-    """
-    return await fetch_all(text(select_query).bindparams(language_code=language_code))
+    return await _user_ids(query, language_code=language_code)
 
 
-async def get_all_non_blocked_users() -> list[dict]:
-    """Get all users with their bot content language (from user_language table).
-
-    Uses user_language (bot preference) over user_tg.language_code (Telegram app).
-    A user with Telegram in English but bot content in Russian gets language_code='ru'.
-    """
-    return await fetch_all(
-        text(
-            """
+async def get_all_non_blocked_users() -> list[BroadcastUser]:
+    """With the content language of the bot; the one of the Telegram app only if none is set."""
+    query = """
         SELECT u.id AS user_id,
                COALESCE(
-                   (SELECT ul.language_code FROM user_language ul
-                    WHERE ul.user_id = u.id LIMIT 1),
+                   (SELECT ul.language_code FROM user_language ul WHERE ul.user_id = u.id LIMIT 1),
                    ut.language_code,
                    'en'
                ) AS language_code
@@ -218,202 +162,107 @@ async def get_all_non_blocked_users() -> list[dict]:
           AND u.type NOT IN ('waitlist', 'blocked_bot')
         ORDER BY u.last_active_at DESC
     """
-        )
-    )
+    return await fetch_all_as(text(query), {}, row=BroadcastUser)
 
 
-# ── Broadcast engine ────────────────────────────────────
+async def _attempt(user_id: int, send: Callable[[int], Awaitable[Outcome]]) -> Outcome:
+    try:
+        return await send(user_id)
+    except RetryAfter as error:
+        pause = error.retry_after
+    except Forbidden:
+        return "blocked"
+    except Exception as error:
+        if isinstance(error, BadRequest) and "not found" in str(error).lower():
+            return "blocked"
+        logger.exception("Broadcast failed for user %d", user_id)
+        return "failed"
+    seconds = pause.total_seconds() if isinstance(pause, timedelta) else pause
+    logger.warning("Broadcast is rate limited for %s s", seconds)
+    await asyncio.sleep(seconds + 1)
+    return "rate_limited"
 
 
-def _broadcast_redis_key(broadcast_id: str) -> str:
-    return f"broadcast:{broadcast_id}:sent"
+async def _remember(redis_key: str, user_id: int, outcome: Outcome) -> None:
+    """A failure here costs a repeated push at worst, so it never stops the broadcast."""
+    try:
+        added = redis_client.sadd(redis_key, str(user_id))
+        if not isinstance(added, int):
+            await added
+        if outcome == "blocked":
+            await mark_user_blocked(user_id, source="forbidden_broadcast")
+    except Exception:
+        logger.exception("%s: user %d not recorded", redis_key, user_id)
+
+
+async def _broadcast(
+    redis_key: str,
+    user_ids: list[int],
+    send: Callable[[int], Awaitable[Outcome]],
+    delay: float,
+    retries: int,
+) -> dict[str, int]:
+    counts = {"sent": 0, "blocked": 0, "failed": 0, "skipped": 0}
+    for user_id in user_ids:
+        seen = redis_client.sismember(redis_key, str(user_id))
+        if seen if isinstance(seen, int) else await seen:
+            counts["skipped"] += 1
+            continue
+        outcome = await _attempt(user_id, send)
+        if outcome == "rate_limited":
+            sent_later = retries and await _attempt(user_id, send) == "sent"
+            outcome = "sent" if sent_later else "failed"
+        counts[outcome] = counts.get(outcome, 0) + 1
+        if outcome == "no_meme":
+            continue
+        if outcome != "failed":
+            await _remember(redis_key, user_id, outcome)
+        await asyncio.sleep(delay)
+    return counts
 
 
 async def send_broadcast(
     broadcast_id: str,
-    users: list[dict],
+    users: list[BroadcastUser],
     messages: dict[str, str],
-    language_fn,
+    language_fn: Callable[[str], str],
     delay: float = 0.15,
     dry_run: bool = False,
-) -> dict:
-    """
-    Send a text broadcast to a list of users with dedup via Redis.
+) -> dict[str, int]:
+    """Text broadcast, run by hand: docs/broadcasts.md.
 
-    Args:
-        broadcast_id: Unique ID for this broadcast (e.g. "wrapped-2026-04-01").
-                      Re-running with the same ID skips already-sent users.
-        users: List of dicts with at least "user_id" and "language_code" keys.
-        messages: Dict mapping language group to message text, e.g.
-                  {"ru": "...", "en": "..."}.
-        language_fn: Function(language_code) -> message key from messages dict.
-        delay: Seconds between sends. 0.15 = ~7/sec.
-        dry_run: If True, print stats but don't send.
-
-    Returns:
-        {"sent": N, "blocked": N, "failed": N, "skipped": N}
+    A second run with the same `broadcast_id` sends only to those who did not get it.
     """
-    redis_key = _broadcast_redis_key(broadcast_id)
+    redis_key = f"broadcast:{broadcast_id}:sent"
     already_sent = await redis_client.scard(redis_key)
-
     print(f"Broadcast '{broadcast_id}': {len(users)} users, {already_sent} already sent")
-
+    languages = {u["user_id"]: language_fn(u["language_code"]) for u in users}
     if dry_run:
         print("--- DRY RUN ---")
         for msg_key, msg_text in messages.items():
-            count = sum(1 for u in users if language_fn(u["language_code"]) == msg_key)
+            count = list(languages.values()).count(msg_key)
             print(f"\n{msg_key} ({count} users):\n{msg_text}")
         return {"sent": 0, "blocked": 0, "failed": 0, "skipped": int(already_sent)}
 
-    sent = 0
-    blocked = 0
-    failed = 0
-    skipped = 0
+    async def send(user_id: int) -> Outcome:
+        message = messages.get(languages[user_id], messages.get("en", ""))
+        await bot.send_message(chat_id=user_id, text=message)
+        return "sent"
 
-    for row in users:
-        user_id = row["user_id"]
-
-        # Dedup: skip if already sent in this broadcast
-        if await redis_client.sismember(redis_key, str(user_id)):
-            skipped += 1
-            continue
-
-        msg_key = language_fn(row["language_code"])
-        message = messages.get(msg_key, messages.get("en", ""))
-
-        try:
-            await bot.send_message(chat_id=user_id, text=message)
-            sent += 1
-            await redis_client.sadd(redis_key, str(user_id))
-
-            if sent % 100 == 0:
-                print(f"  sent:{sent} blocked:{blocked} failed:{failed} skipped:{skipped}")
-
-        except (Forbidden, BadRequest) as e:
-            err_msg = str(e).lower()
-            if isinstance(e, Forbidden) or "not found" in err_msg:
-                blocked += 1
-                await redis_client.sadd(redis_key, str(user_id))
-                try:
-                    await mark_user_blocked(user_id, source="forbidden_broadcast")
-                except Exception as mark_exc:  # noqa: BLE001
-                    logger.warning(
-                        "mark_user_blocked failed for %d in broadcast %s: %s",
-                        user_id,
-                        broadcast_id,
-                        mark_exc,
-                    )
-            else:
-                failed += 1
-                if failed <= 10:
-                    logger.warning("Broadcast %s error for %d: %s", broadcast_id, user_id, e)
-        except RetryAfter as e:
-            sleep_for = e.retry_after + 1
-            print(f"  rate limited, sleeping {sleep_for}s...")
-            await asyncio.sleep(sleep_for)
-            try:
-                await bot.send_message(chat_id=user_id, text=message)
-                sent += 1
-                await redis_client.sadd(redis_key, str(user_id))
-            except Exception:
-                failed += 1
-        except Exception as e:
-            failed += 1
-            if failed <= 10:
-                logger.warning("Broadcast %s error for %d: %s", broadcast_id, user_id, e)
-
-        await asyncio.sleep(delay)
-
-    result = {"sent": sent, "blocked": blocked, "failed": failed, "skipped": skipped}
+    result = await _broadcast(redis_key, list(languages), send, delay, retries=1)
     print(f"\nDone! {result}")
     return result
 
 
-async def send_meme_broadcast(
-    broadcast_id: str,
-    user_ids: list[int],
-    delay: float = 0.3,
-    dry_run: bool = False,
-) -> dict:
-    """Send one per-user picked meme with Redis dedup. Safe to re-run."""
-    from src.recommendations.broadcast_pick import pick_reengagement_meme
-    from src.tgbot.senders.meme import send_meme_to_user
+async def _send_picked_meme(user_id: int) -> Outcome:
+    meme, label = await broadcast_pick.pick_reengagement_meme(user_id)
+    if meme is None:
+        return "no_meme"
+    await meme_sender.send_meme_to_user(bot, user_id, meme, recommended_by=label)
+    return "sent"
 
-    redis_key = _broadcast_redis_key(broadcast_id)
-    already_sent = await redis_client.scard(redis_key)
-    print(f"Meme broadcast '{broadcast_id}': {len(user_ids)} users, {already_sent} already sent")
 
-    if dry_run:
-        print("--- DRY RUN ---")
-        return {
-            "sent": 0,
-            "blocked": 0,
-            "failed": 0,
-            "skipped": int(already_sent),
-            "no_meme": 0,
-            "audience": len(user_ids),
-        }
-
-    sent = 0
-    blocked = 0
-    failed = 0
-    skipped = 0
-    no_meme = 0
-
-    for user_id in user_ids:
-        if await redis_client.sismember(redis_key, str(user_id)):
-            skipped += 1
-            continue
-
-        try:
-            meme, label = await pick_reengagement_meme(user_id)
-            if meme is None:
-                no_meme += 1
-                continue
-            await send_meme_to_user(bot, user_id, meme, recommended_by=label)
-            sent += 1
-            await redis_client.sadd(redis_key, str(user_id))
-            if sent % 100 == 0:
-                print(
-                    f"  sent:{sent} blocked:{blocked} failed:{failed} "
-                    f"skipped:{skipped} no_meme:{no_meme}"
-                )
-        except (Forbidden, BadRequest) as e:
-            err_msg = str(e).lower()
-            if isinstance(e, Forbidden) or "not found" in err_msg:
-                blocked += 1
-                await redis_client.sadd(redis_key, str(user_id))
-                try:
-                    await mark_user_blocked(user_id, source="forbidden_broadcast")
-                except Exception as mark_exc:  # noqa: BLE001
-                    logger.warning(
-                        "mark_user_blocked failed for %d in broadcast %s: %s",
-                        user_id,
-                        broadcast_id,
-                        mark_exc,
-                    )
-            else:
-                failed += 1
-                if failed <= 10:
-                    logger.warning("Broadcast %s error for %d: %s", broadcast_id, user_id, e)
-        except RetryAfter as e:
-            sleep_for = e.retry_after + 1
-            print(f"  rate limited, sleeping {sleep_for}s...")
-            await asyncio.sleep(sleep_for)
-            failed += 1
-        except Exception as e:
-            failed += 1
-            if failed <= 10:
-                logger.warning("Broadcast %s error for %d: %s", broadcast_id, user_id, e)
-
-        await asyncio.sleep(delay)
-
-    result = {
-        "sent": sent,
-        "blocked": blocked,
-        "failed": failed,
-        "skipped": skipped,
-        "no_meme": no_meme,
-    }
-    print(f"\nDone! {result}")
-    return result
+async def send_meme_broadcast(broadcast_id: str, user_ids: list[int]) -> dict[str, int]:
+    key = f"broadcast:{broadcast_id}:sent"
+    counts = await _broadcast(key, user_ids, _send_picked_meme, delay=0.3, retries=0)
+    return {"no_meme": 0, **counts}

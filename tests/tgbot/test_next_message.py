@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from telegram.error import BadRequest, NetworkError
@@ -7,7 +7,6 @@ from telegram.error import BadRequest, NetworkError
 from src.storage.constants import MemeType
 from src.storage.schemas import MemeData
 from src.tgbot.senders import next_message
-from src.tgbot.senders.delivery import PreparedMemeDelivery
 
 
 def _meme() -> MemeData:
@@ -19,12 +18,8 @@ def _meme() -> MemeData:
     )
 
 
-def _prepared_delivery() -> PreparedMemeDelivery:
-    return PreparedMemeDelivery(
-        caption="<b>caption</b>",
-        reply_markup=object(),  # type: ignore[arg-type]
-        languages=frozenset({"en"}),
-    )
+def _prepared_delivery() -> tuple[str, object]:
+    return "<b>caption</b>", object()
 
 
 @pytest.mark.asyncio
@@ -46,7 +41,7 @@ async def test_next_message_does_not_try_another_meme_after_ambiguous_send_error
     monkeypatch.setattr(
         next_message,
         "prepare_meme_delivery",
-        AsyncMock(return_value=_prepared_delivery()),
+        Mock(return_value=_prepared_delivery()),
     )
     monkeypatch.setattr(next_message, "send_new_message_with_meme", send_new)
     monkeypatch.setattr(next_message, "create_user_meme_reaction", create_reaction)
@@ -78,7 +73,7 @@ async def test_next_message_does_not_disable_meme_when_telegram_rejects_a_button
     monkeypatch.setattr(next_message, "get_popup_to_send", AsyncMock(return_value=None))
     monkeypatch.setattr(next_message, "get_next_meme_for_user", AsyncMock(return_value=_meme()))
     monkeypatch.setattr(
-        next_message, "prepare_meme_delivery", AsyncMock(return_value=_prepared_delivery())
+        next_message, "prepare_meme_delivery", Mock(return_value=_prepared_delivery())
     )
     monkeypatch.setattr(next_message, "send_new_message_with_meme", send_new)
     monkeypatch.setattr(next_message, "_disable_broken_meme", disable)

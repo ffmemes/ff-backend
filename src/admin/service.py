@@ -1,114 +1,95 @@
-"""Compact meme inspect payloads for agents and operators."""
-
-from __future__ import annotations
-
-from datetime import date, datetime
-from typing import Any
+from datetime import datetime
+from typing import NotRequired, TypedDict
 
 from src.database import engine
 from src.redis import redis_client
 from src.storage.constants import MemeStatus, MemeType
 from src.storage.meme_status import move_locked_meme
-from src.tgbot.service import get_meme_by_id, get_meme_source_by_id, get_meme_stats
+from src.tgbot.repo.meme_sources import get_meme_source_by_id
+from src.tgbot.repo.memes import get_meme_by_id, get_meme_stats
 
-# Cap for optional base64 embedding so agents don't pull multi‑MB videos into JSON.
 MAX_INLINE_MEDIA_BYTES = 4 * 1024 * 1024
 SWITCHED_OFF_TTL_SECONDS = 90 * 24 * 3600
 
+_MEDIA_FORMATS: dict[str | None, tuple[str, str]] = {
+    MemeType.VIDEO: ("video/mp4", "mp4"),
+    MemeType.ANIMATION: ("image/gif", "gif"),
+}
+_JPEG = ("image/jpeg", "jpg")
+_MEME_KEYS = ("id", "status", "type", "language_code", "caption")
+_MEME_DATES = ("published_at", "created_at", "updated_at")
+_LINK_KEYS = ("duplicate_of", "meme_source_id", "raw_meme_id")
+_SOURCE_KEYS = ("id", "type", "url", "status", "language_code")
+_STATS_KEYS = (
+    "nlikes",
+    "ndislikes",
+    "nmemes_sent",
+    "lr_smoothed",
+    "engagement_score",
+    "age_days",
+    "raw_impr_rank",
+    "sec_to_react",
+    "invited_count",
+)
 
-def _iso(value: Any) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.isoformat()
-    if isinstance(value, date):
-        return value.isoformat()
-    return str(value)
+
+class InspectMedia(TypedDict):
+    available: bool
+    download_path: str | None
+    content_type: str | None
+    filename: str | None
+    inline_error: NotRequired[str]
+    size_bytes: NotRequired[int]
+    base64: NotRequired[str]
 
 
-def _compact_ocr(ocr_result: dict[str, Any] | None) -> dict[str, Any]:
-    if not ocr_result:
-        return {
-            "has_ocr": False,
-            "calculated_at": None,
-            "description": None,
-            "text": None,
-            "language": None,
-            "model": None,
-            "describe_failures": 0,
-            "last_failure_reason": None,
-        }
+class InspectPayload(TypedDict):
+    meme: dict[str, object]
+    source: dict[str, object] | None
+    stats: dict[str, object] | None
+    ocr: dict[str, object]
+    media: InspectMedia
 
-    raw = ocr_result.get("raw_result") if isinstance(ocr_result.get("raw_result"), dict) else {}
-    text = ocr_result.get("text") or raw.get("ocr_text")
-    description = ocr_result.get("description") or raw.get("description")
-    language = ocr_result.get("language") or raw.get("language")
-    has_ocr = bool(description or text or ocr_result.get("calculated_at"))
 
+def _pick(
+    row: dict[str, object], keys: tuple[str, ...], dates: tuple[str, ...]
+) -> dict[str, object]:
+    times = {key: row.get(key) for key in dates}
+    iso = {key: at.isoformat() if isinstance(at, datetime) else None for key, at in times.items()}
+    return {key: row.get(key) for key in keys} | iso
+
+
+def _compact_ocr(ocr_result: dict[str, object] | None) -> dict[str, object]:
+    ocr = ocr_result or {}
+    raw = ocr.get("raw_result")
+    if not isinstance(raw, dict):
+        raw = {}
+    text = ocr.get("text") or raw.get("ocr_text")
+    description = ocr.get("description") or raw.get("description")
     return {
-        "has_ocr": has_ocr,
-        "calculated_at": ocr_result.get("calculated_at"),
+        "has_ocr": bool(description or text or ocr.get("calculated_at")),
+        "calculated_at": ocr.get("calculated_at"),
         "description": description,
         "text": text,
-        "language": language,
-        "model": ocr_result.get("model") or ocr_result.get("described_by"),
-        "describe_failures": int(ocr_result.get("describe_failures") or 0),
-        "last_failure_reason": ocr_result.get("last_failure_reason"),
-    }
-
-
-def _compact_stats(stats: dict[str, Any] | None) -> dict[str, Any] | None:
-    if not stats:
-        return None
-    return {
-        "nlikes": stats.get("nlikes"),
-        "ndislikes": stats.get("ndislikes"),
-        "nmemes_sent": stats.get("nmemes_sent"),
-        "lr_smoothed": stats.get("lr_smoothed"),
-        "engagement_score": stats.get("engagement_score"),
-        "age_days": stats.get("age_days"),
-        "raw_impr_rank": stats.get("raw_impr_rank"),
-        "sec_to_react": stats.get("sec_to_react"),
-        "invited_count": stats.get("invited_count"),
-        "updated_at": _iso(stats.get("updated_at")),
-    }
-
-
-def _compact_source(source: dict[str, Any] | None) -> dict[str, Any] | None:
-    if not source:
-        return None
-    return {
-        "id": source.get("id"),
-        "type": source.get("type"),
-        "url": source.get("url"),
-        "status": source.get("status"),
-        "language_code": source.get("language_code"),
-        "parsed_at": _iso(source.get("parsed_at")),
+        "language": ocr.get("language") or raw.get("language"),
+        "model": ocr.get("model") or ocr.get("described_by"),
+        "describe_failures": int(str(ocr.get("describe_failures") or 0)),
+        "last_failure_reason": ocr.get("last_failure_reason"),
     }
 
 
 def media_content_type(meme_type: str | None) -> str:
-    if meme_type == MemeType.VIDEO.value:
-        return "video/mp4"
-    if meme_type == MemeType.ANIMATION.value:
-        return "image/gif"
-    return "image/jpeg"
+    return _MEDIA_FORMATS.get(meme_type, _JPEG)[0]
 
 
 def media_filename(meme_id: int, meme_type: str | None) -> str:
-    if meme_type == MemeType.VIDEO.value:
-        ext = "mp4"
-    elif meme_type == MemeType.ANIMATION.value:
-        ext = "gif"
-    else:
-        ext = "jpg"
-    return f"meme_{meme_id}.{ext}"
+    return f"meme_{meme_id}.{_MEDIA_FORMATS.get(meme_type, _JPEG)[1]}"
 
 
 async def switch_meme(meme_id: int, on: bool, reason: str) -> bool:
     """Take a live meme out of the feed, or bring back one that was taken out here.
 
-    The marker is what tells our own `rejected` from a moderator's: those never come back.
+    The marker, set before the commit, tells our `rejected` from a moderator's, which stays.
     """
     marker = f"admin_switched_off:{meme_id}"
     old, new = (MemeStatus.REJECTED, MemeStatus.OK) if on else (MemeStatus.OK, MemeStatus.REJECTED)
@@ -117,44 +98,34 @@ async def switch_meme(meme_id: int, on: bool, reason: str) -> bool:
     async with engine.begin() as conn:
         if not await move_locked_meme(conn, meme_id, new, {old}):
             return False
-        if not on:  # before the commit: no marker, no change
+        if not on:
             await redis_client.set(marker, reason, ex=SWITCHED_OFF_TTL_SECONDS)
     if on:
         await redis_client.delete(marker)
     return True
 
 
-async def build_meme_inspect_payload(meme_id: int) -> dict[str, Any] | None:
-    meme_row = await get_meme_by_id(meme_id)
-    if meme_row is None:
+async def build_meme_inspect_payload(meme_id: int) -> InspectPayload | None:
+    row = await get_meme_by_id(meme_id)
+    if row is None:
         return None
 
-    source = await get_meme_source_by_id(meme_row["meme_source_id"])
+    source = await get_meme_source_by_id(row["meme_source_id"])
     stats = await get_meme_stats(meme_id)
-    file_id = meme_row.get("telegram_file_id")
-
+    available = bool(row["telegram_file_id"])
     return {
         "meme": {
-            "id": meme_row["id"],
-            "status": meme_row.get("status"),
-            "type": meme_row.get("type"),
-            "language_code": meme_row.get("language_code"),
-            "caption": meme_row.get("caption"),
-            "published_at": _iso(meme_row.get("published_at")),
-            "created_at": _iso(meme_row.get("created_at")),
-            "updated_at": _iso(meme_row.get("updated_at")),
-            "duplicate_of": meme_row.get("duplicate_of"),
-            "meme_source_id": meme_row.get("meme_source_id"),
-            "raw_meme_id": meme_row.get("raw_meme_id"),
-            "has_telegram_file_id": bool(file_id),
+            **_pick(row, _MEME_KEYS, _MEME_DATES),
+            **_pick(row, _LINK_KEYS, ()),
+            "has_telegram_file_id": available,
         },
-        "source": _compact_source(source),
-        "stats": _compact_stats(stats),
-        "ocr": _compact_ocr(meme_row.get("ocr_result")),
+        "source": _pick(source, _SOURCE_KEYS, ("parsed_at",)) if source else None,
+        "stats": _pick(stats, _STATS_KEYS, ("updated_at",)) if stats else None,
+        "ocr": _compact_ocr(row.get("ocr_result")),
         "media": {
-            "available": bool(file_id),
-            "download_path": f"/admin/memes/{meme_id}/media" if file_id else None,
-            "content_type": media_content_type(meme_row.get("type")) if file_id else None,
-            "filename": media_filename(meme_id, meme_row.get("type")) if file_id else None,
+            "available": available,
+            "download_path": f"/admin/memes/{meme_id}/media" if available else None,
+            "content_type": media_content_type(row["type"]) if available else None,
+            "filename": media_filename(meme_id, row["type"]) if available else None,
         },
     }

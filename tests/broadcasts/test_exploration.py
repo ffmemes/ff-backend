@@ -19,7 +19,6 @@ CHOSEN = 9017103
 @pytest_asyncio.fixture
 async def opportunity_user(monkeypatch):
     monkeypatch.setattr(ex.settings, "DORMANT_PUSH_EXPLORATION_ENABLED", True)
-    monkeypatch.setattr(ex.settings, "BROADCAST_HIGH_QUALITY_PICK_ENABLED", True)
     monkeypatch.setattr(ex.settings, "BROADCAST_CADENCE_HOLDOUT_ENABLED", True)
     async with engine.begin() as conn:
         await create_user(conn, USER)

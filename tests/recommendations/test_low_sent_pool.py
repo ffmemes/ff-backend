@@ -14,7 +14,7 @@ from tests.factories import (
 )
 
 from src.database import engine
-from src.recommendations.candidates import low_sent_pool
+from src.recommendations.candidates import fetch_candidates
 from src.recommendations.meme_queue import _queued_meme_is_sendable
 
 LOW_SENT_USER_ID = 10020
@@ -52,7 +52,7 @@ async def _create_low_sent_meme(
 
 async def _pool_ids(conn: AsyncConnection) -> list[int]:
     await conn.commit()
-    return [row["id"] for row in await low_sent_pool(LOW_SENT_USER_ID)]
+    return [row["id"] for row in await fetch_candidates("low_sent_pool", LOW_SENT_USER_ID, 10)]
 
 
 @pytest.mark.asyncio

@@ -29,8 +29,9 @@ async def create_user(
     conn: AsyncConnection,
     id: int,
     type: str = "user",
+    inviter_id: int | None = None,
 ) -> dict:
-    row = {"id": id, "type": type}
+    row = {"id": id, "type": type, "inviter_id": inviter_id}
     await conn.execute(insert(user).values(row).on_conflict_do_nothing())
     return row
 
@@ -52,6 +53,7 @@ async def create_meme_source(
     url: str | None = None,
     status: str = "parsing_enabled",
     language_code: str = "ru",
+    added_by: int | None = None,
 ) -> dict:
     if url is None:
         url = f"https://t.me/test_source_{id}"
@@ -61,6 +63,7 @@ async def create_meme_source(
         "url": url,
         "status": status,
         "language_code": language_code,
+        "added_by": added_by,
         "created_at": FIXED_DT,
     }
     await conn.execute(insert(meme_source).values(row).on_conflict_do_nothing())
@@ -97,6 +100,7 @@ async def create_meme(
         "telegram_file_id": telegram_file_id,
         "caption": caption,
         "ocr_result": ocr_result,
+        "image_hash": None,
         "published_at": published_at,
         "created_at": created_at,
     }

@@ -3,19 +3,20 @@
 import asyncio
 import copy
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import BackgroundTasks
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.request import BaseRequest
 
+from src.constants import Environment
 from src.storage.constants import MemeType
 from src.storage.schemas import MemeData
+from src.tgbot import app
 from src.tgbot.handlers import reaction
 from src.tgbot.router import tgbot_webhook_events
 from src.tgbot.senders import next_message
-from src.tgbot.senders.delivery import PreparedMemeDelivery
 from src.tgbot.senders.meme import get_input_media
 from src.tgbot.utils import is_skip_callback
 
@@ -86,8 +87,8 @@ async def _tap(
     meme = MemeData(id=2, type=MemeType.IMAGE, telegram_file_id="new", caption=None)
     monkeypatch.setattr(next_message, "get_next_meme_for_user", AsyncMock(return_value=meme))
     keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("next", callback_data="r:2:2")]])
-    prepared = PreparedMemeDelivery("<b>caption</b>", keyboard, frozenset({"en"}))
-    monkeypatch.setattr(next_message, "prepare_meme_delivery", AsyncMock(return_value=prepared))
+    prepared = ("<b>caption</b>", keyboard)
+    monkeypatch.setattr(next_message, "prepare_meme_delivery", Mock(return_value=prepared))
 
     request = RecordingRequest(rejected)
     bot = Bot("1:token", request=request)
@@ -198,3 +199,9 @@ def test_replacing_media_keeps_the_html_caption(meme_type):
 )
 def test_is_skip_callback(data, expected):
     assert is_skip_callback(data) is expected
+
+
+def test_the_production_app_has_no_updater(monkeypatch):
+    """A skip is answered in the webhook reply only when there is no updater."""
+    monkeypatch.setattr(app.settings, "ENVIRONMENT", Environment.PRODUCTION)
+    assert app.setup_application().updater is None

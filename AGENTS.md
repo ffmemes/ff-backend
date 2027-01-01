@@ -56,7 +56,7 @@
 - Manual upload review happens entirely inside the designated Telegram upload review chat. Keep communications and escalations there for traceability.
 - Weekly maintenance (Prefect flow health checks, data hygiene jobs, etc.) runs through Prefect deployment definitions. Use Prefect CLI to trigger flows during scheduled operations.
 - Architecture decisions live in [`docs/adr/`](docs/adr/).
-- Telegram-facing DB helpers are split under [`src/tgbot/repo/`](src/tgbot/repo/); [`src/tgbot/service.py`](src/tgbot/service.py) re-exports them for compatibility.
+- Telegram-facing DB helpers live in [`src/tgbot/repo/`](src/tgbot/repo/), one module per table group.
 
 ## Describe Memes (OpenRouter Vision)
 

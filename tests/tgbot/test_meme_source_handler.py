@@ -69,6 +69,7 @@ def test_meme_source_status_keyboard_uses_stable_callback_values() -> None:
     keyboard = meme_source_change_status_keyboard(
         meme_source_id=203,
         current_status=MemeSourceStatus.PARSING_ENABLED.value,
+        lang="ru",
     )
 
     buttons = [row[0] for row in keyboard.inline_keyboard]
@@ -171,6 +172,7 @@ async def test_handle_meme_source_link_refreshes_to_moderator_and_opens_admin_ca
 @pytest.mark.asyncio
 async def test_handle_meme_source_link_tells_non_moderator_why_nothing_happens() -> None:
     update = SimpleNamespace(
+        callback_query=None,
         effective_user=SimpleNamespace(id=42),
         effective_message=SimpleNamespace(
             text="https://t.me/cozy_abomination", reply_text=AsyncMock()

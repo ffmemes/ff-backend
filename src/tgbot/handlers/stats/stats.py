@@ -2,13 +2,14 @@ from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from src.stats.service import get_user_stats
+from src.stats.user import get_user_stats
+from src.tgbot.utils import sender_of
 
 
 async def handle_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    report = await get_user_stats_report(update.effective_user.id)
-
-    await update.message.reply_text(
+    message, user = sender_of(update)
+    report = await get_user_stats_report(user.id)
+    await message.reply_text(
         f"""
 <code>🤓 Your stats 🧐</code>
 {report}
@@ -20,11 +21,5 @@ async def handle_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 async def get_user_stats_report(user_id: int) -> str:
-    user_stats = await get_user_stats(user_id)
-
-    report = ""
-    if user_stats:
-        for k, v in user_stats.items():
-            report += f"<b>{k}</b>: {v}\n"
-
-    return report
+    user_stats = await get_user_stats(user_id) or {}
+    return "".join(f"<b>{k}</b>: {v}\n" for k, v in user_stats.items())

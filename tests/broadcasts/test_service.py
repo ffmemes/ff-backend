@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import pytest_asyncio
 from sqlalchemy import delete
+from telegram.error import BadRequest, Forbidden, RetryAfter
 from tests.factories import (
     create_meme,
     create_meme_source,
@@ -13,13 +14,16 @@ from tests.factories import (
 )
 
 from src.broadcasts.service import (
+    BroadcastUser,
     drop_holdout,
     get_all_non_blocked_users,
     get_monthly_reminder_user_ids,
     get_push_capped_user_ids,
     get_user_ids_active_minutes_ago,
+    get_users_to_broadcast_from_tgchannelru,
     get_users_with_language,
     holdout_variant,
+    send_broadcast,
     send_meme_broadcast,
 )
 from src.database import (
@@ -92,9 +96,9 @@ async def test_get_users_with_language_skips_blocked_transport_state(
         )
         await conn.commit()
 
-    rows = await get_users_with_language("ru")
+    user_ids = await get_users_with_language("ru")
 
-    assert {row["user_id"] for row in rows if row["user_id"] in TEST_USER_IDS} == {
+    assert set(user_ids) & set(TEST_USER_IDS) == {
         ACTIVE_USER_ID,
         ACTIVE_ADMIN_ID,
     }
@@ -132,23 +136,6 @@ async def test_get_all_non_blocked_users_skips_blocked_transport_state(
 
 
 @pytest.mark.asyncio
-async def test_send_meme_broadcast_dry_run_does_not_send() -> None:
-    pick = AsyncMock()
-    send = AsyncMock()
-    with (
-        patch("src.broadcasts.service.redis_client.scard", AsyncMock(return_value=0)),
-        patch("src.recommendations.broadcast_pick.pick_reengagement_meme", pick),
-        patch("src.tgbot.senders.meme.send_meme_to_user", send),
-    ):
-        result = await send_meme_broadcast("test-dry", [1, 2], dry_run=True)
-
-    pick.assert_not_called()
-    send.assert_not_called()
-    assert result["audience"] == 2
-    assert result["sent"] == 0
-
-
-@pytest.mark.asyncio
 async def test_send_meme_broadcast_picks_per_user_and_dedups() -> None:
     meme = MemeData(
         id=11,
@@ -173,11 +160,12 @@ async def test_send_meme_broadcast_picks_per_user_and_dedups() -> None:
         patch("src.broadcasts.service.redis_client.sismember", sismember),
         patch("src.broadcasts.service.redis_client.sadd", sadd),
         patch("src.broadcasts.service.bot", object()),
+        patch("src.broadcasts.service.asyncio.sleep", AsyncMock()),
         patch("src.recommendations.broadcast_pick.pick_reengagement_meme", pick),
         patch("src.tgbot.senders.meme.send_meme_to_user", send),
     ):
-        result = await send_meme_broadcast("test-real", [7, 8], delay=0)
-        result_again = await send_meme_broadcast("test-real", [7, 8], delay=0)
+        result = await send_meme_broadcast("test-real", [7, 8])
+        result_again = await send_meme_broadcast("test-real", [7, 8])
 
     assert pick.await_count == 2
     assert send.await_count == 2
@@ -316,5 +304,61 @@ async def test_push_cap_by_daily_count_and_gap(cleanup_broadcast_users) -> None:
         await create_reaction(conn, user_id=WAITLIST_USER_ID, meme_id=TEST_MEME_ID + 3, sent_at=now)
         await conn.commit()
 
-    assert await get_push_capped_user_ids(list(pushes)) == {ACTIVE_USER_ID, ACTIVE_ADMIN_ID}
-    assert await get_push_capped_user_ids([]) == set()
+    assert await get_push_capped_user_ids(list(pushes)) == sorted([ACTIVE_USER_ID, ACTIVE_ADMIN_ID])
+    assert await get_push_capped_user_ids([]) == []
+
+
+@pytest.mark.asyncio
+async def test_send_broadcast_counts_every_outcome_and_remembers_who_got_it() -> None:
+    chat = AsyncMock()
+    chat.send_message.side_effect = [
+        None,
+        Forbidden("bot was blocked"),
+        BadRequest("message is too long"),
+        RetryAfter(1),
+        None,
+        RetryAfter(1),
+        Forbidden("bot was blocked"),
+    ]
+    sadd, mark_blocked = AsyncMock(), AsyncMock()
+    users = [BroadcastUser(user_id=i, language_code="ru") for i in range(1, 7)]
+    with (
+        patch("src.broadcasts.service.redis_client.scard", AsyncMock(return_value=1)),
+        patch(
+            "src.broadcasts.service.redis_client.sismember",
+            AsyncMock(side_effect=lambda _key, member: member == "6"),
+        ),
+        patch("src.broadcasts.service.redis_client.sadd", sadd),
+        patch("src.broadcasts.service.bot", chat),
+        patch("src.broadcasts.service.mark_user_blocked", mark_blocked),
+        patch("src.broadcasts.service.asyncio.sleep", AsyncMock()),
+    ):
+        result = await send_broadcast(
+            "test", users, {"ru": "r", "en": "e"}, lambda code: code, delay=0, dry_run=False
+        )
+
+    assert result == {"sent": 2, "blocked": 1, "failed": 2, "skipped": 1}
+    assert [call.args[1] for call in sadd.await_args_list] == ["1", "2", "4"]
+    mark_blocked.assert_awaited_once_with(2, source="forbidden_broadcast")
+
+
+@pytest.mark.asyncio
+async def test_channel_audience_query_runs_with_and_without_a_meme() -> None:
+    assert isinstance(await get_users_to_broadcast_from_tgchannelru(None), list)
+    assert isinstance(await get_users_to_broadcast_from_tgchannelru(1), list)
+
+
+@pytest.mark.asyncio
+async def test_one_users_error_never_stops_a_meme_broadcast() -> None:
+    send = AsyncMock(side_effect=["sent", TypeError("bad row"), "sent", "sent"])
+    sadd = AsyncMock(side_effect=[1, ConnectionError("redis blip"), 1])
+    with (
+        patch("src.broadcasts.service.redis_client.sismember", AsyncMock(return_value=False)),
+        patch("src.broadcasts.service.redis_client.sadd", sadd),
+        patch("src.broadcasts.service._send_picked_meme", send),
+        patch("src.broadcasts.service.asyncio.sleep", AsyncMock()),
+    ):
+        result = await send_meme_broadcast("test", [1, 2, 3, 4])
+
+    assert result == {"sent": 3, "blocked": 0, "failed": 1, "skipped": 0, "no_meme": 0}
+    assert [call.args[1] for call in sadd.await_args_list] == ["1", "3", "4"]

@@ -7,15 +7,13 @@ from telegram.error import BadRequest
 
 from src.recommendations.meme_queue import check_queue
 from src.storage.schemas import MemeData
+from src.tgbot.repo.languages import get_user_languages
+from src.tgbot.repo.memes import get_shareable_meme_by_id
 from src.tgbot.senders.meme import send_meme_to_user
 from src.tgbot.senders.next_message import next_message
-from src.tgbot.service import get_shareable_meme_by_id, get_user_languages
 
 logger = logging.getLogger(__name__)
 
-# Memes that subscribers of our channels forwarded more than usual, checked by eye: clear at a
-# glance, no swearing, no politics. The feed never shows them, because a crossposted meme gets
-# the status `published`.
 FIRST_MEMES = {
     "ru": (
         *(9674425, 9789788, 9963554, 9665990, 9885769, 10014521),
@@ -29,7 +27,7 @@ FIRST_MEMES = {
 
 
 async def send_first_meme(update: Update, bot: Bot) -> None:
-    """The first thing a newcomer sees is a meme, with no text before it."""
+    """A meme before any text. FIRST_MEMES are picked by eye: docs/adr/0035."""
     user_id = update.effective_user.id
     for language in await get_user_languages(user_id):
         if language not in FIRST_MEMES:
