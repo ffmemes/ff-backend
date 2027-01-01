@@ -244,7 +244,9 @@ async def test_inline_ocr_duplicate_uses_dedup_resolver(monkeypatch):
     }
 
     with (
-        patch.object(moderation, "describe_single_meme", new=AsyncMock(return_value="ok")),
+        patch.object(
+            moderation, "describe_single_meme", new=AsyncMock(return_value=moderation.Saved())
+        ),
         patch.object(moderation, "get_meme_by_id", new=AsyncMock(return_value=refreshed)),
         patch.object(
             moderation,

@@ -4,7 +4,8 @@ from types import SimpleNamespace
 import pytest
 
 from src.flows.storage import describe_memes
-from src.flows.storage.openrouter_vision import run_attempt_cap
+from src.flows.storage.describe_memes_repository import QueuedMeme
+from src.flows.storage.openrouter_vision import RateLimited, run_attempt_cap
 
 
 class _Log:
@@ -15,6 +16,10 @@ class _Log:
         self.messages.append(message % args if args else message)
 
     info = warning
+
+
+def _queued(meme_id):
+    return QueuedMeme(meme_id, "file-id", None, "ok")
 
 
 @pytest.fixture(autouse=True)
@@ -80,16 +85,16 @@ async def test_flow_stops_when_run_attempt_cap_is_used(monkeypatch):
     async def fake_used_today():
         return used["n"]
 
-    async def fake_describe(meme_row, _log, **_kwargs):
-        described.append(meme_row["id"])
+    async def fake_describe(queued, _log, **_kwargs):
+        described.append(queued.id)
         used["n"] += 2  # primary model failed, fallback succeeded
-        return "ok"
+        return describe_memes.Saved()
 
     async def usable(_log):
         return ("key",)
 
     async def memes(limit):
-        return [{"id": i, "ocr_result": None} for i in range(limit)]
+        return [_queued(i) for i in range(limit)]
 
     async def no_candidates(limit):
         return []
@@ -119,15 +124,15 @@ async def test_flow_describes_crosspost_candidates_first_within_a_third(monkeypa
 
     async def candidates(limit):
         seen_limits["candidates"] = limit
-        return [{"id": i, "ocr_result": None} for i in (100, 7)][:limit]
+        return [_queued(i) for i in (100, 7)][:limit]
 
     async def memes(limit):
         seen_limits["memes"] = limit
-        return [{"id": i, "ocr_result": None} for i in range(limit)]
+        return [_queued(i) for i in range(limit)]
 
-    async def fake_describe(meme_row, _log, **_kwargs):
-        described.append(meme_row["id"])
-        return "ok"
+    async def fake_describe(queued, _log, **_kwargs):
+        described.append(queued.id)
+        return describe_memes.Saved()
 
     async def usable(_log):
         return ("key",)
@@ -156,14 +161,19 @@ async def test_flow_describes_crosspost_candidates_first_within_a_third(monkeypa
 
 @pytest.mark.asyncio
 async def test_flow_retries_the_same_meme_after_a_short_rate_limit(monkeypatch, silent_alert):
-    answers = [("rate_limited", 10.0), ("rate_limited", 10.0), "ok", ("rate_limited", 900.0)]
+    answers = [
+        RateLimited(10.0),
+        RateLimited(10.0),
+        describe_memes.Saved(),
+        RateLimited(900.0),
+    ]
     tried = []
 
     async def usable(_log):
         return ("key",)
 
     async def memes(limit):
-        return [{"id": i, "ocr_result": None} for i in (1, 2, 3)]
+        return [_queued(i) for i in (1, 2, 3)]
 
     async def no_candidates(limit):
         return []
@@ -171,8 +181,8 @@ async def test_flow_retries_the_same_meme_after_a_short_rate_limit(monkeypatch, 
     async def used_today():
         return len(tried)
 
-    async def fake_describe(meme_row, log, *, deadline, keys):
-        tried.append(meme_row["id"])
+    async def fake_describe(queued, log, *, deadline, keys):
+        tried.append(queued.id)
         return answers[len(tried) - 1]
 
     async def no_sleep(_seconds):

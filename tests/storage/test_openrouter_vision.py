@@ -249,13 +249,11 @@ async def test_quota_reservation_keeps_existing_shared_counter_and_adds_account_
     monkeypatch.setattr(openrouter_vision, "redis_client", _Redis())
     key = openrouter_vision.OpenRouterKey("primary", "one", "account", daily_budget=900)
 
-    assert await openrouter_vision._reserve_openrouter_free_request(
-        key, _Log(), global_daily_budget=900
-    ) == (
-        True,
-        7,
-        3,
-        "reserved",
+    assert (
+        await openrouter_vision._reserve_openrouter_free_request(
+            key, _Log(), global_daily_budget=900
+        )
+        == openrouter_vision.Reserved()
     )
     assert captured["key_count"] == 2
     assert captured["args"][0].startswith("openrouter:free_requests:")
@@ -315,7 +313,7 @@ async def test_vision_request_disables_reasoning_and_uses_larger_token_budget(mo
     )
 
     async def reserve(*_args, **_kwargs):
-        return True, 1, 1, "reserved"
+        return openrouter_vision.Reserved()
 
     async def no_cooldown(*_args):
         return 0
@@ -333,7 +331,7 @@ async def test_vision_request_disables_reasoning_and_uses_larger_token_budget(mo
 
     result = await openrouter_vision.call_openrouter_vision("image", _Log(), keys=(key,))
 
-    assert result["ocr_text"] == "x"
+    assert result.fields["ocr_text"] == "x"
     assert captured["json"]["max_tokens"] == 2000
     assert captured["json"]["reasoning"] == {"effort": "none"}
 
@@ -348,7 +346,7 @@ async def test_all_account_guards_exhausted_stops_without_marking_a_meme_failed(
     )
 
     async def account_exhausted(*_args, **_kwargs):
-        return False, 900, 900, "account"
+        return openrouter_vision.AccountFull(900)
 
     async def no_cooldown(*_args):
         return 0
@@ -362,7 +360,7 @@ async def test_all_account_guards_exhausted_stops_without_marking_a_meme_failed(
 
     result = await openrouter_vision.call_openrouter_vision("image", _Log(), keys=(key,))
 
-    assert result[openrouter_vision.DAILY_BUDGET_EXHAUSTED] is True
+    assert result == openrouter_vision.DailyBudgetExhausted()
 
 
 @pytest.mark.asyncio
@@ -386,7 +384,7 @@ async def test_removed_model_404_gets_long_model_cooldown(monkeypatch):
 
     result = await openrouter_vision._handle_status_response(response, key, "gone:free", _Log())
 
-    assert result == {openrouter_vision.TRY_NEXT_MODEL: True}
+    assert result == openrouter_vision.Skip(None)
     assert cooldowns == [
         ("gone:free", openrouter_vision.OPENROUTER_FORBIDDEN_MODEL_COOLDOWN_SECONDS, "forbidden")
     ]
@@ -458,7 +456,6 @@ async def test_refused_calls_do_not_use_the_daily_budget(monkeypatch, status, ch
         "_get_openrouter_key_cooldown",
         "_record_openrouter_metric",
         "_cool_down_openrouter_model",
-        "_cool_down_transient_openrouter_model",
     ):
         monkeypatch.setattr(openrouter_vision, name, zero)
 
@@ -484,7 +481,7 @@ async def test_call_without_keys_uses_the_checked_account_budget(monkeypatch):
 
     async def reserve(_key, _log, *, global_daily_budget):
         seen["budget"] = global_daily_budget
-        return False, 900, 900, "global"  # stops before the model call
+        return openrouter_vision.SharedFull(900)  # stops before the model call
 
     monkeypatch.setattr(openrouter_vision, "get_usable_openrouter_keys", usable)
     monkeypatch.setattr(openrouter_vision, "_rotate_openrouter_keys", no_rotation)
@@ -494,5 +491,5 @@ async def test_call_without_keys_uses_the_checked_account_budget(monkeypatch):
 
     result = await openrouter_vision.call_openrouter_vision("image", _Log())
 
-    assert result[openrouter_vision.DAILY_BUDGET_EXHAUSTED] is True
+    assert result == openrouter_vision.DailyBudgetExhausted()
     assert seen["budget"] == 900
