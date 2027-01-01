@@ -1,15 +1,12 @@
-"""The share button sends the meme itself through inline mode.
+"""The share button sends the meme itself through inline mode: docs/adr/0020.
 
-The share button (src/tgbot/sharing.py) opens the chat picker with query
-`m{meme_id}`. We answer with that one meme by cached file_id and a
-"more memes" URL button carrying `s_{sharer}_{meme}`. When the sharer picks
-the result, Telegram sends chosen_inline_result (needs BotFather
-/setinlinefeedback): the only direct signal that a meme was sent to someone.
+chosen_inline_result (BotFather /setinlinefeedback) is the only direct signal of a send.
 """
 
 from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InlineQueryResult,
     InlineQueryResultCachedGif,
     InlineQueryResultCachedPhoto,
     InlineQueryResultCachedVideo,
@@ -35,52 +32,46 @@ INLINE_SHARE_VIDEO_TITLE = "Fast Food Memes"
 
 
 def build_inline_share_result(meme: dict, meme_id: int, sharer_id: int, lang: str | None):
-    # meme_id is the requested id, not a resolved duplicate: clicks join the sharer's delivery.
-    keyboard = InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton(
-                    t("meme.more_memes_button", lang),
-                    url=get_inline_share_link(sharer_id, meme_id),
-                )
-            ]
-        ]
+    """`meme_id` is the requested one, not a duplicate's original: clicks join this delivery."""
+    button = InlineKeyboardButton(
+        t("meme.more_memes_button", lang), url=get_inline_share_link(sharer_id, meme_id)
     )
-    result_id = str(meme_id)
-    file_id = meme["telegram_file_id"]
+    keyboard = InlineKeyboardMarkup.from_button(button)
+    result_id, file_id = str(meme_id), meme["telegram_file_id"]
     meme_type = MemeType(meme["type"])
-    if meme_type == MemeType.IMAGE:
-        return InlineQueryResultCachedPhoto(result_id, file_id, reply_markup=keyboard)
     if meme_type == MemeType.VIDEO:
         return InlineQueryResultCachedVideo(
             result_id, file_id, INLINE_SHARE_VIDEO_TITLE, reply_markup=keyboard
         )
-    return InlineQueryResultCachedGif(result_id, file_id, reply_markup=keyboard)
+    cached = (
+        InlineQueryResultCachedPhoto if meme_type == MemeType.IMAGE else InlineQueryResultCachedGif
+    )
+    return cached(result_id, file_id, reply_markup=keyboard)
+
+
+async def _inline_share_results(meme_id: int | None, sharer_id: int) -> list[InlineQueryResult]:
+    if meme_id is None:
+        return []
+    try:
+        user_info = await get_user_info(sharer_id)
+    except UserNotFound:
+        return []
+    meme = await get_shareable_meme_by_id(meme_id)
+    if not meme:
+        return []
+    return [build_inline_share_result(meme, meme_id, sharer_id, user_info["interface_lang"])]
 
 
 async def handle_inline_share_query(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     inline_query = update.inline_query
     meme_id = parse_inline_share_query(inline_query.query)
-    results = []
-    if meme_id is not None:
-        try:
-            user_info = await get_user_info(inline_query.from_user.id)
-        except UserNotFound:
-            user_info = None
-        meme = await get_shareable_meme_by_id(meme_id) if user_info else None
-        if meme:
-            results.append(
-                build_inline_share_result(
-                    meme, meme_id, inline_query.from_user.id, user_info["interface_lang"]
-                )
-            )
+    sharer_id = inline_query.from_user.id
+    results = await _inline_share_results(meme_id, sharer_id)
 
-    cache_time = INLINE_SHARE_CACHE_SECONDS if results else 0  # don't pin a transient miss
+    cache_time = INLINE_SHARE_CACHE_SECONDS if results else 0
     await inline_query.answer(results, cache_time=cache_time, is_personal=True)
 
     if results:
-        # Funnel step before "sent": which kind of chat memes go to (private/group/channel).
-        sharer_id = inline_query.from_user.id
         await log_user_deep_link(
             sharer_id,
             f"{MEME_INLINE_SHARE_PICK_PREFIX}_{sharer_id}_{meme_id}_{inline_query.chat_type}",

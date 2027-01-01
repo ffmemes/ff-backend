@@ -12,7 +12,6 @@ from src.tgbot.sharing import parse_meme_share_deep_link
 
 
 async def handle_invited_user(
-    bot: Bot,
     invited_user: dict,
     invited_user_name: str,
     deep_link: str | None,
@@ -23,33 +22,28 @@ async def handle_invited_user(
 
     invitor_user_id = share_link.sharer_user_id
 
-    # get invitor user
     invitor_user = await get_user_by_id(invitor_user_id)
-    if not invitor_user:
-        return  # Invitor doesn't exist
+    if not invitor_user or invitor_user_id == invited_user["id"]:
+        return
 
-    if invitor_user_id == invited_user["id"]:
-        return  # can't invite yourself
-
-    # should not fire, adding just for debugging
     if invited_user.get("inviter_id"):
-        return await log(
+        await log(
             f"""
 User #{invited_user["id"]}/{invited_user_name}
 was already invited by #{invited_user["inviter_id"]}"""
         )
+        return
 
-    # set inviter id
     await update_user(invited_user["id"], inviter_id=invitor_user_id)
 
-    # Don't reward if the inviter cannot receive the bot notification.
     if invitor_user["blocked_bot_at"] is not None or invitor_user["type"] == UserType.BLOCKED_BOT:
-        return await log(
+        await log(
             f"""
 ❌ {invited_user_name} was invited by #{invitor_user_id}
 but his bot access is blocked (type={invitor_user["type"]})
         """
         )
+        return
 
     invited_user_tg = await get_tg_user_by_id(invited_user["id"])
     trx_type = (
@@ -81,18 +75,13 @@ async def handle_shared_meme_reward(
     deep_link: str | None,
 ):
     share_link = parse_meme_share_deep_link(deep_link)
-    if share_link is None:
+    if share_link is None or clicked_user_id == share_link.sharer_user_id:
         return
-
-    invitor_user_id = share_link.sharer_user_id
-
-    if clicked_user_id == invitor_user_id:
-        return  # don't reward clicking on your links
 
     today = datetime.today().date().strftime("%Y-%m-%d")
     await pay_if_not_paid_with_alert(
         bot,
-        invitor_user_id,
+        share_link.sharer_user_id,
         type=TrxType.MEME_SHARED,
         external_id=today,
     )

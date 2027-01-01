@@ -1,7 +1,3 @@
-"""User-facing /help and /last (re-show previous meme)."""
-
-from __future__ import annotations
-
 import logging
 
 from telegram import Update
@@ -22,7 +18,7 @@ async def _interface_lang(user_id: int) -> str | None:
     try:
         return (await get_user_info(user_id)).get("interface_lang")
     except UserNotFound:
-        return None  # the command came before /start: answer in the default language
+        return None
     except Exception:
         logger.exception("failed to load user_info for %s", user_id)
         return None
@@ -37,7 +33,6 @@ async def handle_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 
 async def handle_last(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Re-send the user's most recently delivered meme (skip undo is out of scope)."""
     if update.effective_user is None or update.message is None:
         return
 
@@ -58,18 +53,7 @@ async def handle_last(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             recommended_by="last",
             nlikes=int(row.get("nlikes") or 0),
         )
+        await send_meme_to_user(context.bot, user_id, meme, recommended_by="last")
     except Exception:
-        logger.exception("last: invalid meme row for user %s: %s", user_id, row.get("id"))
-        await update.message.reply_text(localizer.t("last.unavailable", lang))
-        return
-
-    try:
-        await send_meme_to_user(
-            context.bot,
-            user_id,
-            meme,
-            recommended_by="last",
-        )
-    except Exception:
-        logger.exception("last: failed to re-send meme %s to user %s", meme.id, user_id)
+        logger.exception("last: failed to re-send meme %s to user %s", row.get("id"), user_id)
         await update.message.reply_text(localizer.t("last.unavailable", lang))

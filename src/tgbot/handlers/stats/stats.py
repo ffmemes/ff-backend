@@ -20,11 +20,5 @@ async def handle_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 async def get_user_stats_report(user_id: int) -> str:
-    user_stats = await get_user_stats(user_id)
-
-    report = ""
-    if user_stats:
-        for k, v in user_stats.items():
-            report += f"<b>{k}</b>: {v}\n"
-
-    return report
+    user_stats = await get_user_stats(user_id) or {}
+    return "".join(f"<b>{k}</b>: {v}\n" for k, v in user_stats.items())
