@@ -35,7 +35,7 @@ python3 scripts/redaction_audit.py --list-patterns
 ```
 
 If a finding is intentional (a fixture or this rule itself), add the file path
-to `ALLOWLIST_PATHS` or `PLACEHOLDER_PATHS` in `scripts/redaction_audit.py`.
+to `FILES_ABOUT_THE_PATTERNS` in `scripts/redaction_audit.py`.
 Do not silence individual lines.
 
 ## When something does leak

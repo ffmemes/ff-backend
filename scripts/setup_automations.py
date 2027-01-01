@@ -10,10 +10,12 @@ import asyncio
 import sys
 from dataclasses import dataclass
 from datetime import timedelta
+from uuid import UUID
 
 from prefect.automations import Automation, EventTrigger, Posture
 from prefect.client.orchestration import get_client
 from prefect.events.actions import PauseDeployment, RunDeployment
+from prefect.exceptions import ObjectNotFound
 
 DEPLOYMENT_NAMES = {
     "parse_tg": "Parse Telegram Channels/Parse Telegram Sources",
@@ -23,14 +25,10 @@ DEPLOYMENT_NAMES = {
     "final_pipeline": "Final Memes Pipeline/Final Meme Pipeline",
     "stats_meme": "Calculate meme_stats/Calculate meme_stats",
     "stats_user": "Calculate user_stats/Calculate user_stats",
-    "stats_source": "Calculate meme_source_stats/Calculate meme_source_stats",
-    "stats_ums": "Calculate user_meme_source_stats/Calculate user_meme_source_stats",
     "describe": "Describe Memes (OpenRouter Vision)/Describe Memes (OpenRouter)",
 }
 
 PREFIX = "ff:"
-
-
 COMPLETED = frozenset({"prefect.flow-run.Completed"})
 FAILED = frozenset(
     {"prefect.flow-run.Failed", "prefect.flow-run.TimedOut", "prefect.flow-run.Crashed"}
@@ -81,38 +79,11 @@ RULES = (
 )
 
 
-async def resolve_deployment_ids() -> dict[str, str]:
-    ids = {}
-    async with get_client() as client:
-        for key, name in DEPLOYMENT_NAMES.items():
-            try:
-                dep = await client.read_deployment_by_name(name)
-                ids[key] = dep.id
-                print(f"  + {key}: {dep.id}")
-            except Exception as e:
-                print(f"  - {key} ({name}): {e}")
-    return ids
-
-
-async def delete_existing_automations():
-    async with get_client() as client:
-        automations = await client.read_automations()
-        count = 0
-        for auto in automations:
-            if auto.name.startswith(PREFIX):
-                await client.delete_automation(auto.id)
-                print(f"  Deleted: {auto.name}")
-                count += 1
-        if count == 0:
-            print("  (none found)")
-
-
-async def create_automations(ids: dict):
-    created = 0
-    for rule in RULES:
-        if rule.watch not in ids or rule.target not in ids:
-            continue
-        trigger = EventTrigger(
+def automation(rule: Rule, ids: dict[str, UUID]) -> Automation:
+    return Automation(
+        name=f"{PREFIX}{rule.name}",
+        description=rule.description,
+        trigger=EventTrigger(
             posture=rule.posture,
             expect=set(rule.events),
             match_related={
@@ -121,35 +92,30 @@ async def create_automations(ids: dict):
             },
             threshold=rule.threshold,
             within=timedelta(minutes=rule.within_minutes),
-        )
-        automation = Automation(
-            name=f"{PREFIX}{rule.name}",
-            description=rule.description,
-            trigger=trigger,
-            actions=[rule.action(deployment_id=ids[rule.target])],
-        )
-        await automation.acreate()
-        created += 1
-        print(f"  Created: {automation.name}")
-
-    print(f"\nTotal: {created} automations created.")
+        ),
+        actions=[rule.action(deployment_id=ids[rule.target])],
+    )
 
 
-async def main():
-    print("Step 1: Deleting existing ff:* automations...")
-    await delete_existing_automations()
-
-    print("\nStep 2: Resolving deployment IDs...")
-    ids = await resolve_deployment_ids()
-
+async def main() -> None:
+    ids: dict[str, UUID] = {}
+    async with get_client() as client:
+        for old in await client.read_automations():
+            if old.name.startswith(PREFIX):
+                await client.delete_automation(old.id)
+                print(f"Deleted: {old.name}")
+        for key, name in DEPLOYMENT_NAMES.items():
+            try:
+                ids[key] = (await client.read_deployment_by_name(name)).id
+            except ObjectNotFound:
+                print(f"No deployment: {name}")
     if not ids:
-        print("\nERROR: No deployments found. Start serve_flows.py first.")
-        sys.exit(1)
+        sys.exit("ERROR: No deployments found. Start serve_flows.py first.")
 
-    print(f"\nStep 3: Creating automations ({len(ids)} deployments found)...")
-    await create_automations(ids)
-
-    print("\nDone! Automations are active.")
+    for rule in RULES:
+        if rule.watch in ids and rule.target in ids:
+            await automation(rule, ids).acreate()
+            print(f"Created: {PREFIX}{rule.name}")
 
 
 if __name__ == "__main__":
