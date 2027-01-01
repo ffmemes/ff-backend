@@ -12,6 +12,7 @@ class Config(BaseSettings):
     ENVIRONMENT: Environment = Environment.PRODUCTION
 
     SENTRY_DSN: str | None = None
+    SOURCE_COMMIT: str = "unknown"
 
     CORS_ORIGINS: list[str]
     CORS_ORIGINS_REGEX: str | None = None

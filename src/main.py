@@ -68,7 +68,7 @@ if settings.ENVIRONMENT.is_deployed:
 
 @app.get("/healthcheck", include_in_schema=False)
 async def healthcheck() -> dict[str, str]:
-    return {"status": "ok"}
+    return {"status": "ok", "commit": settings.SOURCE_COMMIT}
 
 
 app.include_router(tgbot_router, prefix="/tgbot", tags=["Telegram Bot"])
