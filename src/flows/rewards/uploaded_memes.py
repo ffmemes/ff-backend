@@ -1,14 +1,16 @@
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import TypedDict
 
 from prefect import flow, get_run_logger
+from sqlalchemy import text
 from telegram import InputMediaPhoto, InputMediaVideo
 
 from src.crossposting.constants import Channel
 from src.crossposting.service import log_meme_sent
+from src.database import fetch_all_as
 from src.flows.hooks import notify_telegram_on_failure
-from src.flows.rewards.service import UploadedMeme, get_weekly_uploaded_memes
 from src.storage.constants import MemeStatus, MemeType
 from src.storage.meme_status import set_meme_status
 from src.tgbot.bot import bot
@@ -104,48 +106,57 @@ Check out top-5 uploaded memes of the week in our channel: {message_link}
 )
 
 
+class UploadedMeme(TypedDict):
+    meme_id: int
+    status: str
+    type: str
+    telegram_file_id: str
+    author_id: int
+    nickname: str | None
+    nmemes_sent: int
+    nlikes: int
+    ndislikes: int
+
+
+async def get_weekly_uploaded_memes(language_code: str) -> list[UploadedMeme]:
+    query = """
+        SELECT M.id AS meme_id, M.status, M.type, M.telegram_file_id,
+               S.added_by AS author_id, U.nickname,
+               MS.nmemes_sent, MS.nlikes, MS.ndislikes
+        FROM meme M
+        JOIN meme_source S ON M.meme_source_id = S.id
+        JOIN meme_stats MS ON M.id = MS.meme_id
+        JOIN "user" U ON U.id = S.added_by
+        WHERE S.type = 'user upload'
+          AND M.status IN ('ok', 'published')
+          AND M.created_at >= NOW() - INTERVAL '7 days'
+          AND M.language_code = :language_code
+          AND MS.nmemes_sent >= 10
+    """
+    return await fetch_all_as(text(query), {"language_code": language_code}, row=UploadedMeme)
+
+
 def _input_media(meme: UploadedMeme) -> InputMediaPhoto | InputMediaVideo:
-    match MemeType(meme["type"]):
-        case MemeType.IMAGE:
-            return InputMediaPhoto(media=meme["telegram_file_id"])
-        case MemeType.VIDEO | MemeType.ANIMATION:
-            return InputMediaVideo(media=meme["telegram_file_id"])
+    album_type = InputMediaPhoto if meme["type"] == MemeType.IMAGE else InputMediaVideo
+    return album_type(media=meme["telegram_file_id"])
 
 
-def _like_rate(meme: UploadedMeme) -> float:
-    reactions = meme["nlikes"] + meme["ndislikes"]
-    return meme["nlikes"] / reactions if reactions > 0 else 0
-
-
-def _like_percent(memes: list[UploadedMeme]) -> int:
+def _like_percent(*memes: UploadedMeme) -> float:
     likes = sum(m["nlikes"] for m in memes)
     total = likes + sum(m["ndislikes"] for m in memes)
-    return round(likes * 100.0 / total) if total else 0
+    return likes * 100.0 / total if total else 0
 
 
 async def _reward(contest: Contest) -> None:
     logger = get_run_logger()
-    logger.info("Going to reward users for weekly top uploaded memes")
     memes = await get_weekly_uploaded_memes(contest.language_code)
-    logger.info("Received %d uploaded memes", len(memes))
-
+    logger.info("Weekly contest in %s: %d memes", contest.channel, len(memes))
     if len(memes) < len(REWARD_TRX_TYPES):
         await log(f"Not enough memes to reward users: only {len(memes)}")
         return
 
-    user_count = len({m["author_id"] for m in memes})
-    views = sum(m["nmemes_sent"] for m in memes)
-    logger.info(
-        "Uploaded: %d by %d, views: %d, like%%: %.3f",
-        len(memes),
-        user_count,
-        views,
-        _like_percent(memes) / 100,
-    )
-
     today = datetime.now(UTC).astimezone().strftime("%Y-%m-%d")
-    top_memes = sorted(memes, key=_like_rate, reverse=True)[: len(REWARD_TRX_TYPES)]
-
+    top_memes = sorted(memes, key=_like_percent, reverse=True)[: len(REWARD_TRX_TYPES)]
     for trx_type, meme in zip(REWARD_TRX_TYPES, top_memes, strict=True):
         await pay_if_not_paid_with_alert(bot, meme["author_id"], trx_type, external_id=today)
         if meme["status"] != MemeStatus.PUBLISHED:
@@ -154,9 +165,9 @@ async def _reward(contest: Contest) -> None:
     channel_text = contest.channel_text.format(
         *(m["nickname"] or "???" for m in top_memes),
         uploaded=len(memes),
-        users=user_count,
-        views=views,
-        like_percent=_like_percent(memes),
+        users=len({m["author_id"] for m in memes}),
+        views=sum(m["nmemes_sent"] for m in memes),
+        like_percent=round(_like_percent(*memes)),
     )
     messages = await bot.send_media_group(
         contest.chat_id,
@@ -165,34 +176,27 @@ async def _reward(contest: Contest) -> None:
         parse_mode="HTML",
     )
 
-    for i, meme in enumerate(top_memes):
+    for meme, message in zip(top_memes, messages, strict=False):
+        caption = channel_text if message is messages[0] else None
         try:
             await log_meme_sent(
-                meme["meme_id"],
-                contest.channel,
-                messages[i].id,
-                channel_text if i == 0 else None,
-                REWARD_ALBUM_SCORE_VERSION,
+                meme["meme_id"], contest.channel, message.id, caption, REWARD_ALBUM_SCORE_VERSION
             )
         except Exception:
             logger.exception("Failed to log meme_sent for %s", meme["meme_id"])
 
-    message_link = f"{contest.link}/{messages[0].id}"
-    author_ids = {m["author_id"] for m in top_memes}
-    logger.info("Going to notify %d authors about rewards", len(author_ids))
-    for author_id in author_ids:
+    for author_id in {m["author_id"] for m in top_memes}:
         theirs = [m for m in memes if m["author_id"] == author_id]
         user_text = contest.user_text.format(
             uploaded=len(theirs),
             views=sum(m["nmemes_sent"] for m in theirs),
-            like_percent=_like_percent(theirs),
-            message_link=message_link,
+            like_percent=round(_like_percent(*theirs)),
+            message_link=f"{contest.link}/{messages[0].id}",
         )
         try:
             await bot.send_message(author_id, user_text)
         except Exception:
             logger.exception("Failed to send message to %s", author_id)
-
         await asyncio.sleep(2)
 
 

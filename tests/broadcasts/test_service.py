@@ -160,11 +160,12 @@ async def test_send_meme_broadcast_picks_per_user_and_dedups() -> None:
         patch("src.broadcasts.service.redis_client.sismember", sismember),
         patch("src.broadcasts.service.redis_client.sadd", sadd),
         patch("src.broadcasts.service.bot", object()),
+        patch("src.broadcasts.service.asyncio.sleep", AsyncMock()),
         patch("src.recommendations.broadcast_pick.pick_reengagement_meme", pick),
         patch("src.tgbot.senders.meme.send_meme_to_user", send),
     ):
-        result = await send_meme_broadcast("test-real", [7, 8], delay=0)
-        result_again = await send_meme_broadcast("test-real", [7, 8], delay=0)
+        result = await send_meme_broadcast("test-real", [7, 8])
+        result_again = await send_meme_broadcast("test-real", [7, 8])
 
     assert pick.await_count == 2
     assert send.await_count == 2
@@ -303,8 +304,8 @@ async def test_push_cap_by_daily_count_and_gap(cleanup_broadcast_users) -> None:
         await create_reaction(conn, user_id=WAITLIST_USER_ID, meme_id=TEST_MEME_ID + 3, sent_at=now)
         await conn.commit()
 
-    assert await get_push_capped_user_ids(list(pushes)) == {ACTIVE_USER_ID, ACTIVE_ADMIN_ID}
-    assert await get_push_capped_user_ids([]) == set()
+    assert await get_push_capped_user_ids(list(pushes)) == sorted([ACTIVE_USER_ID, ACTIVE_ADMIN_ID])
+    assert await get_push_capped_user_ids([]) == []
 
 
 @pytest.mark.asyncio
